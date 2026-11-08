@@ -3722,6 +3722,8 @@ impl Helper {
                 let mut e = AlphaBeta::with_tt(no_tt.clone());
                 e.thread_id = thread_id;
                 while let Ok(msg) = rx.recv() {
+                    // The job was built by the main thread, maybe in memory it just grew.
+                    crate::misc::shared_memory::sync();
                     match msg {
                         HelperMsg::NewGame => e.history.iter_mut().for_each(|h| *h = 0),
                         HelperMsg::Search(job) => {
@@ -4247,6 +4249,8 @@ impl AlphaBeta {
                 Err(_) => break,
             }
         }
+        // The helpers' lines were built in memory they may just have grown.
+        crate::misc::shared_memory::sync();
         // Counted as published, including helpers whose results came too late.
         self.helper_nodes = counters.iter().map(|c| c.0.load(Ordering::Relaxed)).sum();
         self.helper_results = results.len() - 1;
