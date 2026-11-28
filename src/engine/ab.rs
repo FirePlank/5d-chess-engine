@@ -76,8 +76,6 @@ const COMBO_MARGIN: i32 = RFP_MARGIN;
 const ROOT_LMR_MIN_INDEX: usize = 6;
 /// Moves kept on a board an action creating a timeline activates (`future_parts`).
 const ACTIVATED_MOVES: usize = 4;
-/// Mate-threat extensions (a pass gets mated) along one line, at most.
-const THREAT_EXT_MAX: u8 = 2;
 /// Ordering weight of such a move: its score divided by this (a tie-break).
 const FILLER_DIV: i32 = 64;
 /// Hypercuboids per checking travel in the root's mate-in-one probes. Root pre-search work is
@@ -731,8 +729,6 @@ pub struct AlphaBeta {
     /// `ply`. Each node clears its row on entry; only PV nodes fill it.
     pv_rows: Vec<Vec<MoveSeq>>,
     pv_lens: Vec<usize>,
-    /// Per ply of the line being searched: 1 where that node was extended for a mate threat.
-    threat_ext: Vec<u8>,
 }
 
 // The raw stop and node-count pointers are only dereferenced during a search, while what
@@ -1117,7 +1113,6 @@ impl AlphaBeta {
             nodes_out: std::ptr::null(),
             pv_rows: vec![Vec::new(); MAX_PLY + 2],
             pv_lens: vec![0; MAX_PLY + 2],
-            threat_ext: vec![0; MAX_PLY + 2],
         }
     }
 
@@ -3024,10 +3019,8 @@ impl AlphaBeta {
         // A mate threat: passing here gets mated (the null move's search found the mate), so
         // the static evaluation that let the null move be tried misses it. The node's actions
         // are then neither reduced nor skipped by board rank: the few that stop the mate may
-        // rank anywhere. The node is also searched a ply deeper (at most `THREAT_EXT_MAX` times
-        // along a line): the defence has to be found here, not an iteration later.
+        // rank anywhere.
         let mut threat = false;
-        self.threat_ext[ply] = 0;
         if !pv && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
@@ -3053,12 +3046,6 @@ impl AlphaBeta {
                 threat = v < -(MATE - 1000);
             }
         }
-        let depth = if threat && self.threat_ext[..ply].iter().sum::<u8>() < THREAT_EXT_MAX {
-            self.threat_ext[ply] = 1;
-            depth + 1
-        } else {
-            depth
-        };
 
         let mut best = -INF;
         let mut best_action = MoveSeq::new();
