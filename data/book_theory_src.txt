@@ -155,6 +155,12 @@
 # Zero). 1. e3 is not our first move (1. Nf3 is), but Black must know the traps.
 # 2...e6 3. b3 stops the f-pawn phase: Ba3 trades for the f8 bishop (369).
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} {play 10} / e6 {play 10} 3. b3 {play 10} / Ng4 {know} 4. Ba3 {play 10} / f5 {know} 5. Bxf8 {play 10}
+# 2...e6 3. c3 (v3.0 guide 693): Qb3 next threatens the queen travel to (0T1)f7 two turns before
+# Black can travel, so 3...Ng4 loses (site games fihgRN, rR8pgP, a52SQP). Tones Defense: 3...c5 and
+# 4...Qa5 give Black's queen the counter-travel to (0T0)f5; if White travels anyway Black's forcing
+# line (queen sac on f2, the L1 queen's parallel travel to f6, the second travel to f2) comes
+# first (line from mauer01, 2026-11-27). Since this defence 3. c3 is "considered a weak move".
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / e6 3. c3 {know} / c5 {play 10} 4. Qb3 {know} / Qa5 {play 10} 5. (0T5)Qb3>>x(0T1)f7+~ (>L1) {know} / (1T1)Kxf7 {play 10} 6. (1T2)Nf3 {know} / (1T2)Ke8 {play 10} 7. (1T3)e3 {know} / (1T3)e6 {play 10} 8. (1T4)Ng5 {know} / (0T5)Qa5>>(0T0)f5~ (>L-1) {play 10} 9. (-1T1)e3 {know} / (-1T1)Qxf2+ {play 10} 10. (-1T2)Kxf2 {know} / (1T4)Qd8>(-1T2)f6+ {play 10} 11. (-1T3)Nf3 {know} / (-1T3)Qf5 {play 10} 12. (-1T4)g3 {know} / (-1T4)Qf5>>x(-1T1)f2+~ (>L-2) {play 10} 13. (-1T5)Qd1>>(-1T1)h5~ (>L2) {know} / (2T1)Qxf2+ {play 10}
 # 2...Ng4 (371): "With perfect play, Black will be forced to sac a piece"; the recommended White
 # line (374) and White's counter-travel when Black travels anyway (376).
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / Ng4 {know} 3. Ng5 {play 10} / f5 {know} 4. Qxg4 {play 10} / fxg4 {know} 5. Nf7 {play 10} / e6 {know} 6. Nxd8 {play 10} / Kxd8 {know} 7. a3 {play 10} / Na6 {know} 8. f4 {play 10} / Nc5 {know} 9. g3 {play 10} / (0T9)Bf8>>x(0T3)f2~ (>L-1) {know} 10. (-1T4)Ke1>>(0T5)d1~ (>L1) {play 10} / (-1T4)e6 {know} 11. (0T10)Bf1>>(0T4)f7~ (>L2) {play 10}
@@ -1372,6 +1378,7 @@
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. e3 {exact} / e6 3. c3 / c5 {name e3 vs f2/f7 Sac: 1. Nf3 Nf6 2. e3 e6 3. c3}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. e3 {exact} / c6 3. Bc4 / d5 {name e3 vs f2/f7 Sac: 1. Nf3 Nf6 2. e3 c6 3. Bc4}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / e6 3. b3 / Ng4 {name e3 vs f2/f7 Sac: 1. e3 Nf6 2. Nf3 e6 3. b3}
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / e6 3. c3 / c5 4. Qb3 / Qa5 {name e3 vs f2/f7 Sac: Tones Defense}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / Ng4 {name e3 vs f2/f7 Sac: 1. e3 Nf6 2. Nf3 Ng4}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / d5 3. Bd3 / c6 4. Ng5 {name e3 vs f2/f7 Sac: Trojan's Trap}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / d5 3. h3 {name e3 vs f2/f7 Sac: 1. e3 Nf6 2. Nf3 d5 3. h3}
