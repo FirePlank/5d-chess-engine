@@ -4508,7 +4508,7 @@ impl AlphaBeta {
                 changes = changes / 2.0 + if depth > 1 && best != prev_best { 1.0 } else { 0.0 };
                 let falling = avg_score.map_or(1.0, |a| (1.0 + (a - best_score) as f64 / (150.0 * 48.0)).clamp(0.75, 1.6));
                 avg_score = Some(avg_score.map_or(best_score, |a| (a + best_score) / 2));
-                let instability = (0.8 + 0.9 * changes).min(2.0);
+                let instability = (0.8 + 0.9 * changes).min(2.5);
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
