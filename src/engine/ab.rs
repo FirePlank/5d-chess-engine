@@ -1153,6 +1153,14 @@ impl AlphaBeta {
         v
     }
 
+    /// The handcrafted and network evaluations of `s` (side to move's view) before the blend,
+    /// for fitting `EvalBlend` offline (`ktools blendfit`).
+    pub fn eval_parts(&mut self, s: &State) -> (i32, Option<i32>) {
+        let sd = hce::sides_with(s, &mut *self.terms);
+        let nn = self.nnue.as_ref().map(|m| m.evaluate(s, Some(&sd), &mut self.nnue_cache).clamp(-EVAL_MAX, EVAL_MAX));
+        (self.handcrafted(s, &sd), nn)
+    }
+
     /// The handcrafted evaluation (with the residual net and the chess terms) of `s`, side to
     /// move's view, from its counts `sd`.
     fn handcrafted(&self, s: &State, sd: &hce::Sides) -> i32 {
