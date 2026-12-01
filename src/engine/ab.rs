@@ -1131,13 +1131,7 @@ impl AlphaBeta {
             return e.eval;
         }
         // The network's share of the evaluation (`EvalBlend`), at full strength with one loaded.
-        // With more than one active timeline the network alone predicts results better (fitted on
-        // 845k quiet positions of SPRT games, `ktools blendfit`), increasingly so with more.
-        let blend = if self.skill_level == 8 && self.nnue.is_some() {
-            if s.active_timelines() > 1 { 100 } else { self.nnue_blend }
-        } else {
-            0
-        };
+        let blend = if self.skill_level == 8 && self.nnue.is_some() { self.nnue_blend } else { 0 };
         // The handcrafted counts: for the handcrafted evaluation, or a network that reads them.
         let sd = (blend < 100 || self.nnue.as_ref().is_some_and(|m| m.use_dense)).then(|| hce::sides_with(s, &mut *self.terms));
         let nn = match &self.nnue {
