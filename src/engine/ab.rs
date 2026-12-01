@@ -129,6 +129,10 @@ const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 /// it up (when most of its combinations with the other boards' moves are illegal, finding one
 /// can take thousands).
 const TRAVEL_CAPTURE_STEPS: u32 = 16;
+/// Capturing, checking travels creating a timeline that a node without a cutoff probes for a
+/// mate last (`late_travels`), at most, and the probe's depth.
+const LATE_TRAVELS: usize = 4;
+const LATE_PROBE_DEPTH: i32 = 4;
 /// Hypercuboids the cursors may take between two nodes of a search with a node limit before it
 /// ends as if out of nodes (`interrupt_bounded`). Searches take at most a few thousand; a node
 /// with many timelines can take millions finding no legal action, which no node count stops.
@@ -729,6 +733,9 @@ pub struct AlphaBeta {
     /// `ply`. Each node clears its row on entry; only PV nodes fill it.
     pv_rows: Vec<Vec<MoveSeq>>,
     pv_lens: Vec<usize>,
+    /// Inside a mate probe (`late_travels`): its cutoffs teach the history and killers nothing
+    /// (its window only tells a mate, so nearly any reply cuts).
+    probing: u32,
 }
 
 // The raw stop and node-count pointers are only dereferenced during a search, while what
@@ -1113,6 +1120,7 @@ impl AlphaBeta {
             nodes_out: std::ptr::null(),
             pv_rows: vec![Vec::new(); MAX_PLY + 2],
             pv_lens: vec![0; MAX_PLY + 2],
+            probing: 0,
         }
     }
 
@@ -1782,6 +1790,64 @@ impl AlphaBeta {
             lone(t, &mut first.hcs);
         }
         first.hcs.len() - k
+    }
+
+    /// Travels that create a timeline, capturing and giving check on the board they land on, each
+    /// its own hypercuboid (the moves of the boards that must be played kept). From a board the
+    /// side to move need not play `without_future` leaves them out; from a required one they come
+    /// after every action creating none, past a shallow node's action cap. Searching them first
+    /// cost Elo (most are sacrifices), and so did searching them last, so a node that found no
+    /// cutoff only probes them for a mate (`LATE_TRAVELS`, `LATE_PROBE_DEPTH`): the Tones
+    /// Defense's queen travel x(-1T1)f2 mates in 2 from either kind of board. Those from a
+    /// required board only when `required` (the node left actions unsearched).
+    fn late_travels(s: &State, info: &HcInfo, ss: &SearchSpace, required: bool) -> SearchSpace {
+        let dim = info.dimension();
+        let fba = info.first_branch_axis();
+        let mut out = SearchSpace::default();
+        if fba >= dim {
+            return out;
+        }
+        let present = s.get_present();
+        let player = present.1;
+        let (amin, amax) = s.get_active_range();
+        let (lo, hi) = s.get_lines_range();
+        let optional: Vec<usize> = (lo..=hi)
+            .filter(|&l| !(l >= amin && l <= amax && s.get_timeline_end(l) == present))
+            .filter_map(|l| info.line_to_axis(l))
+            .collect();
+        let mut found: Vec<(i32, usize, Index, Index)> = Vec::new();
+        for i in info.get_universe()[fba].iter() {
+            let Some((m, dep, fa)) = info.branch_departure(i) else { continue };
+            if !required && !optional.contains(&fa) {
+                continue;
+            }
+            let victim = mover_victim(s, &m).1;
+            if victim == NO_PIECE {
+                continue;
+            }
+            let piece = s.board(m.from.l(), m.from.t(), player).get_piece(m.from.xy());
+            let landed = s.board(m.to.l(), m.to.t(), player).replace_piece(m.to.xy(), piece);
+            if landed.royal_safety(!player).in_check {
+                found.push((piece_value(victim), fa, dep, i));
+            }
+        }
+        // The last hypercuboid comes first: most valuable victim first.
+        found.sort_by_key(|t| t.0);
+        for &(_, fa, dep, i) in &found {
+            for hc in &ss.hcs {
+                if !hc[fa].contains(dep) || !hc[fba].contains(i) || (fba + 1..dim).any(|b| !hc[b].contains(0)) || optional.iter().any(|&p| p != fa && !hc[p].contains(0)) {
+                    continue;
+                }
+                let mut h: Hc = hc.clone();
+                for &p in &optional {
+                    h[p].assign_singleton(0);
+                }
+                h[fa].assign_singleton(dep);
+                h[fba].assign_singleton(i);
+                out.hcs.push(h);
+            }
+        }
+        out
     }
 
     /// Whether the action `cursor` just found is a capturing travel's (its class is one of the
@@ -3365,6 +3431,84 @@ impl AlphaBeta {
         // boards the side to move need not play, travels back from them among them) may
         // hold, so they are searched too, travels first, until one escapes the mate.
         let mut outcome = outcome;
+        // No cutoff: a mate probe of the capturing, checking travels creating a timeline
+        // (`late_travels`), one action each.
+        if outcome.is_none() && best > -MATE + 1000 && self.probing == 0
+            && let Some(f) = full.as_ref() {
+                // From a required board only when the node left actions unsearched (the action cap):
+                // otherwise they were searched in their turn.
+                let space = Self::late_travels(s, &nb.info, f, skipped || !exhausted);
+                if !space.hcs.is_empty() {
+                    {
+                        let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                        self.order_skipped(s, info, order, cursor);
+                    }
+                    nb.cursor.restart(&nb.info, space);
+                    let mut late = 0usize;
+                    outcome = loop {
+                        if late >= LATE_TRAVELS {
+                            break None;
+                        }
+                        if self.check_abort() {
+                            break Some(0);
+                        }
+                        let next = {
+                            let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                            cursor.next_with(info, s, &mut |o, sc| self.branch_order(s, info, order, o, sc))
+                        };
+                        let act = match next {
+                            Err(NeedBranch) => {
+                                nb.info.materialize_branch(s);
+                                continue;
+                            }
+                            Ok(None) if interrupted() => {
+                                self.aborted = true;
+                                break Some(0);
+                            }
+                            Ok(None) => break None,
+                            Ok(Some(act)) => act,
+                        };
+                        let class = nb.cursor.last_class();
+                        nb.cursor.drop_class(class);
+                        if pre_tried.contains(&act) {
+                            continue;
+                        }
+                        late += 1;
+                        // A mate probe: a shallow search that only tells a mate (enough for a mate
+                        // in 2) from anything else; anything else is ignored.
+                        let mark = Self::make(s, &act);
+                        self.probing += 1;
+                        let v = self.search_child(s, mark, false, depth.min(LATE_PROBE_DEPTH), ply, MATE - 1001, MATE - 1000, false);
+                        self.probing -= 1;
+                        if self.aborted {
+                            break Some(0);
+                        }
+                        if v < MATE - 1000 {
+                            continue;
+                        }
+                        searched += 1;
+                        all_proven &= self.proven;
+                        if v > best {
+                            best = v;
+                            best_proven = self.proven;
+                            best_action = act.clone();
+                            if v > alpha {
+                                alpha = v;
+                                if pv {
+                                    self.pv_update(ply, &act);
+                                }
+                            }
+                        }
+                        if alpha >= beta {
+                            self.on_cutoff(s, &act, depth, ply);
+                            let proven = mate_proven(best, best_proven, false);
+                            self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
+                            self.proven = proven;
+                            break Some(best);
+                        }
+                    };
+                }
+            }
         let mut widen_complete = false;
         if outcome.is_none() && best < -MATE + 1000 && full.as_ref().is_some_and(|f| Self::trims_future(s, &nb.info, f)) {
             let space = Self::future_only(s, &nb.info, full.as_ref().expect("checked"));
@@ -3507,7 +3651,7 @@ impl AlphaBeta {
     }
 
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
-        if Self::is_tactical(s, act) {
+        if self.probing > 0 || Self::is_tactical(s, act) {
             return;
         }
         // Gravity updates (Stockfish, Apeiron, Peras): a bonus to the cutting action's moves and
