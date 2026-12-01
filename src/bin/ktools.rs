@@ -588,6 +588,7 @@ fn main() {
         "netdata" => netdata(&args[2..], &mut out),
         "nnuedata" => nnuedata(&args[2..], &mut out),
         "xthreat" => xthreat(&args[2..], &mut out),
+        "blendfit" => blendfit(&args[2..], &mut out),
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
         "nnuerecs" => nnuerecs(&args[2..], &mut out),
@@ -4142,4 +4143,59 @@ fn matescan(args: &[String], out: &mut impl Write) {
         writeln!(out, "regions {} | actions checked {} | broken {}", st(0), st(1), st(2)).unwrap();
     }
     writeln!(out, "positions {} | mate {} | none {} | partial {} (unresolved checks {}) | time p50 {:.4}s p90 {:.4}s p99 {:.4}s max {:.4}s total {:.2}s", r.len(), mates, none, partial, unresolved, q(0.5), q(0.9), q(0.99), q(1.0), times.iter().sum::<f64>()).unwrap();
+}
+
+/// `blendfit games.jsonl...`: per quiet position (as `NNUE_QUIET` keeps them) of games with a
+/// result: active timelines, all timelines, handcrafted and NNUE evaluation (side to move's view)
+/// and the result for the side to move, tab-separated, for fitting `EvalBlend` per timeline count.
+fn blendfit(args: &[String], out: &mut impl Write) {
+    use kairos::engine::hce;
+    let mut lines: Vec<String> = Vec::new();
+    for f in args {
+        let text = std::fs::read_to_string(f).expect("games");
+        lines.extend(text.lines().filter(|l| !l.trim().is_empty()).map(String::from));
+    }
+    let threads = 14;
+    let local_vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(256);
+    std::thread::scope(|sc| {
+        for tid in 0..threads {
+            let (lines, tx, local_vals) = (&lines, tx.clone(), &local_vals);
+            sc.spawn(move || {
+                let mut e = kairos::engine::ab::AlphaBeta::new();
+                let mut g = tid;
+                while g < lines.len() {
+                    let line = &lines[g];
+                    g += threads;
+                    if json_field(line, "reason").is_some_and(|r| r.starts_with("action limit")) {
+                        continue;
+                    }
+                    let mut rows: Vec<(usize, usize, i32, i32, bool)> = Vec::new();
+                    let Some(white) = replay_game(line, |s, _, played| {
+                        if s.has_phantom_check() || !is_quiet(s, played, local_vals) {
+                            return;
+                        }
+                        let (h, n) = e.eval_parts(s);
+                        let (lo, hi) = s.get_lines_range();
+                        rows.push((s.active_timelines(), (hi - lo + 1) as usize, h, n.unwrap_or(h), s.get_present().1));
+                    }) else {
+                        continue;
+                    };
+                    let mut text = String::new();
+                    for (a, t, h, n, black) in rows {
+                        let r = if black { 1.0 - white } else { white };
+                        text.push_str(&format!("{}	{}	{}	{}	{}
+", a, t, h, n, r));
+                    }
+                    if tx.send(text).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for t in rx {
+            out.write_all(t.as_bytes()).unwrap();
+        }
+    });
 }
