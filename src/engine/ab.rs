@@ -1710,10 +1710,7 @@ impl AlphaBeta {
     /// Travels touching an optional board (left out by `without_future`) that create no
     /// timeline, each its own hypercuboid: captures appended to `first` (searched first, best
     /// victim first), quiet ones from an optional board inserted at its front (searched last).
-    /// Travels from an optional board that create a timeline join the captures when they
-    /// capture and give check on the board they land on (the Tones Defense's queen travel
-    /// x(-1T1)f2+: the search reached it only when every other action was mated). Returns how
-    /// many capturing hypercuboids were appended.
+    /// Returns how many capturing hypercuboids were appended.
     fn optional_travels(&mut self, s: &State, info: &HcInfo, ss: &SearchSpace, first: &mut SearchSpace) -> usize {
         let dim = info.dimension();
         let fba = info.first_branch_axis();
@@ -1745,28 +1742,7 @@ impl AlphaBeta {
                 }
             }
         }
-        // Capturing, checking travels from an optional board that create a timeline (the first
-        // branch axis stands for all of them).
-        let player = present.1;
-        let mut branching: Vec<(i32, usize, Index, usize, Index)> = Vec::new();
-        if fba < dim {
-            for i in u[fba].iter() {
-                let Some((m, dep, fa)) = info.branch_departure(i) else { continue };
-                if !optional.contains(&fa) {
-                    continue;
-                }
-                let victim = mover_victim(s, &m).1;
-                if victim == NO_PIECE {
-                    continue;
-                }
-                let piece = s.board(m.from.l(), m.from.t(), player).get_piece(m.from.xy());
-                let landed = s.board(m.to.l(), m.to.t(), player).replace_piece(m.to.xy(), piece);
-                if landed.royal_safety(!player).in_check {
-                    branching.push((piece_value(victim), fa, dep, fba, i));
-                }
-            }
-        }
-        if captures.is_empty() && quiet.is_empty() && branching.is_empty() {
+        if captures.is_empty() && quiet.is_empty() {
             return 0;
         }
         // Per hypercuboid of `ss` with every branch axis able to pass: the optional axes that
@@ -1794,25 +1770,6 @@ impl AlphaBeta {
                 out.push(h);
             }
         };
-        // A branching one (its hypercuboids are those whose first branch axis holds it) keeps the
-        // moves of the boards that must still be played.
-        let branch = |&(_, fa, dep, n, i): &(i32, usize, Index, usize, Index), out: &mut Vec<Hc>| {
-            for hc in &ss.hcs {
-                if !hc[fa].contains(dep) || !hc[n].contains(i) || (n + 1..dim).any(|b| !hc[b].contains(0)) || optional.iter().any(|&p| p != fa && !hc[p].contains(0)) {
-                    continue;
-                }
-                let mut h: Hc = hc.clone();
-                for &p in &optional {
-                    h[p].assign_singleton(0);
-                }
-                for b in fba..dim {
-                    h[b].assign_singleton(0);
-                }
-                h[fa].assign_singleton(dep);
-                h[n].assign_singleton(i);
-                out.push(h);
-            }
-        };
         let mut front: Vec<Hc> = Vec::new();
         for t in &quiet {
             lone(t, &mut front);
@@ -1820,11 +1777,7 @@ impl AlphaBeta {
         first.hcs.splice(0..0, front);
         // The last hypercuboid comes first.
         captures.sort_by_key(|t| t.0);
-        branching.sort_by_key(|t| t.0);
         let k = first.hcs.len();
-        for t in &branching {
-            branch(t, &mut first.hcs);
-        }
         for t in &captures {
             lone(t, &mut first.hcs);
         }
