@@ -53,17 +53,6 @@ const ROOT_CAP: usize = 1000;
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
 const QCAP: usize = 4;
-/// Hypercuboids a quiescence node in check may take looking for its evasions, at depth 0; it
-/// doubles with each iteration's depth (see `qevasion_steps`). Nearly every search for them
-/// takes under a hundred; with dozens of timelines, proving a mate took hundreds of thousands
-/// (48 s) and held up the whole iteration.
-const QEVASION_STEPS: u32 = 1024;
-
-/// The hypercuboids a quiescence node in check may take in an iteration of depth `depth`: a
-/// bound that grows with the depth, so that every evasion search finishes at some depth.
-fn qevasion_steps(depth: i32) -> u32 {
-    QEVASION_STEPS << depth.clamp(0, 20)
-}
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -732,8 +721,6 @@ pub struct AlphaBeta {
     helper_nodes: u64,
     /// Helpers whose results the last search collected.
     helper_results: usize,
-    /// The depth of the iteration being searched (see `qevasion_steps`).
-    iter_depth: i32,
     /// 0 for the main thread; helpers count from 1.
     thread_id: usize,
     /// A helper publishes its node count here (null for the main thread).
@@ -1122,7 +1109,6 @@ impl AlphaBeta {
             helpers: Vec::new(),
             helper_nodes: 0,
             helper_results: 0,
-            iter_depth: 1,
             thread_id: 0,
             nodes_out: std::ptr::null(),
             pv_rows: vec![Vec::new(); MAX_PLY + 2],
@@ -2897,9 +2883,6 @@ impl AlphaBeta {
             self.node_ordering(s, info, false, order, evasions.order.axes_mut(), evasion_scores, 0..fba, BranchOrder::Now);
             evasions.branch_pending = fba < info.dimension();
         }
-        nb.evasions.steps_left = qevasion_steps(self.iter_depth);
-        // Out of steps before every evasion was found: no proof, and with none found no mate.
-        let mut out_of_steps = false;
         let aborted = 'search: {
             while tried < QCAP {
                 if self.check_abort() {
@@ -2920,11 +2903,6 @@ impl AlphaBeta {
                         // Out of time, not out of evasions.
                         self.aborted = true;
                         break 'search true;
-                    }
-                    if evasions.steps_left == 0 {
-                        out_of_steps = true;
-                        all_proven = false;
-                        break 'search false;
                     }
                     // Every evasion was searched.
                     break 'search false;
@@ -2961,15 +2939,9 @@ impl AlphaBeta {
             all_proven = false;
             false
         };
-        nb.evasions.steps_left = u32::MAX;
         self.bufs.push(nb);
         if aborted {
             return 0;
-        }
-        if !any && out_of_steps {
-            // No evasion found within the steps, none proven absent: as at the depth limit.
-            self.proven = false;
-            return self.static_eval(s);
         }
         if !any {
             // Only reached in check: mated.
@@ -4371,7 +4343,6 @@ impl AlphaBeta {
         let mut base_depth = first;
         while base_depth <= max_depth {
             let depth = if ahead { (base_depth + 1).min(max_depth) } else { base_depth };
-            self.iter_depth = depth;
             let prev_best = best.clone();
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
