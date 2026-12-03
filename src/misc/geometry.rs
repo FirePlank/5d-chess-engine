@@ -129,6 +129,11 @@ impl Hc {
             }
         }
     }
+    /// The words it holds (its axes' sets).
+    #[inline]
+    pub fn words(&self) -> usize {
+        self.w.len()
+    }
     #[inline(always)]
     pub fn dimension(&self) -> usize {
         self.w.len() / self.k.max(1)
@@ -304,13 +309,18 @@ impl SearchSpace {
         let mut current = self.hcs.len() - 1;
         loop {
             let has_previous = current != 0;
-            if self.hcs[current].intersects(s) {
-                let pieces = if force_back {
-                    self.hcs[current].remove_slice_carefully(s)
-                } else {
-                    self.hcs[current].remove_slice_if_good(s, max_codim)
-                };
-                self.hcs.splice(current..current + 1, pieces.hcs);
+            let hc = &self.hcs[current];
+            if hc.intersects(s) {
+                // As `remove_slice_carefully` / `remove_slice_if_good`, without copying a
+                // hypercuboid they leave whole (with many timelines one is tens of KB).
+                let split = if force_back { s.fixed.iter().all(|(i, fixed)| hc[*i].intersects(fixed)) } else { hc.is_slice_good(s, max_codim) };
+                if split {
+                    // Its pieces replace it: it is taken, not copied.
+                    let hc = std::mem::take(&mut self.hcs[current]);
+                    let mut pieces = Vec::new();
+                    hc.into_remove_slice_with(s, |h| pieces.push(h));
+                    self.hcs.splice(current..current + 1, pieces);
+                }
                 intersect += 1;
             } else {
                 disjoint += 1;

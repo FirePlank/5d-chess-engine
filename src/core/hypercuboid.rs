@@ -2166,6 +2166,10 @@ pub struct HcCursor {
     /// Hypercuboids it may still look at: once none is left, `next` finds no further action
     /// (the caller tells that apart from the end by `budget == 0`).
     pub budget: u32,
+    /// Steps (hypercuboids taken) it may still take, counted like `budget` but without
+    /// turning off the check for no action left: a caller that needs an answer in bounded
+    /// time sets it, and tells running out from the end by `steps_left == 0`.
+    pub steps_left: u32,
     /// Cut a jump order problem from every branch axis at once (`HcInfo::find_problem`): an
     /// escape search proving a mate with many branch axes takes tens of thousands of steps
     /// as pairs of axes, a few hundred so. (Elsewhere the regions' pieces cost more.)
@@ -2193,6 +2197,7 @@ impl HcCursor {
             order,
             branch_pending: false,
             budget: u32::MAX,
+            steps_left: u32::MAX,
             regions: false,
             sc: PointScratch::default(),
             checks: CheckBuf::default(),
@@ -2241,7 +2246,7 @@ impl HcCursor {
         let mut steps = 0u32;
         while !self.ss.is_empty() {
             steps += 1;
-            if interrupted_step(steps) || self.budget == 0 {
+            if interrupted_step(steps) || self.budget == 0 || self.steps_left == 0 {
                 return Ok(None);
             }
             // An ordered, unbounded enumeration long without an action: often none is left (a
@@ -2251,6 +2256,7 @@ impl HcCursor {
                 return Ok(None);
             }
             self.budget -= 1;
+            self.steps_left -= 1;
             let mut hc = self.ss.pop_back().unwrap();
             if info.needs_branch(&hc) {
                 self.ss.push_back(hc);
@@ -2414,10 +2420,19 @@ impl BfHeap {
                 None => return,
             }
         }
+        // Past `BF_HEAP_WORDS` the class's newest pieces come first: depth-first, so the heap
+        // stops growing (with many timelines each piece is tens of KB, and a search for an
+        // action that is not there split them by the million).
+        if self.heap.len().saturating_mul(hc.words()) > BF_HEAP_WORDS {
+            bound = i64::MAX;
+        }
         self.seq += 1;
         self.heap.push(BfItem { key: (-class, bound, self.seq), hc });
     }
 }
+
+/// Words of hypercuboids a best-first heap holds before it turns depth-first (64 MB).
+const BF_HEAP_WORDS: usize = 8 << 20;
 
 struct BfItem {
     key: (i32, i64, u64),
