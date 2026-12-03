@@ -1981,7 +1981,12 @@ impl AlphaBeta {
 
     /// The sub-space of `ss` whose actions contain a checking entry or any travel, where most
     /// mates in one are. All travels are included since the detector misses cross-timeline checks.
-    fn checking_space(&mut self, s: &State, info: &HcInfo, ss: &SearchSpace, scratch: &mut OrderScratch) -> SearchSpace {
+    /// Only its last hypercuboids are built: a cursor bounded to `steps` hypercuboids, which
+    /// takes them from the back, does not reach the others (they number checking entries times
+    /// hypercuboids, times branch axes for travels: 187k of them, 721 MB, at a root of 1029
+    /// actions). Only a natural cursor's problems, which may drop whole hypercuboids without
+    /// a step, can make it run out early: the quick scan then ends sooner, the full one follows.
+    fn checking_space(&mut self, s: &State, info: &HcInfo, ss: &SearchSpace, scratch: &mut OrderScratch, steps: u32) -> SearchSpace {
         let dim = info.dimension();
         let fba = info.first_branch_axis();
         let mut checking: Vec<(usize, Index)> = Vec::new();
@@ -1997,26 +2002,35 @@ impl AlphaBeta {
             }
             det.finish(scratch);
         }
+        // Built back to front: one more nonempty hypercuboid than the cursor can take, so that
+        // it never runs out of them either.
         let mut space = SearchSpace::default();
-        for &(n, i) in &checking {
-            for hc in &ss.hcs {
+        let mut left = steps as usize + 1;
+        let mut add = |hc: &Hc, n: usize, i: Index| {
+            let mut h = hc.clone();
+            h[n].assign_singleton(i);
+            if !h.is_empty() {
+                left -= 1;
+            }
+            space.hcs.push(h);
+            left == 0
+        };
+        'build: for &(n, i) in checking.iter().rev() {
+            for hc in ss.hcs.iter().rev() {
                 if n < fba {
-                    if hc[n].contains(i) {
-                        let mut h = hc.clone();
-                        h[n].assign_singleton(i);
-                        space.hcs.push(h);
+                    if hc[n].contains(i) && add(hc, n, i) {
+                        break 'build;
                     }
                 } else {
-                    for b in fba..dim {
-                        if hc[b].contains(i) {
-                            let mut h = hc.clone();
-                            h[b].assign_singleton(i);
-                            space.hcs.push(h);
+                    for b in (fba..dim).rev() {
+                        if hc[b].contains(i) && add(hc, b, i) {
+                            break 'build;
                         }
                     }
                 }
             }
         }
+        space.hcs.reverse();
         space
     }
 
@@ -2026,7 +2040,7 @@ impl AlphaBeta {
     fn root_mate_scan(&mut self, s: &mut State, info: &mut HcInfo, ss: &SearchSpace, scratch: &mut OrderScratch, budget: &MateBudget) -> ScanEnd {
         info.materialize_branch(s);
         let info: &HcInfo = info;
-        let space = self.checking_space(s, info, ss, scratch);
+        let space = self.checking_space(s, info, ss, scratch, ROOT_CHECKING_SCAN_STEPS);
         // The actions the quick scan tried are not tried again, its unresolved checks are.
         let mut memo = ScanMemo::default();
         if !space.hcs.is_empty() {
