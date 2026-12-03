@@ -12,7 +12,7 @@ use super::state::{promotion_rank, State};
 use super::vec4::Vec4;
 use crate::misc::geometry::{Hc, Point, SearchSpace, Slice};
 use crate::misc::graph::Graph;
-use crate::misc::integer_set::{Index, IntegerSet};
+use crate::misc::integer_set::{Bits, Index, IntegerSet};
 use crate::misc::ordering::{AxisOrders, AxisSplit, HcOrdering};
 
 const INVALID: Index = Index::MAX;
@@ -2393,33 +2393,48 @@ impl BfHeap {
         self.heap.push(BfItem { key: (-class, 0, self.seq), hc });
     }
 
-    fn push(&mut self, hc: Hc, class: i32, fill: &mut BranchFill) {
-        let _prof = crate::misc::prof::scope(11);
-        self.need_branch(&hc, false, fill);
-        let mut bound = 0i64;
+    /// The best score of the coordinates `set` holds on axis `n` (none for an empty set).
+    #[inline]
+    fn axis_best(&self, n: usize, set: &Bits) -> Option<i32> {
         let shared = match &self.order {
             HcOrdering::Precomputed(o) => o.shared,
             HcOrdering::Natural => usize::MAX,
         };
+        let sc = &self.scores[n.min(shared)];
+        match &self.order {
+            HcOrdering::Precomputed(_) if set.single().is_some_and(|i| self.universe[n].contains(i)) => set.single().map(|i| sc[i as usize]),
+            // An order lists its axis' universe best first, so the first member of the set has
+            // the set's best score.
+            HcOrdering::Precomputed(o) if set.is_subset_of(&self.universe[n]) => o.axis(n).iter().find(|&&i| set.contains(i)).map(|&i| sc[i as usize]),
+            _ => set.iter().map(|i| sc.get(i as usize).copied().unwrap_or(0)).max(),
+        }
+    }
+
+    /// The score of coordinate `i` alone on axis `n` (`axis_best` of the singleton).
+    #[inline]
+    fn coord_score(&self, n: usize, i: Index) -> i32 {
+        let shared = match &self.order {
+            HcOrdering::Precomputed(o) => o.shared,
+            HcOrdering::Natural => usize::MAX,
+        };
+        self.scores[n.min(shared)].get(i as usize).copied().unwrap_or(0)
+    }
+
+    fn push(&mut self, hc: Hc, class: i32, fill: &mut BranchFill) {
+        let _prof = crate::misc::prof::scope(11);
+        self.need_branch(&hc, false, fill);
+        let mut bound = 0i64;
         for n in 0..hc.dimension() {
-            let sc = &self.scores[n.min(shared)];
-            let set = &hc[n];
-            let best = match &self.order {
-                HcOrdering::Precomputed(_) if set.single().is_some_and(|i| self.universe[n].contains(i)) => {
-                    set.single().map(|i| sc[i as usize])
-                }
-                // An order lists its axis' universe best first, so the first member of the
-                // set has the set's best score.
-                HcOrdering::Precomputed(o) if set.is_subset_of(&self.universe[n]) => {
-                    o.axis(n).iter().find(|&&i| set.contains(i)).map(|&i| sc[i as usize])
-                }
-                _ => set.iter().map(|i| sc.get(i as usize).copied().unwrap_or(0)).max(),
-            };
-            match best {
+            match self.axis_best(n, &hc[n]) {
                 Some(b) => bound += b as i64,
                 None => return,
             }
         }
+        self.push_bounded(hc, class, bound);
+    }
+
+    /// `hc` with its bound computed.
+    fn push_bounded(&mut self, hc: Hc, class: i32, mut bound: i64) {
         // Past `BF_HEAP_WORDS` the class's newest pieces come first: depth-first, so the heap
         // stops growing (with many timelines each piece is tens of KB, and a search for an
         // action that is not there split them by the million).
@@ -2428,6 +2443,37 @@ impl BfHeap {
         }
         self.seq += 1;
         self.heap.push(BfItem { key: (-class, bound, self.seq), hc });
+    }
+
+    /// `hc` without the point `p`, its pieces pushed as `push` would (`into_remove_point_with`).
+    /// Piece `i` holds `p` on the axes before `i`, the rest of `hc`'s axis `i` and `hc`'s later
+    /// axes, so its bound is a prefix of `p`'s scores, one axis and a suffix of `hc`'s: linear
+    /// in the axes, not quadratic.
+    fn push_point_split(&mut self, hc: Hc, p: &Point, class: i32, fill: &mut BranchFill) {
+        if self.branch_pending {
+            // Ordering the branch axes may change the scores between pieces.
+            hc.into_remove_point_with(p, |h| self.push(h, class, fill));
+            return;
+        }
+        let dim = p.len();
+        // suffix[n]: the sum of `hc`'s best scores on axes n.., none when one is empty.
+        let mut suffix: Vec<Option<i64>> = vec![Some(0); dim + 1];
+        for n in (0..dim).rev() {
+            suffix[n] = suffix[n + 1].and_then(|t| self.axis_best(n, &hc[n]).map(|b| t + b as i64));
+        }
+        let mut remaining = hc;
+        let mut prefix = 0i64;
+        for i in 0..dim {
+            if remaining[i].has_other_than(p[i]) {
+                let mut x = remaining.clone();
+                x[i].erase(p[i]);
+                if let (Some(b), Some(rest)) = (self.axis_best(i, &x[i]), suffix[i + 1]) {
+                    self.push_bounded(x, class, prefix + b as i64 + rest);
+                }
+            }
+            remaining[i].assign_singleton(p[i]);
+            prefix += self.coord_score(i, p[i]) as i64;
+        }
     }
 }
 
@@ -2706,7 +2752,7 @@ impl BestFirstCursor {
             match info.find_problem(s, pt, &hc, &mut self.checks, false) {
                 None => {
                     let act = info.to_action(pt);
-                    hc.into_remove_point_with(pt, |h| heap.push(h, class, fill));
+                    heap.push_point_split(hc, pt, class, fill);
                     self.last_class = class;
                     self.last.clone_from(pt);
                     return Ok(Some(act));
