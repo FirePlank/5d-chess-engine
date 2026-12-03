@@ -129,6 +129,11 @@ impl Hc {
             }
         }
     }
+    /// The words it holds (its axes' sets).
+    #[inline]
+    pub fn words(&self) -> usize {
+        self.w.len()
+    }
     #[inline(always)]
     pub fn dimension(&self) -> usize {
         self.w.len() / self.k.max(1)
