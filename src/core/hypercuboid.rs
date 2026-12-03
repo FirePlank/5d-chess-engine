@@ -2089,7 +2089,7 @@ struct ProblemMemo {
 }
 
 /// Problems a memo keeps (the oldest is replaced).
-const PROBLEM_MEMO: usize = 32;
+const PROBLEM_MEMO: usize = 512;
 /// Contexts with fewer boards to play (existing axes) keep no memo: their problems are few and
 /// rarely found twice, so it would only cost time.
 const PROBLEM_MEMO_MIN_AXES: usize = 2;
