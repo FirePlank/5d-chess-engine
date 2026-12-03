@@ -185,6 +185,25 @@ fn api_search_resumes_a_deeper_search() {
     assert_eq!(depths(&mut api, &format!(r#"{{"cmd":"search",{},"depth":3,"movetime":60000,"resume":true}}"#, other))[0], 1);
 }
 
+/// A game review's search: `MateVerify counted` (a string option) and a node limit, on one
+/// thread from a new game, gives the same lines every time (nothing depends on the clock).
+#[test]
+fn api_node_limited_search_is_reproducible() {
+    let mut api = Api::new();
+    call(&mut api, r#"{"cmd":"set_hash","mb":4}"#);
+    call(&mut api, r#"{"cmd":"set_option","name":"MateVerify","value":"counted"}"#);
+    let req = r#"{"cmd":"search","position":"startpos moves (0T1)e2e4 submit (0T1)e7e5 submit (0T2)d1h5 submit","nodes":3000,"newGame":true}"#;
+    let run = |api: &mut Api| {
+        let mut lines = Vec::new();
+        let r = Json::parse(&api.call(req, &mut |l| lines.push(l.split(" nps ").next().unwrap().to_string()))).unwrap();
+        assert_eq!(r.get("ok").bool(), Some(true), "{}", r);
+        (lines, r.get("bestmove").str().map(String::from))
+    };
+    let a = run(&mut api);
+    assert!(a.1.is_some() && a.0.iter().any(|l| l.starts_with("depth ")), "{:?}", a);
+    assert_eq!(a, run(&mut api));
+}
+
 #[test]
 fn api_line_san_and_play_line() {
     let mut api = Api::new();
