@@ -14,13 +14,19 @@ pub struct Hc {
 
 thread_local! {
     static HC_POOL: std::cell::RefCell<Vec<Vec<u64>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Words held by the pool's buffers (their capacities).
+    static HC_POOL_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 const HC_POOL_MAX: usize = 1 << 16;
+/// Words a thread's pool holds at most (64 MB): with many timelines a buffer is ~27 KB, and
+/// 65,536 of them per search thread ran the browser's 4 GB memory out.
+const HC_POOL_WORDS: usize = 8 << 20;
 
 /// A word buffer holding a copy of `src` (from the pool when one is free).
 #[inline]
 fn pooled_copy(src: &[u64]) -> Vec<u64> {
     let mut w = HC_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
+    HC_POOL_HELD.with(|h| h.set(h.get() - w.capacity()));
     w.clear();
     w.extend_from_slice(src);
     w
@@ -45,9 +51,12 @@ impl Drop for Hc {
             let w = std::mem::take(&mut self.w);
             HC_POOL.with(|p| {
                 let mut p = p.borrow_mut();
-                if p.len() < HC_POOL_MAX {
-                    p.push(w);
-                }
+                HC_POOL_HELD.with(|h| {
+                    if p.len() < HC_POOL_MAX && h.get() + w.capacity() <= HC_POOL_WORDS {
+                        h.set(h.get() + w.capacity());
+                        p.push(w);
+                    }
+                });
             });
         }
     }
@@ -252,6 +261,12 @@ impl Hc {
     }
 }
 
+/// Hypercuboids `SearchSpace::remove_slice_backwards` looks at, from the back, at most (as
+/// `REGION_LOOKBACK` for regions). A slice met by most of them walked a list of thousands every
+/// time (an escape search with 57 timelines spent 0.4 ms per slice); the pieces it leaves meet
+/// the same problem again later and are cut then.
+const SLICE_LOOKBACK: usize = 64;
+
 /// Union of hypercuboids, consumed from the back.
 #[derive(Clone, Debug, Default)]
 pub struct SearchSpace {
@@ -325,7 +340,7 @@ impl SearchSpace {
             } else {
                 disjoint += 1;
             }
-            if !has_previous || disjoint * disjoint_weight >= intersect {
+            if !has_previous || disjoint * disjoint_weight >= intersect || intersect + disjoint >= SLICE_LOOKBACK {
                 break;
             }
             force_back = false;

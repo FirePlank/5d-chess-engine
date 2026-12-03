@@ -57,7 +57,7 @@ mod imp {
     pub struct Allocator;
 
     /// Size classes of the per-thread lists: powers of two from 16 bytes (`16 << class`).
-    const CLASSES: usize = 9;
+    const CLASSES: usize = 13;
     const SMALLEST: usize = 16;
     const LARGEST: usize = SMALLEST << (CLASSES - 1);
     /// Bytes a thread keeps in each class's list; what it frees beyond goes back to the C allocator.
@@ -149,7 +149,7 @@ mod imp {
                 Some(c) => {
                     let keep = KEPT.with(|kept| {
                         let n = kept[c].get();
-                        let keep = n < KEEP_BYTES / (SMALLEST << c);
+                        let keep = n < (KEEP_BYTES / (SMALLEST << c)).max(64);
                         if keep {
                             kept[c].set(n + 1);
                         }
