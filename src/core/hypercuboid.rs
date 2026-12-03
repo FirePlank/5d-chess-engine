@@ -2182,6 +2182,8 @@ pub struct HcCursor {
     excluded: RegionMemo,
     /// The point of the last action found.
     last: Point,
+    /// The check for no action left of the current `next_with` call (see `NoneLeft`).
+    proof: Option<Box<NoneLeft>>,
 }
 
 impl Default for HcCursor {
@@ -2204,6 +2206,7 @@ impl HcCursor {
             memo: ProblemMemo::default(),
             excluded: RegionMemo::default(),
             last: Point::new(),
+            proof: None,
         }
     }
 
@@ -2214,8 +2217,11 @@ impl HcCursor {
     /// Whether no legal action is left among the remaining hypercuboids (`none_left_in`).
     #[cold]
     #[inline(never)]
-    fn none_left(&self, info: &HcInfo, s: &State, steps: u32) -> bool {
-        none_left_in(self.ss.hcs.clone(), &self.excluded, info, s, steps)
+    fn none_left(&mut self, info: &HcInfo, s: &State, steps: u32) -> bool {
+        if self.proof.is_none() {
+            self.proof = Some(Box::new(NoneLeft::new(self.ss.hcs.clone(), &self.excluded)));
+        }
+        self.proof.as_mut().expect("set").check(info, s, steps)
     }
 
     /// Forget the problems found so far: call when `ss` is set for another context (state).
@@ -2243,6 +2249,7 @@ impl HcCursor {
         s: &State,
         fill_branch: &mut dyn FnMut(&mut AxisOrders),
     ) -> Result<Option<MoveSeq>, NeedBranch> {
+        self.proof = None;
         let mut steps = 0u32;
         while !self.ss.is_empty() {
             steps += 1;
@@ -2346,6 +2353,8 @@ pub struct BestFirstCursor {
     excluded: RegionMemo,
     /// The point of the last action found.
     last: Point,
+    /// The check for no action left of the current `next_with` call (see `NoneLeft`).
+    proof: Option<Box<NoneLeft>>,
 }
 
 /// The first class of a context with one playable board: the coordinates of its axis 0 still
@@ -2525,6 +2534,7 @@ impl Default for BestFirstCursor {
             memo: ProblemMemo::default(),
             excluded: RegionMemo::default(),
             last: Point::new(),
+            proof: None,
         }
     }
 }
@@ -2665,6 +2675,7 @@ impl BestFirstCursor {
     /// `next`, ordering pending branch axes with `fill` once needed; stops with `NeedBranch`
     /// (and no progress) when the next hypercuboid needs the branch entries `info` deferred.
     pub fn next_with(&mut self, info: &HcInfo, s: &State, fill: &mut BranchFill) -> Result<Option<MoveSeq>, NeedBranch> {
+        self.proof = None;
         if let Some(walk) = &mut self.lone {
             // Each live non-jump coordinate in axis order: the point a hypercuboid of this class
             // takes next (a problem only removes coordinates whose points all fail, a found
@@ -2774,21 +2785,61 @@ impl BestFirstCursor {
     /// Whether no legal action is left among the hypercuboids still queued (`none_left_in`).
     #[cold]
     #[inline(never)]
-    fn none_left(&self, info: &HcInfo, s: &State, steps: u32) -> bool {
-        none_left_in(self.heap.heap.iter().map(|it| it.hc.clone()).collect(), &self.excluded, info, s, steps)
+    fn none_left(&mut self, info: &HcInfo, s: &State, steps: u32) -> bool {
+        if self.proof.is_none() {
+            self.proof = Some(Box::new(NoneLeft::new(self.heap.heap.iter().map(|it| it.hc.clone()).collect(), &self.excluded)));
+        }
+        self.proof.as_mut().expect("set").check(info, s, steps)
     }
 }
 
-/// Whether `hcs` hold no legal action outside `excluded`: a natural-order search, with and then
-/// without regions (each fastest on some mates), finds none within four times `steps` steps.
-fn none_left_in(hcs: Vec<Hc>, excluded: &RegionMemo, info: &HcInfo, s: &State, steps: u32) -> bool {
-    [true, false].into_iter().any(|regions| {
-        let mut c = HcCursor::new(SearchSpace::from_vec(hcs.clone()), HcOrdering::Natural);
-        c.excluded = excluded.clone();
-        c.regions = regions;
-        c.budget = steps.saturating_mul(4);
-        matches!(c.next_with(info, s, &mut |_| {}), Ok(None)) && c.budget > 0 && !interrupted()
-    })
+/// Whether the hypercuboids a cursor had left hold no legal action outside its `excluded`: a
+/// natural-order search, with and then without regions (each fastest on some mates), finds none
+/// within four times the steps the cursor has taken in this call. The two searches resume where
+/// the last check left them: within a call the cursor only cuts parts without actions, so no
+/// action left in its hypercuboids then means none now. (Restarting both at every doubling of
+/// the steps took most of a proof with many timelines.)
+struct NoneLeft {
+    /// The search with regions, then the one without, and the steps each has taken; none once
+    /// it found an action.
+    searches: [Option<(HcCursor, u32)>; 2],
+}
+
+impl NoneLeft {
+    fn new(hcs: Vec<Hc>, excluded: &RegionMemo) -> NoneLeft {
+        let search = |regions: bool| {
+            let mut c = HcCursor::new(SearchSpace::from_vec(hcs.clone()), HcOrdering::Natural);
+            c.excluded = excluded.clone();
+            c.regions = regions;
+            Some((c, 0))
+        };
+        NoneLeft { searches: [search(true), search(false)] }
+    }
+
+    /// Whether a search finds no action left within `4 * steps` steps in all.
+    fn check(&mut self, info: &HcInfo, s: &State, steps: u32) -> bool {
+        let total = steps.saturating_mul(4);
+        for slot in &mut self.searches {
+            let Some((c, spent)) = slot else { continue };
+            c.budget = total.saturating_sub(*spent);
+            if c.budget == 0 {
+                continue;
+            }
+            let given = c.budget;
+            let r = c.next_with(info, s, &mut |_| {});
+            *spent += given - c.budget;
+            if interrupted() {
+                return false;
+            }
+            match r {
+                Ok(None) if c.budget > 0 => return true,
+                Ok(None) => {}
+                // An action left (or one it cannot reach): this search proves nothing.
+                Ok(Some(_)) | Err(_) => *slot = None,
+            }
+        }
+        false
+    }
 }
 
 /// Lazy enumeration of legal actions over a borrowed state.
