@@ -252,12 +252,6 @@ impl Hc {
     }
 }
 
-/// Hypercuboids `SearchSpace::remove_slice_backwards` looks at, from the back, at most (as
-/// `REGION_LOOKBACK` for regions). A slice met by most of them walked a list of thousands every
-/// time (an escape search with 57 timelines spent 0.4 ms per slice); the pieces it leaves meet
-/// the same problem again later and are cut then.
-const SLICE_LOOKBACK: usize = 64;
-
 /// Union of hypercuboids, consumed from the back.
 #[derive(Clone, Debug, Default)]
 pub struct SearchSpace {
@@ -331,7 +325,7 @@ impl SearchSpace {
             } else {
                 disjoint += 1;
             }
-            if !has_previous || disjoint * disjoint_weight >= intersect || intersect + disjoint >= SLICE_LOOKBACK {
+            if !has_previous || disjoint * disjoint_weight >= intersect {
                 break;
             }
             force_back = false;
