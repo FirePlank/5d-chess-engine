@@ -2107,16 +2107,17 @@ impl AlphaBeta {
             tried += 1;
             let status = self.mate_status(s, recheck, deadline);
             // What makes the action no mate, to rule out the region around it: no check, or a
-            // legal escape (the one just found or replayed, when it still is).
+            // legal escape (the one just found or replayed, when it still is). Past the free
+            // actions only: the free part is bounded by counts, and the time the region takes is
+            // paid back by the actions it skips only within a time share.
             let refuted = match status {
+                _ if deadline.is_none() => None,
                 Evasion::Yes if !self.in_check(s) => Some(None),
                 Evasion::Yes => self.escapes.iter().position(|e| Self::is_legal(s, e)).map(|i| Some(self.escapes[i].clone())),
                 _ => None,
             };
             s.unmake(mark);
-            // Past the free actions only: the free part is bounded by counts, and the time the
-            // region takes is paid back by the actions it skips only within a time share.
-            if let Some(escape) = refuted.filter(|_| deadline.is_some()) {
+            if let Some(escape) = refuted {
                 let pt = if use_natural { natural.last_point() } else { best_first.last_point() }.clone();
                 if let Some(region) = self.no_mate_region(s, info, &pt, &act, escape.as_ref()) {
                     natural.exclude(region.clone());
