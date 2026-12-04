@@ -264,6 +264,10 @@ fn first_action(moves: &str) -> String {
 }
 
 fn info_score(line: &str) -> Option<i32> {
+    // A bound (an unfinished depth's new best) is not the engine's score.
+    if line.split_whitespace().any(|w| w == "lowerbound" || w == "upperbound") {
+        return None;
+    }
     let reported = line.split_whitespace().any(|w| w == "wdl");
     let mut it = line.split_whitespace().skip_while(|w| *w != "score").skip(1);
     match (it.next()?, it.next()?) {

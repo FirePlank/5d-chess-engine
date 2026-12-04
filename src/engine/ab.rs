@@ -145,6 +145,12 @@ const ASP_WINDOW: i32 = 750;
 const ASP_FAIL_MULT: i32 = 2;
 const ASP_MAX_WINDOW: i32 = ASP_WINDOW * 1000 / 60;
 const ASP_MAX_TRIES: i32 = 4;
+/// A root action that beats the ones searched before it in an unfinished depth is reported at
+/// once ("lowerbound": the rest may beat it) once the search has run this long, as Stockfish
+/// reports its fail highs: the depth where a better action shows up is the slowest of all, and
+/// the last depth's line would stand on screen until it ends. Shorter searches print only
+/// completed depths.
+const BOUND_INFO_MS: u128 = 1000;
 
 /// Late move reduction for the `index`-th action at `depth`: 1 + ln(depth) ln(index) / 3.
 #[inline]
@@ -3782,6 +3788,15 @@ pub fn score_text(score: i32) -> String {
     }
 }
 
+/// `line` (an `info_text`) with `bound` after its score, as UCI places it ("score cp 35
+/// lowerbound wdl ...").
+fn with_bound(line: &str, bound: &str) -> String {
+    match line.find(" wdl ") {
+        Some(i) => format!("{} {}{}", &line[..i], bound, &line[i..]),
+        None => line.to_string(),
+    }
+}
+
 fn action_text(s: &State, act: &MoveSeq) -> String {
     let a = Action::from_seq(act, s);
     let mut os = s.clone();
@@ -4538,6 +4553,11 @@ impl AlphaBeta {
                             best_nodes = self.nodes - act_nodes0;
                             iter_best = Some((v, act.clone(), self.proven));
                             iter_pv = self.root_pv(act);
+                            if main && k > 0 && start.elapsed().as_millis() >= BOUND_INFO_MS {
+                                let nodes = self.nodes + helper_nodes.iter().map(|c| c.0.load(Ordering::Relaxed)).sum::<u64>();
+                                let line = self.info_text(root, depth, 0, v, &iter_pv, nodes, start.elapsed().as_secs_f64(), roots.len());
+                                info(with_bound(&line, "lowerbound"));
+                            }
                             if v >= beta {
                                 break; // Fail high.
                             }
