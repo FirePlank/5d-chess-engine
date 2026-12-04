@@ -293,6 +293,22 @@ impl MateMemo {
     }
 }
 
+/// `travel_mate` results of interior nodes by position (and whether its checking travels were
+/// asked for), for this search: each iteration reaches the same nodes near the root again.
+#[derive(Default)]
+struct TravelMemo {
+    map: std::collections::HashMap<u64, (Option<MoveSeq>, Vec<MoveSeq>), KeyBuild>,
+}
+
+/// Positions a travel memo holds before it starts over.
+const TRAVEL_MEMO_CAP: usize = 1 << 14;
+
+impl TravelMemo {
+    fn key(hash: u64, checks: bool) -> u64 {
+        hash ^ if checks { 0x9e37_79b9_7f4a_7c15 } else { 0 }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum Bound {
@@ -711,6 +727,7 @@ pub struct AlphaBeta {
     escapes: Vec<MoveSeq>,
     /// Escape search results by position.
     mate_memo: MateMemo,
+    travel_memo: TravelMemo,
     skill_level: u8,
     /// `SacBot` (testing): play an f-sac signature travel (`sac::signature_travels`) whenever
     /// one is legal, without a search: the opponent of the sac gauntlet.
@@ -1104,6 +1121,7 @@ impl AlphaBeta {
             mate_recheck: 0,
             escapes: Vec::new(),
             mate_memo: MateMemo::default(),
+            travel_memo: TravelMemo::default(),
             skill_level: 8,
             sac_bot: false,
             helpers: Vec::new(),
@@ -3157,9 +3175,22 @@ impl AlphaBeta {
         // otherwise they fall past the action cap and their mates go unseen.
         let mut tchecks: Vec<MoveSeq> = Vec::new();
         if ply <= TRAVEL_MATE_PLY {
-            let mate = {
-                let NodeBufs { info, order, .. } = &mut *nb;
-                self.travel_mate(s, info, &ss, order, if ply == 1 { Some(&mut tchecks) } else { None }, None, TRAVEL_MATE_COMPLETIONS, None)
+            let memo_key = TravelMemo::key(s.hash(), ply == 1);
+            let mate = if let Some((mate, checks)) = self.travel_memo.map.get(&memo_key) {
+                tchecks.clone_from(checks);
+                mate.clone()
+            } else {
+                let mate = {
+                    let NodeBufs { info, order, .. } = &mut *nb;
+                    self.travel_mate(s, info, &ss, order, if ply == 1 { Some(&mut tchecks) } else { None }, None, TRAVEL_MATE_COMPLETIONS, None)
+                };
+                if !interrupted() {
+                    if self.travel_memo.map.len() >= TRAVEL_MEMO_CAP {
+                        self.travel_memo.map.clear();
+                    }
+                    self.travel_memo.map.insert(memo_key, (mate.clone(), tchecks.clone()));
+                }
+                mate
             };
             if let Some(act) = mate {
                 self.bufs.push(nb);
@@ -3935,6 +3966,7 @@ impl AlphaBeta {
         self.helper_nodes = 0;
         self.helper_results = 0;
         self.known.clear();
+        self.travel_memo.map.clear();
         self.aborted = false;
         self.node_limit = node_limit;
         self.deadline = deadline;
