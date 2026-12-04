@@ -62,6 +62,11 @@ const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
 const SING_DEPTH: i32 = 4;
 const SING_MARGIN: i32 = 100;
+/// Singular extensions a line may take. Uncapped, they chained along the single-board plies
+/// after an f7 sac (nearly half the TT actions there test singular) and carried a depth-10
+/// search to ply 16, past the point where both timelines must be played again: that depth never
+/// finished (20M nodes), while capped it ends in under 1M nodes and sees the attack (+1.6).
+const SING_LINE_CAP: u8 = 3;
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
 /// Board-rank pruning (`board_ranks`): from this many actions searched, a quiet action that
@@ -740,6 +745,8 @@ pub struct AlphaBeta {
     travel_memo: TravelMemo,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
+    /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
+    sing_exts: Vec<u8>,
     skill_level: u8,
     /// `SacBot` (testing): play an f-sac signature travel (`sac::signature_travels`) whenever
     /// one is legal, without a search: the opponent of the sac gauntlet.
@@ -1135,6 +1142,7 @@ impl AlphaBeta {
             mate_memo: MateMemo::default(),
             travel_memo: TravelMemo::default(),
             sac_exts: vec![0; MAX_PLY + 2],
+            sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
             sac_bot: false,
             helpers: Vec::new(),
@@ -3059,6 +3067,7 @@ impl AlphaBeta {
     /// the iteration's, less the skill level's travel reduction.
     fn root_child_depth(&mut self, child: &State, act: &MoveSeq, depth: i32) -> i32 {
         self.sac_exts[0] = 0;
+        self.sing_exts[0] = 0;
         depth - super::skill::travel_reduction(self.skill_level, act) + self.sac_ext(child, act, 0)
     }
 
@@ -3072,6 +3081,7 @@ impl AlphaBeta {
             && act.iter().any(|m| m.from.tl() != m.to.tl() && m.to.t() <= super::sac::SIG_TURN)
             && self.in_check(child)) as u8;
         self.sac_exts[ply + 1] = base + ext;
+        self.sing_exts[ply + 1] = self.sing_exts[ply];
         ext as i32
     }
 
@@ -3171,6 +3181,7 @@ impl AlphaBeta {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
+                self.sing_exts[ply + 1] = self.sing_exts[ply];
                 let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
                 self.null_child = null_child;
                 s.unmake(mark);
@@ -3204,7 +3215,7 @@ impl AlphaBeta {
         // then the killers.
         let mut pre_tried: Vec<MoveSeq> = Vec::new();
         let mut tt_ext = 0;
-        if depth >= SING_DEPTH && !excl_node && ply > 0
+        if depth >= SING_DEPTH && !excl_node && ply > 0 && self.sing_exts[ply] < SING_LINE_CAP
             && let Some(ta) = tt_action.clone() {
                 let info = self.tt.probe(key, |e| (mate_from_tt(e.score, ply), e.depth as i32, e.bound));
                 if let Some((sc, ed, bound)) = info
@@ -3235,6 +3246,7 @@ impl AlphaBeta {
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             // The TT action keeps the node's PV status; killers after it are null-window.
             let v = if k == 0 && tt_action.is_some() && !(excl_node && self.excluded.as_ref() == tt_action.as_ref()) {
+                self.sing_exts[ply + 1] += tt_ext as u8;
                 let v = -self.negamax(s, child_depth - 1 + tt_ext, ply + 1, -beta, -alpha, pv);
                 s.unmake(mark);
                 v
