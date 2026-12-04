@@ -4580,14 +4580,19 @@ impl AlphaBeta {
                     if self.aborted || (lo == -INF && hi == INF) {
                         break;
                     }
+                    // The window follows the bound just found (as Stockfish's): a fail low
+                    // ends it at the old lower edge, a fail high starts it a window below the
+                    // old upper one, instead of widening around the last depth's score.
                     if top <= lo {
                         window *= ASP_FAIL_MULT;
-                        lo = (prev_score - window).max(-INF);
+                        hi = lo;
+                        lo = (top - window).max(-INF);
                         // Nothing reached the last depth's score: an earlier fail high is stale.
                         fail_high = None;
                     } else if top >= hi {
                         window *= ASP_FAIL_MULT;
-                        hi = (prev_score + window).min(INF);
+                        lo = (hi - window).max(lo);
+                        hi = (top + window).min(INF);
                         // The action that failed high is searched first again.
                         let (_, act, _) = iter_best.take().expect("a fail high has a best action");
                         if let Some(i) = roots.iter().position(|r| r.1 == act) {
