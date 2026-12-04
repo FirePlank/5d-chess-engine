@@ -1165,6 +1165,7 @@ fn main() {
                 }
             }
         }
+        "sacmine" => sacmine(&args[2..], &mut out),
         "tactics" => tactics(
             args.get(2).map(|s| s.as_str()).unwrap_or("data/tactics.g"),
             args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2000),
@@ -2049,6 +2050,75 @@ fn puzzles(path: &str, ms: u64, out: &mut impl Write) {
         out.flush().unwrap();
     }
     writeln!(out, "solved {}/{}", solved, total).unwrap();
+}
+
+/// `sacmine <out.g> <max> <games.jsonl>...`: f-sac positions of engine games for a tactics suite.
+/// Every position up to present turn SAC_TURN (default 10) where the side to move has an f-sac
+/// signature travel (`sac::signature_travels`: a queen or bishop travel onto a square next to an
+/// enemy royal on a past board, capturing or checking) is searched to SAC_NODES nodes (default
+/// 1M, one thread); when its best action holds such a travel and scores SAC_MIN (default 150)
+/// or more, the position goes to `out.g` as `# sac played|missed <file>:<game> best <action>`
+/// ("missed": the game's engine played something else). At most `max` positions are searched;
+/// positions seen before are skipped.
+fn sacmine(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::{apply_uci_moves, position_from_uci};
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::Limits;
+    let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+    let (max_turn, nodes, min_cp) = (env("SAC_TURN", 10) as i32, env("SAC_NODES", 1_000_000) as u64, env("SAC_MIN", 150) as i32);
+    let path = &args[0];
+    let max: usize = args[1].parse().expect("max positions");
+    let mut file = std::fs::File::create(path).expect("output suite");
+    let mut seen = std::collections::HashSet::new();
+    let (mut searched, mut kept) = (0usize, 0usize);
+    'files: for games in &args[2..] {
+        let text = std::fs::read_to_string(games).expect("games file");
+        let fname = std::path::Path::new(games).file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        for line in text.lines() {
+            let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+            let game = json_field(line, "game").unwrap_or("?");
+            let Ok(mut s) = position_from_uci(pos) else { continue };
+            let acts: Vec<&str> = moves.split(" submit").map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+            for (i, act) in acts.iter().enumerate() {
+                if s.get_present().0 > max_turn {
+                    break;
+                }
+                let travels = kairos::engine::sac::signature_travels(&s);
+                if !travels.is_empty() && seen.insert(s.hash()) {
+                    if searched >= max {
+                        break 'files;
+                    }
+                    searched += 1;
+                    let mut e = AlphaBeta::new();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    let mut last = String::new();
+                    let best = e.find_best_move(&s, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |m| last = m);
+                    let mut w = last.split_whitespace().skip_while(|w| *w != "score").skip(1);
+                    let cp = match (w.next(), w.next().and_then(|v| v.parse::<i32>().ok())) {
+                        (Some("cp"), Some(v)) => v,
+                        (Some("mate"), Some(v)) if v > 0 => 100_000,
+                        _ => -100_000,
+                    };
+                    if let Some(a) = best {
+                        let lan = kairos::web::tree::action_lan(&s, &a);
+                        if cp >= min_cp && travels.iter().any(|t| lan.contains(&t.to_string())) {
+                            let played = travels.iter().any(|t| act.contains(&t.to_string()));
+                            let g = format!("G 1 {} moves {}", pos, acts[..i].iter().map(|a| format!("{} submit", a)).collect::<Vec<_>>().join(" "));
+                            writeln!(file, "# sac {} {}:{} T{} cp {} best {}", if played { "played" } else { "missed" }, fname, game, s.get_present().0, cp.min(9999), lan).unwrap();
+                            writeln!(file, "{}", g.trim_end()).unwrap();
+                            kept += 1;
+                        }
+                    }
+                    writeln!(out, "{} searched, {} kept", searched, kept).unwrap();
+                    out.flush().unwrap();
+                }
+                if apply_uci_moves(&mut s, &format!("{} submit", act)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    writeln!(out, "done: {} searched, {} kept -> {}", searched, kept, path).unwrap();
 }
 
 /// Tactics regression suite (`kairos::misc::tactics`): searches each position for `ms` and
