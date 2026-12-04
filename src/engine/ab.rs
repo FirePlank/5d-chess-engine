@@ -3096,17 +3096,8 @@ impl AlphaBeta {
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
-                        // It runs at this node's ply: its killers and quiet actions are not this
-                        // node's (they would take its killer slots and its history malus).
-                        let killers = self.killers.get(ply).cloned();
                         let v = self.negamax(s, (depth - 1) / 2, ply, sb - 1, sb, false);
                         (self.excluded, self.excl_key) = outer;
-                        if let Some(k) = killers {
-                            self.killers[ply] = k;
-                        }
-                        if let Some(q) = self.quiets.get_mut(ply) {
-                            q.clear();
-                        }
                         if self.aborted {
                             return 0;
                         }
