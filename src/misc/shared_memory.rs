@@ -56,10 +56,13 @@ mod imp {
     /// before it.
     pub struct Allocator;
 
-    /// Size classes of the per-thread lists: powers of two from 16 bytes (`16 << class`).
-    const CLASSES: usize = 13;
+    /// Size classes of the per-thread lists: multiples of 16 bytes up to 64, then four steps per
+    /// power of two (80, 96, 112, 128, 160, ...) up to `LARGEST`, so a block wastes at most a
+    /// fifth of its class. (Powers of two alone gave each 33 KB hypercuboid of a many-timeline
+    /// search a 64 KB block: the browser's 4 GB memory ran out with 8 threads.)
+    const CLASSES: usize = 44;
     const SMALLEST: usize = 16;
-    const LARGEST: usize = SMALLEST << (CLASSES - 1);
+    const LARGEST: usize = 64 << 10;
     /// Bytes a thread keeps in each class's list; what it frees beyond goes back to the C allocator.
     const KEEP_BYTES: usize = 256 << 10;
 
@@ -77,8 +80,23 @@ mod imp {
         if layout.size() > LARGEST || layout.align() > SMALLEST {
             return None;
         }
-        let size = layout.size().max(SMALLEST);
-        Some((usize::BITS - (size - 1).leading_zeros()) as usize - SMALLEST.trailing_zeros() as usize)
+        let n = layout.size().max(SMALLEST);
+        if n <= 64 {
+            return Some(n.div_ceil(16) - 1);
+        }
+        // 2^(k-1) < n <= 2^k, in four steps of 2^(k-3).
+        let k = (usize::BITS - (n - 1).leading_zeros()) as usize;
+        Some(4 + (k - 7) * 4 + (n - 1 - (1 << (k - 1))) / (1 << (k - 3)))
+    }
+
+    /// The bytes of a block of `class`.
+    #[inline]
+    fn class_size(class: usize) -> usize {
+        if class < 4 {
+            return (class + 1) * 16;
+        }
+        let k = 7 + (class - 4) / 4;
+        (1 << (k - 1)) + ((class - 4) % 4 + 1) * (1 << (k - 3))
     }
 
     /// The least the memory grows by at a time, and the most.
@@ -108,8 +126,8 @@ mod imp {
     /// The C allocator's layout of a block of `class`.
     #[inline]
     fn class_layout(class: usize) -> Layout {
-        // SAFETY: a power of two size, 16-byte aligned.
-        unsafe { Layout::from_size_align_unchecked(SMALLEST << class, SMALLEST) }
+        // SAFETY: a non-zero multiple of 16 bytes, 16-byte aligned.
+        unsafe { Layout::from_size_align_unchecked(class_size(class), SMALLEST) }
     }
 
     unsafe impl GlobalAlloc for Allocator {
@@ -129,9 +147,9 @@ mod imp {
                     });
                     if kept.is_null() {
                         // SAFETY: a valid non-zero layout.
-                        (unsafe { system_alloc(class_layout(c)) }, SMALLEST << c)
+                        (unsafe { system_alloc(class_layout(c)) }, class_size(c))
                     } else {
-                        (kept, SMALLEST << c)
+                        (kept, class_size(c))
                     }
                 }
                 // SAFETY: as `GlobalAlloc::alloc`, forwarded.
@@ -149,7 +167,7 @@ mod imp {
                 Some(c) => {
                     let keep = KEPT.with(|kept| {
                         let n = kept[c].get();
-                        let keep = n < (KEEP_BYTES / (SMALLEST << c)).max(64);
+                        let keep = n < (KEEP_BYTES / class_size(c)).max(32);
                         if keep {
                             kept[c].set(n + 1);
                         }
