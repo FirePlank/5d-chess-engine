@@ -53,6 +53,10 @@ const ROOT_CAP: usize = 1000;
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
 const QCAP: usize = 4;
+/// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
+/// travel): actions looked at in node order, and searched.
+const QT_GEN: usize = 8;
+const QT_CAP: usize = 2;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -1693,6 +1697,67 @@ impl AlphaBeta {
         None
     }
 
+    /// Quiescence's checking travels: of the first `QT_GEN` actions in node order (checks come
+    /// first), at most `QT_CAP` that move a piece across time or timelines and give check, each
+    /// answered by the evasion search. The best score when one beats `alpha`, else None.
+    fn q_sac_travels(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32) -> Option<i32> {
+        let mut nb = self.bufs.pop().unwrap_or_default();
+        let ss = nb.info.rebuild(s, true);
+        let first = Self::without_future(s, &nb.info, &ss);
+        {
+            let NodeBufs { info, cursor, order, .. } = &mut *nb;
+            self.start_actions(s, info, cursor, order, first, true);
+        }
+        let mut best: Option<i32> = None;
+        let (mut generated, mut tried) = (0, 0);
+        while generated < QT_GEN && tried < QT_CAP {
+            let next = {
+                let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                cursor.next_with(info, s, &mut |o, sc| self.branch_order(s, info, order, o, sc))
+            };
+            let act = match next {
+                Err(NeedBranch) => {
+                    nb.info.materialize_branch(s);
+                    continue;
+                }
+                Ok(None) => {
+                    if interrupted() {
+                        self.aborted = true;
+                    }
+                    break;
+                }
+                Ok(Some(act)) => act,
+            };
+            generated += 1;
+            if !act.iter().any(|m| m.from.tl() != m.to.tl()) {
+                continue;
+            }
+            let mark = Self::make(s, &act);
+            if !self.in_check(s) {
+                s.unmake(mark);
+                continue;
+            }
+            tried += 1;
+            let v = -self.qsearch(s, ply + 1, -beta, -alpha, qd - 1, Some(true));
+            s.unmake(mark);
+            if self.aborted {
+                break;
+            }
+            if v > alpha {
+                alpha = v;
+                best = Some(v);
+                self.pv_update(ply, &act);
+                if v >= beta {
+                    break;
+                }
+            }
+        }
+        self.bufs.push(nb);
+        // (A quiet node claims no proof, as without these travels.)
+        self.proven = false;
+        if self.aborted { None } else { best }
+    }
+
     /// Finds a mate in one by a lone travel (every other board passing). Each candidate is
     /// tried exactly, since the check detector misses checks from other timelines.
     fn lone_travel_mate(&mut self, s: &mut State, info: &HcInfo) -> Option<MoveSeq> {
@@ -2858,7 +2923,17 @@ impl AlphaBeta {
             }
             // (The gains of many boards are summed: kept within the evaluation range, never a
             // mate score.)
-            return (stand + gain).clamp(-EVAL_MAX, EVAL_MAX);
+            let resolved = (stand + gain).clamp(-EVAL_MAX, EVAL_MAX);
+            // At the first level, a checking sacrifice by time travel (an f7/f2 sac) is searched
+            // with the evasions that answer it: such an attack at the horizon is invisible to
+            // the static evaluation and the capture gains.
+            if qd == QDEPTH && resolved < beta && ply + 2 < MAX_PLY && !super::sac::signature_travels(s).is_empty() {
+                if let Some(v) = self.q_sac_travels(s, ply, alpha.max(resolved), beta, qd) {
+                    return v;
+                }
+                self.proven = false;
+            }
+            return resolved;
         }
         // In check: the evasion that failed high here last first, before building the rest.
         let mut best = -INF;
