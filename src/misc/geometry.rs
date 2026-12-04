@@ -4,12 +4,50 @@ use super::integer_set::{Bits, Index, IntegerSet};
 
 pub type Point = Vec<Index>;
 
-/// A product of per-axis coordinate sets, stored flat: every axis gets `k` words. Word
-/// buffers are recycled through a per-thread pool.
+/// A product of per-axis coordinate sets, stored flat: the axes before `split` get `k0` words
+/// each, the rest `k1` (`Layout`). Word buffers are recycled through a per-thread pool.
 #[derive(Default, PartialEq, Eq)]
 pub struct Hc {
-    k: usize,
+    layout: Layout,
     w: Vec<u64>,
+}
+
+/// Where each axis of a hypercuboid lies in its words: two widths, so the many narrow axes of
+/// boards' moves don't take the width of the arrival axes after them (with many timelines an
+/// arrival axis needs 34 words and a board's moves one or two: one width for all doubled the
+/// words every hypercuboid copy moves).
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+struct Layout {
+    k0: u32,
+    k1: u32,
+    split: u32,
+    dim: u32,
+}
+
+impl Layout {
+    /// For axes of `widths` words: `k1` the widest, from the first axis that wide on.
+    fn of(widths: impl Iterator<Item = usize> + Clone) -> Layout {
+        let k1 = widths.clone().max().unwrap_or(0).max(1);
+        let split = widths.clone().position(|w| w == k1).unwrap_or(0);
+        let k0 = widths.clone().take(split).max().unwrap_or(0).max(1);
+        Layout { k0: k0 as u32, k1: k1 as u32, split: split as u32, dim: widths.count() as u32 }
+    }
+    /// Words in all.
+    #[inline(always)]
+    fn words(&self) -> usize {
+        self.split as usize * self.k0 as usize + (self.dim - self.split) as usize * self.k1 as usize
+    }
+    /// The words of axis `i`.
+    #[inline(always)]
+    fn range(&self, i: usize) -> std::ops::Range<usize> {
+        let (split, k0, k1) = (self.split as usize, self.k0 as usize, self.k1 as usize);
+        if i < split {
+            i * k0..(i + 1) * k0
+        } else {
+            let start = split * k0 + (i - split) * k1;
+            start..start + k1
+        }
+    }
 }
 
 thread_local! {
@@ -18,29 +56,42 @@ thread_local! {
     static HC_POOL_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 const HC_POOL_MAX: usize = 1 << 16;
-/// Words a thread's pool holds at most (64 MB): with many timelines a buffer is ~27 KB, and
-/// 65,536 of them per search thread ran the browser's 4 GB memory out.
-const HC_POOL_WORDS: usize = 8 << 20;
+/// Words a thread's pool holds at most (64 MB; 8 MB in the browser, whose threads share one
+/// memory of at most 4 GB and whose allocator keeps small blocks per thread anyway): with many
+/// timelines a buffer is ~14 KB, and 65,536 of them per search thread ran that memory out.
+const HC_POOL_WORDS: usize = if cfg!(target_arch = "wasm32") { 1 << 20 } else { 8 << 20 };
 
 /// A word buffer holding a copy of `src` (from the pool when one is free).
 #[inline]
 fn pooled_copy(src: &[u64]) -> Vec<u64> {
     let mut w = HC_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
     HC_POOL_HELD.with(|h| h.set(h.get() - w.capacity()));
-    w.clear();
+    fit(&mut w, src.len());
     w.extend_from_slice(src);
     w
+}
+
+/// Empty `w`, holding at least `n` words. A buffer too small is replaced by one of exactly `n`
+/// words, not grown: growing doubles it, and the pool then held buffers two to four times the
+/// size of the hypercuboids (with 57 timelines, a quarter of a search's memory).
+#[inline]
+fn fit(w: &mut Vec<u64>, n: usize) {
+    w.clear();
+    if w.capacity() < n {
+        *w = Vec::with_capacity(n);
+    }
 }
 
 impl Clone for Hc {
     #[inline]
     fn clone(&self) -> Self {
-        Hc { k: self.k, w: pooled_copy(&self.w) }
+        Hc { layout: self.layout, w: pooled_copy(&self.w) }
     }
 
     fn clone_from(&mut self, source: &Self) {
-        self.k = source.k;
-        self.w.clone_from(&source.w);
+        self.layout = source.layout;
+        fit(&mut self.w, source.w.len());
+        self.w.extend_from_slice(&source.w);
     }
 }
 
@@ -66,14 +117,14 @@ impl std::ops::Index<usize> for Hc {
     type Output = Bits;
     #[inline(always)]
     fn index(&self, i: usize) -> &Bits {
-        Bits::from_words(&self.w[i * self.k..(i + 1) * self.k])
+        Bits::from_words(&self.w[self.layout.range(i)])
     }
 }
 impl std::ops::IndexMut<usize> for Hc {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut Bits {
-        let k = self.k;
-        Bits::from_words_mut(&mut self.w[i * k..(i + 1) * k])
+        let r = self.layout.range(i);
+        Bits::from_words_mut(&mut self.w[r])
     }
 }
 
@@ -116,22 +167,23 @@ impl Slice {
 impl Hc {
     /// Axes sized to hold every value of the given sets (and of any subset of them).
     pub fn new(axes: Vec<IntegerSet>) -> Self {
-        let k = axes.iter().map(|a| a.words().len()).max().unwrap_or(0).max(1);
-        let mut w = vec![0u64; k * axes.len()];
+        let layout = Layout::of(axes.iter().map(|a| a.words().len()));
+        let mut w = vec![0u64; layout.words()];
         for (n, a) in axes.iter().enumerate() {
-            w[n * k..n * k + a.words().len()].copy_from_slice(a.words());
+            let start = layout.range(n).start;
+            w[start..start + a.words().len()].copy_from_slice(a.words());
         }
-        Hc { k, w }
+        Hc { layout, w }
     }
     /// Make this `dim` axes, axis `n` holding {0, ..., len(n) - 1} (reusing the storage).
     pub fn set_ranges(&mut self, dim: usize, len: impl Fn(usize) -> usize) {
-        let k = (0..dim).map(|n| len(n).div_ceil(64)).max().unwrap_or(0).max(1);
-        self.k = k;
-        self.w.clear();
-        self.w.resize(k * dim, 0);
+        let layout = Layout::of((0..dim).map(|n| len(n).div_ceil(64)));
+        self.layout = layout;
+        fit(&mut self.w, layout.words());
+        self.w.resize(layout.words(), 0);
         for n in 0..dim {
             let l = len(n);
-            let ax = &mut self.w[n * k..(n + 1) * k];
+            let ax = &mut self.w[layout.range(n)];
             ax[..l / 64].fill(u64::MAX);
             if !l.is_multiple_of(64) {
                 ax[l / 64] = (1u64 << (l % 64)) - 1;
@@ -145,7 +197,7 @@ impl Hc {
     }
     #[inline(always)]
     pub fn dimension(&self) -> usize {
-        self.w.len() / self.k.max(1)
+        self.layout.dim as usize
     }
     pub fn contains(&self, p: &Point) -> bool {
         (0..self.dimension()).all(|n| self[n].contains(p[n]))
@@ -401,7 +453,7 @@ mod tests {
                     for _ in 0..next() % 40 { fixed.insert((next() as usize % width) as Index); }
                     slice.fix_axis(i, fixed);
                 }
-                point.push((next() as usize % (hc.k * 64)) as Index);
+                point.push((next() as usize % (hc.layout.range(i).len() * 64)) as Index);
             }
             let expected = reference_slice(&hc, &slice);
             let mut got = Vec::new();

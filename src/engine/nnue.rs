@@ -676,7 +676,7 @@ impl Default for Cache {
 }
 
 /// The two sparse affine kernels, exact in any order: with AVX2 (`maddubs`/`madd`, as
-/// Stockfish's sparse layer) or portable.
+/// Stockfish's sparse layer), with wasm SIMD (`i32x4.dot_i16x8_s`, for the browser) or portable.
 #[allow(clippy::needless_range_loop)] // registers indexed alongside pointer offsets
 mod kernels {
     /// `sum[j] += Σ a[i] * w[i][j]` over groups of 4 inputs (`w` as `Model::l2_c`), skipping
@@ -699,7 +699,18 @@ mod kernels {
                 }
             }
         }
-        #[cfg(not(target_feature = "avx2"))]
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        match sum.len() {
+            8 => chunks4_wasm::<2>(a, w, sum),
+            16 => chunks4_wasm::<4>(a, w, sum),
+            24 => chunks4_wasm::<6>(a, w, sum),
+            32 => chunks4_wasm::<8>(a, w, sum),
+            40 => chunks4_wasm::<10>(a, w, sum),
+            48 => chunks4_wasm::<12>(a, w, sum),
+            56 => chunks4_wasm::<14>(a, w, sum),
+            _ => chunks4_wasm::<16>(a, w, sum),
+        }
+        #[cfg(not(any(target_feature = "avx2", all(target_arch = "wasm32", target_feature = "simd128"))))]
         chunks4_scalar(a, w, sum)
     }
 
@@ -765,7 +776,18 @@ mod kernels {
                 }
             }
         }
-        #[cfg(not(target_feature = "avx2"))]
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        match sum.len() {
+            8 => pairs_wasm::<2>(x, w, sum),
+            16 => pairs_wasm::<4>(x, w, sum),
+            24 => pairs_wasm::<6>(x, w, sum),
+            32 => pairs_wasm::<8>(x, w, sum),
+            40 => pairs_wasm::<10>(x, w, sum),
+            48 => pairs_wasm::<12>(x, w, sum),
+            56 => pairs_wasm::<14>(x, w, sum),
+            _ => pairs_wasm::<16>(x, w, sum),
+        }
+        #[cfg(not(any(target_feature = "avx2", all(target_arch = "wasm32", target_feature = "simd128"))))]
         pairs_scalar(x, w, sum)
     }
 
@@ -805,6 +827,75 @@ mod kernels {
             for k in 0..N {
                 let s = _mm256_loadu_si256(sum.as_ptr().add(8 * k) as *const __m256i);
                 _mm256_storeu_si256(sum.as_mut_ptr().add(8 * k) as *mut __m256i, _mm256_add_epi32(s, acc[k]));
+            }
+        }
+    }
+    /// `chunks4` with wasm SIMD, `N` blocks of 4 outputs. A block's 16 weight bytes hold 4
+    /// inputs for each of its outputs: widened to i16 and dotted with the inputs twice over,
+    /// each half gives every output's two input pairs in adjacent lanes, added at the end.
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    fn chunks4_wasm<const N: usize>(a: &[u8], w: &[i8], sum: &mut [i32]) {
+        use core::arch::wasm32::*;
+        let e = sum.len();
+        assert!(e == 4 * N && w.len() >= a.len() / 4 * e * 4);
+        let mut lo = [i32x4_splat(0); N];
+        let mut hi = [i32x4_splat(0); N];
+        for (c, x) in a.chunks_exact(4).enumerate() {
+            if u32::from_le_bytes([x[0], x[1], x[2], x[3]]) == 0 {
+                continue;
+            }
+            let (x0, x1, x2, x3) = (x[0] as u16, x[1] as u16, x[2] as u16, x[3] as u16);
+            let xv = u16x8(x0, x1, x2, x3, x0, x1, x2, x3);
+            let g = &w[c * e * 4..(c + 1) * e * 4];
+            for k in 0..N {
+                // SAFETY: 16 bytes at 16 * k lie in `g` (4 * N outputs of 4 bytes each).
+                let wv = unsafe { (g.as_ptr().add(16 * k) as *const v128).read_unaligned() };
+                lo[k] = i32x4_add(lo[k], i32x4_dot_i16x8(xv, i16x8_extend_low_i8x16(wv)));
+                hi[k] = i32x4_add(hi[k], i32x4_dot_i16x8(xv, i16x8_extend_high_i8x16(wv)));
+            }
+        }
+        for k in 0..N {
+            let t = i32x4_add(i32x4_shuffle::<0, 2, 4, 6>(lo[k], hi[k]), i32x4_shuffle::<1, 3, 5, 7>(lo[k], hi[k]));
+            for (j, s) in sum[4 * k..4 * k + 4].iter_mut().enumerate() {
+                *s += match j {
+                    0 => i32x4_extract_lane::<0>(t),
+                    1 => i32x4_extract_lane::<1>(t),
+                    2 => i32x4_extract_lane::<2>(t),
+                    _ => i32x4_extract_lane::<3>(t),
+                };
+            }
+        }
+    }
+
+    /// `pairs` with wasm SIMD, `N` blocks of 4 outputs (8 weights: each output's pair).
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    fn pairs_wasm<const N: usize>(x: &[i16], w: &[i16], sum: &mut [i32]) {
+        use core::arch::wasm32::*;
+        let h = sum.len();
+        assert!(h == 4 * N && w.len() >= x.len() / 2 * h * 2);
+        let mut acc = [i32x4_splat(0); N];
+        for (p, v) in x.chunks_exact(2).enumerate() {
+            let both = (v[0] as u16 as u32) | (v[1] as u16 as u32) << 16;
+            if both == 0 {
+                continue;
+            }
+            let xv = u32x4_splat(both);
+            let g = &w[p * h * 2..(p + 1) * h * 2];
+            for k in 0..N {
+                // SAFETY: 8 weights at 8 * k lie in `g` (4 * N outputs of 2 weights each).
+                let wv = unsafe { (g.as_ptr().add(8 * k) as *const v128).read_unaligned() };
+                acc[k] = i32x4_add(acc[k], i32x4_dot_i16x8(xv, wv));
+            }
+        }
+        for k in 0..N {
+            let t = acc[k];
+            for (j, s) in sum[4 * k..4 * k + 4].iter_mut().enumerate() {
+                *s += match j {
+                    0 => i32x4_extract_lane::<0>(t),
+                    1 => i32x4_extract_lane::<1>(t),
+                    2 => i32x4_extract_lane::<2>(t),
+                    _ => i32x4_extract_lane::<3>(t),
+                };
             }
         }
     }
