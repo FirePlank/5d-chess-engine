@@ -139,6 +139,9 @@ pub struct Timeline {
     pub boards: Vec<Board>,
     /// `board_key` of each board (kept so undoing a move needs no rehash).
     keys: Vec<u64>,
+    /// Per board, the squares of every royal enemy to each attacker (`Board::hostile`) on it
+    /// and the boards before it.
+    royals: Vec<[Bitboard; 2]>,
 }
 impl Timeline {
     #[inline(always)]
@@ -150,6 +153,23 @@ impl Timeline {
     pub fn keys(&self) -> &[u64] {
         &self.keys
     }
+    /// Squares of every royal enemy to an attacker of each color, on any board of this line.
+    #[inline(always)]
+    pub fn royals(&self) -> [Bitboard; 2] {
+        self.royals.last().copied().unwrap_or([0; 2])
+    }
+    fn push(&mut self, key: u64, b: Board) {
+        let r = self.royals();
+        self.royals.push([r[0] | royals_of(&b, false), r[1] | royals_of(&b, true)]);
+        self.keys.push(key);
+        self.boards.push(b);
+    }
+}
+
+/// Royal enemies to attacker `c` on `b`.
+#[inline(always)]
+pub fn royals_of(b: &Board, c: bool) -> Bitboard {
+    b.royal() & b.hostile(c)
 }
 
 #[derive(Clone)]
@@ -237,7 +257,7 @@ impl Multiverse {
         for (u, slot) in slots.into_iter().enumerate() {
             let first = slot.iter().position(|b| b.is_some());
             match first {
-                None => lines.push(Timeline { start: i32::MAX, boards: Vec::new(), keys: Vec::new() }),
+                None => lines.push(Timeline { start: i32::MAX, boards: Vec::new(), keys: Vec::new(), royals: Vec::new() }),
                 Some(s) => {
                     let mut bs = Vec::with_capacity(slot.len() - s);
                     for (k, b) in slot[s..].iter().enumerate() {
@@ -252,7 +272,11 @@ impl Multiverse {
                             }
                         }
                     }
-                    lines.push(Timeline { start: s as i32, boards: bs, keys: Vec::new() });
+                    let mut tl = Timeline { start: s as i32, boards: Vec::with_capacity(bs.len()), keys: Vec::new(), royals: Vec::new() };
+                    for (k, b) in bs.into_iter().enumerate() {
+                        tl.push(board_key(u_to_l(u as i32), s as i32 + k as i32, &b), b);
+                    }
+                    lines.push(tl);
                 }
             }
         }
@@ -273,15 +297,7 @@ impl Multiverse {
             active_max: 0,
             hash: 0,
         };
-        let mut h = 0u64;
-        for (u, tl) in m.lines.iter_mut().enumerate() {
-            for (k, b) in tl.boards.iter().enumerate() {
-                let key = board_key(u_to_l(u as i32), tl.start + k as i32, b);
-                tl.keys.push(key);
-                h ^= key;
-            }
-        }
-        m.hash = h;
+        m.hash = m.lines.iter().flat_map(|tl| tl.keys.iter()).fold(0, |h, k| h ^ k);
         let (a, b) = m.calculate_active_range();
         m.active_min = a;
         m.active_max = b;
@@ -367,8 +383,7 @@ impl Multiverse {
         let tl = &mut self.lines[u];
         let key = board_key(l, tl.start + tl.boards.len() as i32, &b);
         self.hash ^= key;
-        tl.keys.push(key);
-        tl.boards.push(b);
+        tl.push(key, b);
     }
     #[inline(always)]
     pub fn hash(&self) -> u64 {
@@ -395,7 +410,7 @@ impl Multiverse {
         let u = l_to_u(l) as usize;
         let v = tc_to_v(t, c);
         if u >= self.lines.len() {
-            self.lines.resize(u + 1, Timeline { start: i32::MAX, boards: Vec::new(), keys: Vec::new() });
+            self.lines.resize(u + 1, Timeline { start: i32::MAX, boards: Vec::new(), keys: Vec::new(), royals: Vec::new() });
         }
         self.l_min = self.l_min.min(l);
         self.l_max = self.l_max.max(l);
@@ -404,8 +419,7 @@ impl Multiverse {
         tl.start = v;
         let key = board_key(l, v, &b);
         self.hash ^= key;
-        tl.keys.push(key);
-        tl.boards.push(b);
+        tl.push(key, b);
     }
 
     /// Start a new timeline (only used for branching moves).
@@ -438,6 +452,7 @@ impl Multiverse {
         // The emptied timeline keeps its storage for the next branch.
         tl.boards.clear();
         tl.keys.clear();
+        tl.royals.clear();
         tl.start = i32::MAX;
         (self.l_min, self.l_max, self.active_min, self.active_max) = saved_ranges;
     }
@@ -446,6 +461,7 @@ impl Multiverse {
         let tl = &mut self.lines[u];
         if tl.boards.pop().is_some() {
             let k = tl.keys.pop().unwrap();
+            tl.royals.pop();
             self.hash ^= k;
         }
     }

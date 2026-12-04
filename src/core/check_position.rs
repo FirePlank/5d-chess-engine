@@ -44,6 +44,9 @@ pub struct CheckPosition<'a> {
     lines: Vec<LineView>,
     /// Only pieces on these squares of a source board are scanned.
     source_mask: Bitboard,
+    /// Squares of every royal enemy to an attacker of each color on any board in view: a
+    /// slide or leap ends on one of them or captures nothing.
+    royals: [Bitboard; 2],
     /// The state and every overlaid board outlive the view.
     _borrow: PhantomData<&'a Board>,
 }
@@ -172,8 +175,11 @@ impl<'a> CheckPosition<'a> {
         let (first, last) = s.get_lines_range();
         debug_assert!(l_min <= first && last <= l_max);
         let m = s.multiverse();
+        let mut royals = [0; 2];
         for l in first..=last {
             let tl = m.timeline(l);
+            let r = tl.royals();
+            royals = [royals[0] | r[0], royals[1] | r[1]];
             let line = &mut lines[(l - l_min) as usize];
             line.start = tl.start;
             line.end = tl.end();
@@ -181,7 +187,7 @@ impl<'a> CheckPosition<'a> {
             line.base_start = tl.start;
             line.base_len = tl.boards.len() as i32;
         }
-        CheckPosition { first_line: l_min, lines, source_mask: !0, _borrow: PhantomData }
+        CheckPosition { first_line: l_min, lines, source_mask: !0, royals, _borrow: PhantomData }
     }
 
     pub fn into_buf(self) -> CheckBuf {
@@ -247,6 +253,7 @@ impl<'a> CheckPosition<'a> {
         line.added_start = v;
         line.end = v;
         line.added = b;
+        self.royals = [self.royals[0] | royals_of(b, false), self.royals[1] | royals_of(b, true)];
     }
 
     /// Board at half-turn `v` of line `l`.
@@ -287,8 +294,10 @@ impl<'a> CheckPosition<'a> {
         let overlays = [Some(mv), departure];
         let mut sources = [0i32; 2];
         let mut saved = [NO_LINE; 2];
+        let saved_royals = self.royals;
         let mut count = 0;
         for upd in overlays.iter().flatten() {
+            self.royals = [self.royals[0] | royals_of(upd.value, false), self.royals[1] | royals_of(upd.value, true)];
             let start = 2 * upd.t + upd.c as i32;
             sources[count] = upd.l;
             let line = &mut self.lines[(upd.l - self.first_line) as usize];
@@ -321,6 +330,7 @@ impl<'a> CheckPosition<'a> {
         for i in 0..count {
             self.lines[(sources[i] - self.first_line) as usize] = saved[i];
         }
+        self.royals = saved_royals;
         result
     }
 
@@ -532,7 +542,9 @@ impl<'a> CheckPosition<'a> {
             }
             false
         };
-        let rooks = source.lrook() & friendly;
+        // A pure slide keeps its square: only pieces standing where some royal stands can hit.
+        let royals = self.royals[c as usize];
+        let rooks = source.lrook() & friendly & royals;
         if rooks != 0 {
             for d in ORTHOGONAL_TL {
                 if scan_direction(d, rooks, emit) {
@@ -540,7 +552,7 @@ impl<'a> CheckPosition<'a> {
                 }
             }
         }
-        let bishops = source.lbishop() & friendly;
+        let bishops = source.lbishop() & friendly & royals;
         if bishops != 0 {
             for d in DIAGONAL_TL {
                 if scan_direction(d, bishops, emit) {
@@ -628,6 +640,17 @@ impl<'a> CheckPosition<'a> {
             project(false, orth, emit) || project(true, diag, emit)
         };
         let (bishops, unicorns, dragons) = (source.lbishop() & friendly, source.lunicorn() & friendly, source.ldragon() & friendly);
+        if bishops | unicorns | dragons == 0 {
+            return false;
+        }
+        // A compound slide ends on a square a rook (orthogonal steps) or bishop (diagonal) line
+        // away: only pieces on such a line through some royal can hit.
+        let (mut orth_lines, mut diag_lines) = (0u64, 0u64);
+        for sq in marked_pos(self.royals[c as usize]) {
+            orth_lines |= rook_attack(sq, 0);
+            diag_lines |= bishop_attack(sq, 0);
+        }
+        let (bishops, unicorns, dragons) = (bishops & orth_lines, unicorns & (orth_lines | diag_lines), dragons & diag_lines);
         if bishops | unicorns != 0 {
             for d in ORTHOGONAL_TL {
                 if scan_direction(d, bishops, unicorns, emit) {
@@ -648,6 +671,11 @@ impl<'a> CheckPosition<'a> {
     /// Whether some leap (king, knight, pawn or brawn step to another board) of `friendly`
     /// pieces captures a royal: exactly when `scan_jumps` would emit something.
     fn jump_threat(&self, c: bool, p0: Vec4, source: &Board, friendly: Bitboard) -> bool {
+        // Every leap ends within a king step of its square, a knight's within two.
+        let near = king_spread(self.royals[c as usize]);
+        if friendly & ((source.lking() | source.lpawn() | source.lrawn()) & near | source.lknight() & king_spread(near)) == 0 {
+            return false;
+        }
         let royals_at = |d: Vec4| self.board_at(p0 + d, c).map(|b| b.royal() & b.hostile(c)).unwrap_or(0);
         let kings = source.lking() & friendly;
         let knights = source.lknight() & friendly;

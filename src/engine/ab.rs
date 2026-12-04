@@ -145,6 +145,12 @@ const ASP_WINDOW: i32 = 750;
 const ASP_FAIL_MULT: i32 = 2;
 const ASP_MAX_WINDOW: i32 = ASP_WINDOW * 1000 / 60;
 const ASP_MAX_TRIES: i32 = 4;
+/// A root action that beats the ones searched before it in an unfinished depth is reported at
+/// once ("lowerbound": the rest may beat it) once the search has run this long, as Stockfish
+/// reports its fail highs: the depth where a better action shows up is the slowest of all, and
+/// the last depth's line would stand on screen until it ends. Shorter searches print only
+/// completed depths.
+const BOUND_INFO_MS: u128 = 1000;
 
 /// Late move reduction for the `index`-th action at `depth`: 1 + ln(depth) ln(index) / 3.
 #[inline]
@@ -732,6 +738,8 @@ pub struct AlphaBeta {
     /// Escape search results by position.
     mate_memo: MateMemo,
     travel_memo: TravelMemo,
+    /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
+    sac_exts: Vec<u8>,
     skill_level: u8,
     /// `SacBot` (testing): play an f-sac signature travel (`sac::signature_travels`) whenever
     /// one is legal, without a search: the opponent of the sac gauntlet.
@@ -1126,6 +1134,7 @@ impl AlphaBeta {
             escapes: Vec::new(),
             mate_memo: MateMemo::default(),
             travel_memo: TravelMemo::default(),
+            sac_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
             sac_bot: false,
             helpers: Vec::new(),
@@ -3048,8 +3057,22 @@ impl AlphaBeta {
 
     /// The depth a root action is searched to (both root paths, single-line and MultiPV, use it):
     /// the iteration's, less the skill level's travel reduction.
-    fn root_child_depth(&self, act: &MoveSeq, depth: i32) -> i32 {
-        depth - super::skill::travel_reduction(self.skill_level, act)
+    fn root_child_depth(&mut self, child: &State, act: &MoveSeq, depth: i32) -> i32 {
+        self.sac_exts[0] = 0;
+        depth - super::skill::travel_reduction(self.skill_level, act) + self.sac_ext(child, act, 0)
+    }
+
+    /// One ply more for the child `child` reached by `act` from ply `ply` when `act` is a checking
+    /// sacrifice by time travel (a travel onto a board up to turn `sac::SIG_TURN` that gives
+    /// check), the first on its line: the attack after the recapture takes several quiet moves,
+    /// past the horizon at the depths it is first searched to. Sets the child's count.
+    fn sac_ext(&mut self, child: &State, act: &MoveSeq, ply: usize) -> i32 {
+        let base = self.sac_exts[ply];
+        let ext = (base == 0
+            && act.iter().any(|m| m.from.tl() != m.to.tl() && m.to.t() <= super::sac::SIG_TURN)
+            && self.in_check(child)) as u8;
+        self.sac_exts[ply + 1] = base + ext;
+        ext as i32
     }
 
     /// Search one remembered action (TT move or killer) with PVS; returns its score.
@@ -3209,7 +3232,7 @@ impl AlphaBeta {
         }
         for (k, act) in remembered.into_iter().enumerate() {
             let Some(mark) = Self::make_checked(s, &act) else { continue };
-            let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act);
+            let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             // The TT action keeps the node's PV status; killers after it are null-window.
             let v = if k == 0 && tt_action.is_some() && !(excl_node && self.excluded.as_ref() == tt_action.as_ref()) {
                 let v = -self.negamax(s, child_depth - 1 + tt_ext, ply + 1, -beta, -alpha, pv);
@@ -3284,7 +3307,7 @@ impl AlphaBeta {
                 continue;
             }
             let mark = Self::make(s, &act);
-            let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act);
+            let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             let v = self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv);
             if self.aborted {
                 self.bufs.push(nb);
@@ -3441,7 +3464,7 @@ impl AlphaBeta {
                         continue;
                     }
                     let mut v;
-                    let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act);
+                    let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     self.known_check = child_check;
                     if searched == 0 {
                         v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
@@ -3538,7 +3561,7 @@ impl AlphaBeta {
                         break 'widen None;
                     }
                     let mark = Self::make(s, &act);
-                    let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act);
+                    let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
                     if self.aborted {
                         break 'widen Some(0);
@@ -3762,6 +3785,15 @@ pub fn score_text(score: i32) -> String {
         let s = score.clamp(-(MATE - 1000), MATE - 1000);
         let (w, d, l) = super::wdl(s);
         format!("cp {} wdl {} {} {}", super::report_cp(s), w, d, l)
+    }
+}
+
+/// `line` (an `info_text`) with `bound` after its score, as UCI places it ("score cp 35
+/// lowerbound wdl ...").
+fn with_bound(line: &str, bound: &str) -> String {
+    match line.find(" wdl ") {
+        Some(i) => format!("{} {}{}", &line[..i], bound, &line[i..]),
+        None => line.to_string(),
     }
 }
 
@@ -4490,7 +4522,7 @@ impl AlphaBeta {
                     for (k, (_, act)) in roots.iter().enumerate() {
                         let act_nodes0 = self.nodes;
                         let mark = Self::make(&mut work, act);
-                        let child_depth = self.root_child_depth(act, depth);
+                        let child_depth = self.root_child_depth(&work, act, depth);
                         let v = if k == 0 {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
@@ -4521,6 +4553,11 @@ impl AlphaBeta {
                             best_nodes = self.nodes - act_nodes0;
                             iter_best = Some((v, act.clone(), self.proven));
                             iter_pv = self.root_pv(act);
+                            if main && k > 0 && start.elapsed().as_millis() >= BOUND_INFO_MS {
+                                let nodes = self.nodes + helper_nodes.iter().map(|c| c.0.load(Ordering::Relaxed)).sum::<u64>();
+                                let line = self.info_text(root, depth, 0, v, &iter_pv, nodes, start.elapsed().as_secs_f64(), roots.len());
+                                info(with_bound(&line, "lowerbound"));
+                            }
                             if v >= beta {
                                 break; // Fail high.
                             }
@@ -4708,7 +4745,7 @@ impl AlphaBeta {
         for (k, (_, act)) in roots.iter().enumerate() {
             let bar = if top.len() >= want { top[want - 1] } else { -INF };
             let mark = Self::make(work, act);
-            let child_depth = self.root_child_depth(act, depth);
+            let child_depth = self.root_child_depth(&work, act, depth);
             let mut exact = true;
             let v = if k == 0 {
                 let mut v = -self.negamax(work, child_depth - 1, 1, -hi, -lo, true);
