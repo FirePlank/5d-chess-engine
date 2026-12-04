@@ -734,10 +734,11 @@ pub trait TermSource {
         None
     }
     fn past_put(&mut self, _key: u64, _v: [i32; 2]) {}
-    /// The standard-chess terms of board `b` (`chess::board_chess`), memoized where the terms
-    /// are.
-    fn chess(&mut self, b: &Board, w: i32, h: i32) -> BoardChess {
-        chess::board_chess(b, w, h)
+    /// The terms of board `b` and, when `chess`, its standard-chess terms
+    /// (`chess::board_chess`), memoized where the terms are.
+    fn terms_chess(&mut self, b: &Board, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
+        let bc = chess.then(|| chess::board_chess(b, w, h));
+        (bc, self.terms(b, w, h))
     }
 }
 
@@ -770,15 +771,39 @@ impl Default for TermCache {
     }
 }
 
+/// Multipliers of `TermCache::slot`, one per word of `Board::raw_bbs`.
+const SLOT_MUL: [u64; 12] = [
+    0x4164d8399f767c45, 0x5bc8fbbcbde5c099, 0xb0c11fdecb91ce37, 0xd76d4330f1446beb, 0xa6eb8c9ebd69fe29, 0x87b0b125ec1d7da1,
+    0xd7210dff076ce2ef, 0xc6a5387777330bdb, 0x3fc1ea36f17fd375, 0x0d464138a6233255, 0x2827688de6a16a3b, 0x5f2dd97f1cfb10f7,
+];
+
 impl TermCache {
+    /// The slot of board `b` (words multiplied independently, then mixed once).
     #[inline]
     fn slot(&self, b: &Board) -> usize {
-        let mut k = 0x9e3779b97f4a7c15u64;
-        for x in b.raw_bbs() {
-            k = (k ^ x).wrapping_mul(0xbf58476d1ce4e5b9);
-            k ^= k >> 29;
+        let mut k = 0u64;
+        for (x, m) in b.raw_bbs().iter().zip(SLOT_MUL) {
+            k = k.wrapping_add((x ^ (x >> 32)).wrapping_mul(m));
         }
+        k ^= k >> 29;
+        k = k.wrapping_mul(0xbf58476d1ce4e5b9);
         (k >> 52) as usize & (self.slots.len() - 1)
+    }
+
+    /// The slot holding board `b`'s terms, computed into it if it held something else.
+    #[inline]
+    fn fill(&mut self, b: &Board, w: i32, h: i32) -> usize {
+        if self.size != (w, h) {
+            self.size = (w, h);
+            self.slots.iter_mut().for_each(|e| e.1 = false);
+        }
+        let i = self.slot(b);
+        let e = &mut self.slots[i];
+        if !e.1 || e.0 != *b {
+            *e = (*b, true, board_terms(b, w, h));
+            self.chess[i] = None;
+        }
+        i
     }
 }
 
@@ -794,25 +819,14 @@ impl TermSource for TermCache {
     }
     #[inline]
     fn terms(&mut self, b: &Board, w: i32, h: i32) -> &BoardTerms {
-        if self.size != (w, h) {
-            self.size = (w, h);
-            self.slots.iter_mut().for_each(|e| e.1 = false);
-        }
-        let i = self.slot(b);
-        let e = &mut self.slots[i];
-        if !e.1 || e.0 != *b {
-            *e = (*b, true, board_terms(b, w, h));
-            self.chess[i] = None;
-        }
+        let i = self.fill(b, w, h);
         &self.slots[i].2
     }
-    fn chess(&mut self, b: &Board, w: i32, h: i32) -> BoardChess {
-        let i = self.slot(b);
-        // Only a slot holding this very board (its terms were just asked for) keeps them.
-        if self.size != (w, h) || !self.slots[i].1 || self.slots[i].0 != *b {
-            return chess::board_chess(b, w, h);
-        }
-        *self.chess[i].get_or_insert_with(|| chess::board_chess(b, w, h))
+    #[inline]
+    fn terms_chess(&mut self, b: &Board, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
+        let i = self.fill(b, w, h);
+        let bc = chess.then(|| *self.chess[i].get_or_insert_with(|| chess::board_chess(b, w, h)));
+        (bc, &self.slots[i].2)
     }
 }
 
@@ -843,9 +857,7 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
         let (t, c) = s.get_timeline_end(l);
         let b = s.board(l, t, c);
         let active = l >= amin && l <= amax;
-        // (Before the terms: those borrow the source for the rest of the iteration.)
-        let bc = (active && chess_on).then(|| src.chess(b, w, h));
-        let bt = src.terms(b, w, h);
+        let (bc, bt) = src.terms_chess(b, w, h, active && chess_on);
         if let Some(a) = atts.get_mut((l - l_min) as usize) {
             *a = [bt.att[0], bt.att[1], bt.att_nr[0], bt.att_nr[1]];
         }
