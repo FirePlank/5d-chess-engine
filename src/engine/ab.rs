@@ -57,10 +57,6 @@ const QCAP: usize = 4;
 /// travel): actions looked at in node order, and searched.
 const QT_GEN: usize = 8;
 const QT_CAP: usize = 2;
-/// Evaluation bonus of a side to move holding an f-sac signature travel (a checking sacrifice
-/// by time travel onto an early board), and the last present turn it is looked for.
-const SAC_THREAT: i32 = 60;
-const SAC_THREAT_TURN: i32 = 12;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -1172,9 +1168,6 @@ impl AlphaBeta {
             }
             (n, None) => n.unwrap_or(0),
         };
-        // An f7/f2 sacrifice in hand: the attack it starts is past the horizon of the static
-        // evaluation (and, one ply up, the defender's move allowed it).
-        let v = if s.get_present().0 <= SAC_THREAT_TURN && !super::sac::signature_travels(s).is_empty() { (v + SAC_THREAT).min(EVAL_MAX) } else { v };
         self.known.store(i, key, |e| {
             e.eval = v;
             e.flags |= KNOWN_EVAL;
