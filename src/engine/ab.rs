@@ -4490,6 +4490,10 @@ impl AlphaBeta {
             let mut window = ASP_WINDOW;
             let (mut lo, mut hi) = if aspire { (prev_score - window, prev_score + window) } else { (-INF, INF) };
             let mut tries = 0;
+            // Fail highs of this depth so far: each re-search goes a ply shallower (as
+            // Stockfish's): the action that failed high is likely best, and the next depth
+            // searches it in full.
+            let mut fail_highs = 0;
             // The action and line of the last fail high: kept if the re-search is interrupted
             // before it has a best of its own.
             let mut fail_high: Option<(MoveSeq, Vec<MoveSeq>)> = None;
@@ -4519,16 +4523,17 @@ impl AlphaBeta {
                     scores = Vec::with_capacity(roots.len());
                     let mut top = -INF;
                     let (iter_nodes0, mut best_nodes) = (self.nodes, 0u64);
+                    let search_depth = (depth - fail_highs).max(1);
                     for (k, (_, act)) in roots.iter().enumerate() {
                         let act_nodes0 = self.nodes;
                         let mark = Self::make(&mut work, act);
-                        let child_depth = self.root_child_depth(&work, act, depth);
+                        let child_depth = self.root_child_depth(&work, act, search_depth);
                         let v = if k == 0 {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
                             // Late root actions are reduced, never pruned.
-                            let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
-                            let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
+                            let child_check = if search_depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
+                            let r = if child_check == Some(false) { (lmr(search_depth, k) - 1).clamp(0, search_depth - 2) } else { 0 };
                             self.known_check = child_check;
                             let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
                             if !self.aborted && v > alpha && r > 0 {
@@ -4569,11 +4574,13 @@ impl AlphaBeta {
                         break;
                     }
                     if top <= lo {
+                        fail_highs = 0;
                         window *= ASP_FAIL_MULT;
                         lo = (prev_score - window).max(-INF);
                         // Nothing reached the last depth's score: an earlier fail high is stale.
                         fail_high = None;
                     } else if top >= hi {
+                        fail_highs += 1;
                         window *= ASP_FAIL_MULT;
                         hi = (prev_score + window).min(INF);
                         // The action that failed high is searched first again.
