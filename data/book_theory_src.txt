@@ -218,6 +218,13 @@
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. d4 / d5 3. c3 / c6 4. Bg5 / Bg4 5. e3 / Ne4 6. h3 / Bxf3 {know} 7. Qxf3 {play 10}
 
 
+# --- 4. Bf4 Bf5 5. e3 Nbd7 6. Bd3 (site losses op7pTy and qayxss, 2026-12-06, the same line twice:
+# out of book Kairos played 6...g6?!, then 7. Bxf5 gxf5 8. Ng5 and 9. Nxf7 Kxf7 left the king open to
+# a queen travel onto h7 that it sees only after Bb8, ~100M nodes later). Black trades with 6...Bxd3
+# and keeps the kingside closed (7...e6: +45 for White at depth 16, no attack after 8. Ng5 Qe7).
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. d4 / d5 3. c3 / c6 4. Bf4 / Bf5 5. e3 / Nbd7 {play 10} 6. Bd3 {know} / Bxd3 {play 10} 7. Qxd3 {know} / e6 {play 10}
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. d4 / d5 3. c3 / c6 4. Bf4 / Bf5 5. e3 / Nbd7 6. Bd3 / g6 {know} 7. Bxf5 {play 10} / gxf5 {know} 8. Ng5 {play 10}
+
 # --- London with 8. Ng5: docs/theory/lichess_study_london_ng5.pgn ("5d chess london Ng5", the
 # user's Lichess study, PlankfullFire). Lichess only knows 2D chess, so each chapter is one board:
 # the main chapters follow L0 from the position after 1. Nf3 Nf6 2. d4 d5 3. c3 c6 4. Bf4 Bf5
