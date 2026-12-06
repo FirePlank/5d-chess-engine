@@ -108,6 +108,31 @@ If round 1 merges, generate round 2 with the new net. Each round should push the
 knowledge of the attack a few plies earlier. Stop when the attack suite stops moving or two
 rounds in a row are flat.
 
+## Built (2026-12-06)
+
+- **Time odds:** `sprt --tc-new 80+0.8` (NEW on its own clock, BASE on `--tc`).
+  - `TC_NEW=80+0.8` in scripts/sprt_run.sh and `tc_new` in the remote workflow; identical
+    engines are allowed when it is set.
+  - Local check at 8+0.08 against 2+0.02: 16 games, no forfeits.
+- **Export:** `NNUE_TEACHER_SIDE=new|old` in `ktools nnuedata`.
+  - The other engine's positions become result-only.
+  - Checked: the kept scores are the deeper side's (mean depth 5.7 vs 4.3).
+- **Miner:** `ktools exposedmine <out.g> <max> <games.jsonl>...`.
+  - It takes one timeline, present turn 5-16, the game's score within 300 cp, and the enemy's f-pawn
+    gone or its king off its back-rank homes while the side to move has a queen. EXP_TRAVEL=1
+    also requires an immediate travel next to the king; that was too strict, since the site
+    attacks start before one exists.
+  - Over the 12 latest SPRT files: 23,074 positions from 74,524 games. It catches both site
+    losses right after Kxf7.
+- **Openings:** data/books/attack.g has every 11th mined position plus the 3 site-loss ones (2,101
+  in all). For the pilot it is interleaved 50/50 with data/books/mixed.g.
+- **Attack suite:** data/attack_suite.g, 14 decisive moments of the site losses, in tactics
+  format.
+  - Baseline at main 2db8c3e, `ktools tactics data/attack_suite.g 2000 1`: **7/14**.
+  - The 7 misses are the blind spot: 6...g6, Nxf7 in both games, Qh3 in both games, and Bb8 in
+    both games.
+  - The queen travels and the late mates are already found.
+
 ## Work items, in order
 
 1. `ktools attacksuite` + data/attack_suite.g (step 1)
