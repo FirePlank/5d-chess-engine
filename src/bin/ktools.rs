@@ -1166,6 +1166,7 @@ fn main() {
             }
         }
         "sacmine" => sacmine(&args[2..], &mut out),
+        "exposedmine" => exposedmine(&args[2..], &mut out),
         "tactics" => tactics(
             args.get(2).map(|s| s.as_str()).unwrap_or("data/tactics.g"),
             args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2000),
@@ -2121,6 +2122,81 @@ fn sacmine(args: &[String], out: &mut impl Write) {
     writeln!(out, "done: {} searched, {} kept -> {}", searched, kept, path).unwrap();
 }
 
+/// `exposedmine <out.g> <max> <games.jsonl>...`: opening book of exposed-king positions for
+/// teacher games (docs/design/teacher_games_plan.md). A position an engine played from qualifies
+/// when the enemy's latest L0 board shows its king opened (its f-pawn gone, or its king off
+/// e/g/c/b of its back rank) while the side to move has a queen (with EXP_TRAVEL=1 also a queen
+/// or bishop travel onto a past board next to the enemy royal, capturing or checking:
+/// `sac::exposure_travels`, any turn; the site losses' attacks start before one exists), and the game's own
+/// score is within EXP_MAX_CP (default 300) of level. Present turns EXP_MIN_TURN..=EXP_MAX_TURN
+/// (default 5..=16), at most EXP_MAX_LINES timelines (default 1: the attack before any travel);
+/// one position per game (its first), positions seen before skipped.
+fn exposedmine(args: &[String], out: &mut impl Write) {
+    use kairos::core::bitboard::pmask;
+    let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+    let (min_turn, max_turn, max_cp) = (env("EXP_MIN_TURN", 5) as i32, env("EXP_MAX_TURN", 16) as i32, env("EXP_MAX_CP", 300) as i32);
+    let max_lines = env("EXP_MAX_LINES", 1) as i32;
+    let need_travel = env("EXP_TRAVEL", 0) != 0;
+    // Internal units per reported centipawn.
+    let max_int = (max_cp as f64 * kairos::engine::REPORT_SCALE as f64 / 100.0).round() as i32;
+    let path = &args[0];
+    let max: usize = args[1].parse().expect("max positions");
+    let mut file = std::fs::File::create(path).expect("output book");
+    let mut seen = std::collections::HashSet::new();
+    let (mut games, mut kept) = (0usize, 0usize);
+    let exposed = |s: &kairos::core::state::State| -> bool {
+        let m = s.multiverse();
+        let d = !s.get_present().1;
+        let (t, col) = m.get_timeline_end(0);
+        let b = m.board(0, t, col);
+        let back = if d { 56 } else { 0 };
+        let f_pawn = pmask(back + if d { -8 } else { 8 } + 5);
+        let homes = [4, 6, 2, 1].iter().fold(0, |acc, &x| acc | pmask(back + x));
+        let king = b.royal() & b.friendly(d) & !b.hostile(d);
+        b.queen() & b.hostile(d) != 0 && (b.pawn() & b.friendly(d) & f_pawn == 0 || (king != 0 && king & homes == 0))
+    };
+    'files: for f in &args[2..] {
+        let text = std::fs::read_to_string(f).expect("games file");
+        let fname = std::path::Path::new(f).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        for line in text.lines() {
+            if kept >= max {
+                break 'files;
+            }
+            let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+            let acts: Vec<&str> = moves.split(" submit").map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+            games += 1;
+            let mut found: Option<(u64, i32, i32)> = None;
+            replay_game(line, |s, t, _| {
+                let turn = s.get_present().0;
+                let (lo, hi) = s.multiverse().get_lines_range();
+                if found.is_some() || turn < min_turn || turn > max_turn || hi - lo + 1 > max_lines || t.is_none_or(|v| v.abs() > max_int) {
+                    return;
+                }
+                if exposed(s) && (!need_travel || !kairos::engine::sac::exposure_travels(s, i32::MAX).is_empty()) && seen.insert(s.hash()) {
+                    found = Some((s.hash(), turn, t.unwrap_or(0)));
+                }
+            });
+            // The number of actions that reach the found position.
+            let reach = |hash: u64| -> Option<usize> {
+                let mut s = kairos::core::variants::position_from_uci(pos).ok()?;
+                for (i, a) in acts.iter().enumerate() {
+                    if s.hash() == hash {
+                        return Some(i);
+                    }
+                    kairos::core::variants::apply_uci_moves(&mut s, &format!("{} submit", a)).ok()?;
+                }
+                None
+            };
+            if let Some((i, turn, t)) = found.and_then(|(h, turn, t)| reach(h).map(|i| (i, turn, t))) {
+                writeln!(file, "# exposed {}:{} T{} score {}", fname, json_field(line, "game").unwrap_or("?"), turn, t).unwrap();
+                writeln!(file, "{}", format!("G 1 {} moves {}", pos, acts[..i].iter().map(|a| format!("{} submit", a)).collect::<Vec<_>>().join(" ")).trim_end()).unwrap();
+                kept += 1;
+            }
+        }
+    }
+    writeln!(out, "{} games, {} positions -> {}", games, kept, path).unwrap();
+}
+
 /// Tactics regression suite (`kairos::misc::tactics`): searches each position for `ms` and
 /// reports whether the played action is correct, and from when every reported line agreed.
 fn tactics(path: &str, ms: u64, threads: usize, out: &mut impl Write) {
@@ -2279,6 +2355,9 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 /// move not in check, with no capture quiescence would credit (`local::capture_gain` on its
 /// boards of the present), and its played action neither capturing nor checking; the teacher's
 /// score of the others includes tactics the search resolves itself.
+/// NNUE_TEACHER_SIDE=new|old (teacher games, `sprt --tc-new`): only that engine's positions keep
+/// their search score; the other side's become result-only (NaN score), as its shallower search
+/// is the eval being corrected.
 /// NNUE_LABELS=file (`labelrun` output, for the same games file): only the relabelled positions,
 /// with their new scores (or, with NNUE_LABELS_KEEP=1, their old ones, for comparison).
 fn nnuedata(args: &[String], out: &mut impl Write) {
@@ -2300,6 +2379,12 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     let no_check = std::env::var_os("NETDATA_NO_CHECK").is_some();
     let keep_teacher = std::env::var_os("NNUE_LABELS_KEEP").is_some();
     let quiet = std::env::var_os("NNUE_QUIET").is_some();
+    // Some(true): NEW is the teacher; Some(false): BASE is.
+    let teacher_new: Option<bool> = std::env::var("NNUE_TEACHER_SIDE").ok().map(|v| match v.as_str() {
+        "new" => true,
+        "old" | "base" => false,
+        _ => panic!("NNUE_TEACHER_SIDE=new|old, got {v}"),
+    });
     let local_vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
     let labels: Option<std::collections::HashMap<(usize, usize), f32>> = std::env::var("NNUE_LABELS").ok().map(|p| {
         std::fs::read_to_string(p)
@@ -2330,8 +2415,11 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     g += threads;
                     let mut samples: Vec<(Sample, bool)> = Vec::new();
                     let mut ply = 0;
+                    // The side to move at the first engine action (the opening's end).
+                    let mut first_stm: Option<bool> = None;
                     let Some(white) = replay_game(line, |s, t, played| {
                         ply += 1;
+                        first_stm.get_or_insert(s.get_present().1);
                         if (no_check || quiet) && s.has_phantom_check() {
                             return;
                         }
@@ -2369,9 +2457,17 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     };
                     // An action-limit draw is a game cut off, not a result: scores only.
                     let censored = json_field(line, "reason").is_some_and(|r| r.starts_with("action limit"));
+                    // The teacher's colour (true = black): NEW moved first after the opening iff new_first.
+                    let teacher_black = teacher_new.zip(first_stm).map(|(tn, first)| {
+                        let new_black = if json_field(line, "new_first") == Some("true") { first } else { !first };
+                        new_black == tn
+                    });
                     let done: Vec<Sample> = samples
                         .into_iter()
                         .map(|(mut x, black)| {
+                            if teacher_black.is_some_and(|tb| tb != black) {
+                                x.head[0] = f32::NAN;
+                            }
                             x.head[1] = if censored { f32::NAN } else if black { 1.0 - white } else { white };
                             x
                         })

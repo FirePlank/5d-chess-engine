@@ -33,6 +33,7 @@ jobs:
       old: ${{ steps.cfg.outputs.old }}
       name: ${{ steps.cfg.outputs.name }}
       tc: ${{ steps.cfg.outputs.tc }}
+      tc_new: ${{ steps.cfg.outputs.tc_new }}
       elo0: ${{ steps.cfg.outputs.elo0 }}
       elo1: ${{ steps.cfg.outputs.elo1 }}
       new_args: ${{ steps.cfg.outputs.new_args }}
@@ -63,6 +64,7 @@ jobs:
             echo "old=$(jq -r '.old' $c)"
             echo "name=$(jq -r '.name' $c)"
             echo "tc=$(jq -r '.tc // "tc 10+0.1"' $c)"
+            echo "tc_new=$(jq -r '.tc_new // ""' $c)"
             echo "elo0=$(jq -r '.elo0 // 0' $c)"
             echo "elo1=$(jq -r '.elo1 // 5' $c)"
             echo "new_args=$(jq -r '.new_args // ""' $c)"
@@ -93,7 +95,7 @@ jobs:
           echo "new=$(key HEAD)" >> "$GITHUB_OUTPUT"
           echo "old=$(key "${{ steps.cfg.outputs.old }}")" >> "$GITHUB_OUTPUT"
           if [ "${{ steps.cfg.outputs.base }}" = self ] && [ "$(key HEAD)" = "$(key "${{ steps.cfg.outputs.old }}")" ] \
-             && [ "${{ steps.cfg.outputs.new_args }}" = "${{ steps.cfg.outputs.old_args }}" ]              && [ "${{ steps.cfg.outputs.selfplay }}" != true ]; then
+             && [ "${{ steps.cfg.outputs.new_args }}" = "${{ steps.cfg.outputs.old_args }}" ]              && [ "${{ steps.cfg.outputs.selfplay }}" != true ] && [ -z "${{ steps.cfg.outputs.tc_new }}" ]; then
             echo "::error::Null test: new and old engine are identical"; exit 1
           fi
 
@@ -225,6 +227,8 @@ jobs:
           old_args="${{ needs.setup.outputs.old_args }}"
           [ "$base" = self ] || old_args="${base#cpp:}"
           tc="${{ needs.setup.outputs.tc }}"
+          # Time odds (teacher games): new plays on its own clock, base on tc's.
+          tc_new="${{ needs.setup.outputs.tc_new }}"
           book="${{ needs.setup.outputs.book }}"
           # Threads per engine: both sides search with that many, and the runner plays as many
           # games at once as its cores hold (one engine thinks at a time in a game).
@@ -237,7 +241,7 @@ jobs:
           [ "${{ needs.setup.outputs.selfplay }}" = true ] && topts="$topts --unpaired --book-plies ${{ needs.setup.outputs.book_plies }} --book-margin ${{ needs.setup.outputs.book_margin }}"
           ./bins/sprt --new "$PWD/bins/new-kairos ${{ needs.setup.outputs.new_args }}" \
             --base "$PWD/bins/old-kairos $old_args" ${book:+--book "$book"} \
-            --${tc% *} ${tc#* } --elo0="${{ needs.setup.outputs.elo0 }}" --elo1="${{ needs.setup.outputs.elo1 }}" \
+            --${tc% *} ${tc#* } ${tc_new:+--tc-new "$tc_new"} --elo0="${{ needs.setup.outputs.elo0 }}" --elo1="${{ needs.setup.outputs.elo1 }}" \
             $topts --concurrency "$conc" --compact --seed "$(( ${{ matrix.shard }} + ${{ needs.setup.outputs.seed_base }} ))" \
             --min-games "${{ needs.setup.outputs.per_shard }}" --max-games "${{ needs.setup.outputs.per_shard }}" \
             --max-seconds "${{ needs.setup.outputs.max_seconds }}" \

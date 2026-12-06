@@ -15,6 +15,12 @@ pub const SIG_TURN: i32 = 6;
 /// The side to move's f-sac travels: a queen or bishop onto a square next to an enemy royal on
 /// a past board up to turn `SIG_TURN`, capturing or checking. Ordered f7/f2 first, then queens.
 pub fn signature_travels(s: &State) -> Vec<FullMove> {
+    exposure_travels(s, SIG_TURN)
+}
+
+/// `signature_travels` onto past boards up to turn `max_turn` (any turn: `i32::MAX`).
+#[inline(always)]
+pub fn exposure_travels(s: &State, max_turn: i32) -> Vec<FullMove> {
     let m = s.multiverse();
     let c = s.get_present().1;
     let (lo, hi) = m.get_lines_range();
@@ -32,7 +38,7 @@ pub fn signature_travels(s: &State) -> Vec<FullMove> {
             ml.clear();
             m.gen_superphysical_moves(p, c, &mut ml);
             for &(q0, bb) in &ml {
-                if q0.t() > SIG_TURN || m.get_timeline_end(q0.l()) == (q0.t(), c) {
+                if q0.t() > max_turn || m.get_timeline_end(q0.l()) == (q0.t(), c) {
                     continue;
                 }
                 let Some(tb) = m.get_board_ptr(q0.l(), q0.t(), c) else { continue };

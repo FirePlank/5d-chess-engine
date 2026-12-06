@@ -1,6 +1,7 @@
 //! SPRT match harness: plays colour-swapped opening pairs between NEW and BASE 5DUCI engines,
 //! referees every action with the kairos rules core and stops on a pentanomial GSPRT decision.
-//! sprt --new <cmd> --base <cmd> [--book f | --book-plies N [--book-margin M] [--unpaired]] [--tc B+I[/dD][/tT]] [--games-out f]
+//! sprt --new <cmd> --base <cmd> [--book f | --book-plies N [--book-margin M] [--unpaired]] [--tc B+I[/dD][/tT] [--tc-new B+I...]] [--games-out f]
+//! --tc-new: NEW plays on its own clock (time odds, e.g. teacher games), BASE on --tc.
 //! --unpaired: each game of a pair gets its own generated opening (self-play data: identical
 //! deterministic engines would otherwise replay the same game with colours swapped).
 
@@ -401,6 +402,9 @@ struct Config {
     jitter_nodes: Option<u64>,
     /// Clock games (`--tc base+inc[/dD][/tT]`, seconds).
     clock: Option<Clock>,
+    /// NEW's own clock in a time-odds game (`--tc-new`, same format; needs `--tc`): teacher games
+    /// give one side several times the other's time. BASE keeps `clock`.
+    clock_new: Option<Clock>,
     timeout: Duration,
     max_actions: usize,
 }
@@ -445,13 +449,19 @@ impl Clock {
     }
 
     /// The `go` command, `w`/`b` being the clocks of white and black.
+    #[cfg(test)]
     fn go(&self, w: u64, b: u64) -> String {
-        let mut go = format!("go wtime {} btime {} winc {} binc {}", w, b, self.inc, self.inc);
-        if self.delay > 0 {
-            go += &format!(" wdelay {} bdelay {}", self.delay, self.delay);
+        Clock::go_pair(self, w, self, b)
+    }
+
+    /// The `go` command when white plays on clock `wc` with `w` ms left and black on `bc`.
+    fn go_pair(wc: &Clock, w: u64, bc: &Clock, b: u64) -> String {
+        let mut go = format!("go wtime {} btime {} winc {} binc {}", w, b, wc.inc, bc.inc);
+        if wc.delay > 0 || bc.delay > 0 {
+            go += &format!(" wdelay {} bdelay {}", wc.delay, bc.delay);
         }
-        if self.tl_delay > 0 {
-            go += &format!(" wtldelay {} btldelay {}", self.tl_delay, self.tl_delay);
+        if wc.tl_delay > 0 || bc.tl_delay > 0 {
+            go += &format!(" wtldelay {} btldelay {}", wc.tl_delay, bc.tl_delay);
         }
         go
     }
@@ -678,8 +688,9 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
         p.wait_for("readyok", Duration::from_secs(30))?;
     }
     let first_player = s.get_present().1;
-    // Remaining clock (ms) of NEW and BASE in clock games.
-    let mut clock = [cfg.clock.map(|c| c.base).unwrap_or(0); 2];
+    // The clocks of NEW and BASE (the same unless time odds), and their remaining ms.
+    let clocks = cfg.clock.map(|c| [cfg.clock_new.unwrap_or(c), c]);
+    let mut clock = clocks.map_or([0; 2], |c| [c[0].base, c[1].base]);
     let finish = |res_for_mover_new: GameResult, reason: String, prog: &Progress| GameRecord {
         result: res_for_mover_new,
         reason,
@@ -717,12 +728,12 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
         proc.last_depth = None;
         proc.last_pv = None;
         // The delay of this action: from the active timelines at its start.
-        let delay = cfg.clock.map_or(0, |c| c.delay_at(&s));
-        let go = match cfg.clock {
+        let delay = clocks.map_or(0, |c| c[side].delay_at(&s));
+        let go = match clocks {
             Some(c) => {
                 // `player` is the side to move (false = white); each engine keeps its own clock.
-                let (w, b) = if player { (clock[1 - side], clock[side]) } else { (clock[side], clock[1 - side]) };
-                c.go(w, b)
+                let (w, b) = if player { (1 - side, side) } else { (side, 1 - side) };
+                Clock::go_pair(&c[w], clock[w], &c[b], clock[b])
             }
             None => match cfg.jitter_nodes {
                 Some(n) => {
@@ -740,11 +751,11 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
         proc.send(&go)?;
         prog.last_go[side] = Some(go);
         // A clock game allows one second of grace past the flag before the engine is dropped.
-        let timeout = cfg.clock.map(|_| Duration::from_millis(clock[side] + delay + 1000)).unwrap_or(cfg.timeout);
+        let timeout = clocks.map(|_| Duration::from_millis(clock[side] + delay + 1000)).unwrap_or(cfg.timeout);
         let reply = proc.wait_for("bestmove", timeout)?;
-        if let Some(c) = cfg.clock {
+        if let Some(c) = clocks {
             let used = t0.elapsed().as_millis() as u64;
-            match c.charge(clock[side], used, delay) {
+            match c[side].charge(clock[side], used, delay) {
                 Some(left) => clock[side] = left,
                 None => return Ok(finish(new_result(false), "time forfeit".into(), prog)),
             }
@@ -878,8 +889,14 @@ fn main() {
     let seed: u64 = arg(&args, "--seed").and_then(|v| v.parse().ok()).unwrap_or(1);
     // --tc base+inc[/dD][/tT] in seconds, e.g. 10+0.1 or 300+0/t3 (see the top).
     let clock = arg(&args, "--tc").map(|tc| Clock::parse(&tc).unwrap_or_else(|e| panic!("{}", e)));
+    let clock_new = arg(&args, "--tc-new").map(|tc| Clock::parse(&tc).unwrap_or_else(|e| panic!("{}", e)));
+    assert!(clock_new.is_none() || clock.is_some(), "--tc-new needs --tc (the base engine's clock)");
     let (go, budget_ms) = if let Some(c) = clock {
-        (c.label(), c.base + c.inc)
+        let label = match clock_new {
+            Some(n) => format!("{} (new {})", c.label(), n.label()),
+            None => c.label(),
+        };
+        (label, c.base + c.inc)
     } else if let Some(n) = arg(&args, "--nodes") {
         (format!("go nodes {}", n), 30000u64)
     } else if let Some(d) = arg(&args, "--depth") {
@@ -896,6 +913,7 @@ fn main() {
         go: go.clone(),
         jitter_nodes: if unpaired && clock.is_none() { arg(&args, "--nodes").and_then(|v| v.parse().ok()) } else { None },
         clock,
+        clock_new,
         timeout: Duration::from_millis(budget_ms * 4 + 10000),
         max_actions,
     };
@@ -1196,6 +1214,7 @@ mod tests {
         assert_eq!(Clock::parse("60/d1/t0.5").unwrap(), Clock { base: 60000, delay: 1000, tl_delay: 500, ..Clock::default() });
         assert!(Clock::parse("60+0/x1").is_err());
         assert_eq!(Clock::parse("10+0.1").unwrap().go(1, 2), "go wtime 1 btime 2 winc 100 binc 100");
+        assert_eq!(Clock::go_pair(&Clock::parse("80+0.8").unwrap(), 1, &Clock::parse("10+0.1").unwrap(), 2), "go wtime 1 btime 2 winc 800 binc 100");
         assert_eq!(
             Clock::parse("20/d1/t0.5").unwrap().go(1, 2),
             "go wtime 1 btime 2 winc 0 binc 0 wdelay 1000 bdelay 1000 wtldelay 500 btldelay 500"
