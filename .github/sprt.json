@@ -1,20 +1,15 @@
 {
-  "name": "teacher1",
-  "old": "9908b23f523c9bf0d89061bf01b237f9112e8151",
-  "games": 24000,
-  "shards": 40,
+  "name": "net_past5",
+  "old": "1c215d3118c5bc9b18254cab1ea08c3c90ff1570",
+  "games": 8775,
+  "shards": 39,
   "tc": "tc 10+0.1",
   "elo0": 0,
   "elo1": 5,
   "new_args": "",
   "old_args": "",
   "base": "self",
-  "book": "data/books/teacher.g",
-  "max_seconds": 14640,
-  "threads": 1,
-  "selfplay": false,
-  "book_plies": 10,
-  "book_margin": 1200,
-  "seed_base": 0,
-  "tc_new": "80+0.8"
+  "book": "data/books/mixed.g",
+  "max_seconds": 840,
+  "threads": 1
 }
