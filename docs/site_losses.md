@@ -1,0 +1,34 @@
+# Level-8 Kairos losses on 5D Chess Lab: ledger
+
+Every full-strength (strength_level 8) game Kairos lost on the site, and whether it has been
+reviewed. **Check this file first** when asked to look at new losses; add every new loss here
+with its status, and link the data folder and findings.
+
+How to list them: Supabase REST (URL and publishable key in the site's `static/js/net.js`),
+`engine_games?strength_level=eq.8&score=eq.0`, then `games?id=in.(...)`. Review with
+`node scripts/loss_review.mjs <games.json> <engine.json> <ms> <threads> <ids...>` and
+`games/site_losses3/probe.mjs` (one position, every depth).
+
+| Game | Date | Kairos | Opponent | Status | Data / finding |
+|---|---|---|---|---|---|
+| HHCErs | 2026-10-23 | B | Anonymous 300+0 | reviewed 10-26 | `.claude/worktrees/focused-austin-c300ad/games/site_losses/` |
+| UCnmQC | 2026-10-23 | B | Anonymous 300+0 | reviewed 10-26 | same |
+| MGNPYr | 2026-10-24 | B | Anonymous 300+0 | reviewed 10-26 | same; Ng5 / queen-travel horizon |
+| v4jkO2 | 2026-10-25 | B | Andrey | reviewed 10-26 | same; ...e6e5 horizon (depth 12) |
+| nyfjJI | 2026-10-25 | B | Andrey | reviewed 10-26 | same line as v4jkO2 |
+| Ps578j | 2026-10-25 | W | Andrey | reviewed 10-26 | same; in `scripts/loss_suite.mjs` |
+| zVqatR | 2026-10-25 | W | Andrey | skipped | resignation after 2 moves |
+| XfEGIW | 2026-10-25 | B | Anonymous 300+0 | reviewed 10-26 | action cap hid the refutation -> lmp_uncap5 (5ab2bd7) |
+| br1YVN | 2026-10-26 | B | Anonymous 300+0 | reviewed 12-07 | `games/site_losses4/`; London 5...e6 6.Bd3 Bxd3 7.Qxd3 Bd6 8.Ng5: worst 15...Ng6? (-280, main plays Qb6 at 10 s/14 thr), then Nxe6+ / Qg6+ travel attack. Book now plays 5...Nbd7 (2db8c3e) |
+| D5RFCZ | 2026-10-26 | W | Anonymous 300+0 | reviewed 12-07 | `games/site_losses4/`; old engine (5ab2bd7) played 3.Bb5? a6 4.d4 axb5 (main: 3.Nc3), later 22.Qc4 (-126) into travel mates. Current engine avoids |
+| Cj23UY | 2026-11-04 | W | Andrey | skipped 12-07 | custom start position (variant "Custom"), 0+0 vs Andrey; not a standard-game loss |
+| JGB7ss | 2026-11-09 | B | Anonymous 300+0 | reviewed 12-07 | `games/site_losses4/`; London 3.Nc3 Bf5 (out of book): 7...Bh6? (-139, main: Nc6) and 17...Bg5?? into Qxh7+ Kxh7 Nh5+ gxh5 B>>xh6 mate (main: Bg7, +39 at d14). Current engine avoids both at 10 s/14 thr |
+| 1uX50a | 2026-11-21 | W | 李胜 | reviewed 11-28 | `games/site_losses2/`; out of book by move 4-6 |
+| fihgRN | 2026-11-27 | B | mauer01 | reviewed 11-28 | `games/site_losses2/`; 3...Ng4? 4. Qb3 -> Tones Defense booked (5081bb2) |
+| a52SQP | 2026-11-27 | B | mauer01 | reviewed 11-28 | same |
+| rR8pgP | 2026-11-27 | B | mauer01 | reviewed 11-28 | same |
+| 37FjbY | 2026-11-30 | B | mauer01 | reviewed 12-07 | `games/site_losses4/`; the 3...Ng4? 4.Qb3 Q>>xf7 line again, played by 194e426, which predates the Tones Defense book (5081bb2): covered |
+| qayxss | 2026-12-06 | B | Anonymous 300+5 | reviewed 12-06 | `games/site_losses3/`; London 6...g6 -> book 6...Bxd3 (2db8c3e); Bb8 depth 12-13 |
+| op7pTy | 2026-12-06 | B | Anonymous 300+5 | reviewed 12-06 | same |
+
+Last checked against the database: 2026-12-07 (19 losses).
