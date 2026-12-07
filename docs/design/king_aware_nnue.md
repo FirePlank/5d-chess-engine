@@ -134,3 +134,31 @@ and the next lever is data rather than shape.
 Risks: zone features also change on quiet moves near the king, so incremental updates get a little
 more work; the "empty" kind adds up to 24 features per board per view. If step 4 shows too
 much cost, drop the empty-square features and keep piece-only zone features.
+
+## Step 0 result (2026-12-07): the simple signal is already in the net
+
+`scripts/nnue/exposure_diag.py` on 396k p_nn17 records (games the shipped net never trained on).
+Records are bucketed by the kings on their mandatory boards (exposed = at most one own pawn next
+to the king). "Gap" is the result log loss of the net minus that of the search score on the
+same records:
+
+| Bucket | Share | Gap |
+|---|---|---|
+| both sheltered, queens on | 38% | 0.005 |
+| one or both exposed, queens on | 43% | 0.015-0.022 |
+| exposed, no queens | 14% | 0.022-0.031 |
+
+The net falls 3-6x further behind the search where a king is exposed, with no systematic bias
+(net minus teacher about 0). But a 5-fold, game-grouped logistic probe, result ~ net logit + own/enemy
+exposed + queens (+ interactions with the eval), gains **0.00000** in held-out log loss (queens-on
+records: -0.00001). The same terms on top of the search score gain 0.00002. So the net already
+uses "this king is exposed". Its extra error there is what search resolves: tactics in
+sharp positions, which no static king-shape feature encodes. This matches the earlier
+results (hce_exposure terms ~0 offline, Tchaikovsky exposure -0.5 in SPRT).
+
+**Verdict: park A and B.** The plan's own bar (the exposed bucket clearly worse *because of
+the missing signal*) is not met. The leverage for exposed-king positions is search
+(king_exposed_lmr, travel_check_reach, the mate-horizon work). Revisit only with evidence
+that a nonlinear king-zone pattern carries information the linear probe cannot see, e.g. a
+trainer-only zone-feature model that beats a same-data control on the exposed buckets
+offline *and* then in SPRT.
