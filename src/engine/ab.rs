@@ -1269,10 +1269,12 @@ impl AlphaBeta {
                 if m.from.tl() != m.to.tl() && victim == NO_PIECE {
                     sc -= 150;
                 }
-                if checks.as_mut().map(|c| c.gives_check(n, i)).unwrap_or(false) {
+                let check = checks.as_mut().map(|c| c.gives_check(n, i)).unwrap_or(false);
+                if check {
                     sc += CHECK_BONUS;
                 }
-                sc
+                // The lowest bit tells a checking semimove (see `check_part`).
+                (sc & !1) | check as i32
             }
         }
     }
@@ -1369,15 +1371,15 @@ impl AlphaBeta {
                         if !p.capture {
                             sc += self.history[p.history as usize] / 3;
                         }
-                        if let Some(d) = detector.as_mut()
-                            && (p.physical_check || d.reach_check(n, i)) {
-                                sc += CHECK_BONUS;
-                            }
-                        sc
+                        let check = detector.as_mut().is_some_and(|d| p.physical_check || d.reach_check(n, i));
+                        if check {
+                            sc += CHECK_BONUS;
+                        }
+                        (sc & !1) | check as i32
                     }
                     _ => self.coord_score(s, info, n, i, &mut detector, recorded),
                 };
-                let score = if filler && i != 0 { score / FILLER_DIV } else { score };
+                let score = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
                 sc[i as usize] = score;
                 v.push(((!((score as u32) ^ 0x8000_0000) as u64) << 32) | i as u64);
             }
@@ -2694,6 +2696,26 @@ impl AlphaBeta {
 
     /// Whether the last action `cursor` found plays two or more boards and its moves' ranks in
     /// their boards' orders sum to `RANK_PER_BOARD` per board or more.
+    /// The checking semimoves of the last action `cursor` found (marked by their ordering
+    /// scores' lowest bit), when it also plays other boards; empty otherwise.
+    fn check_part(cursor: &BestFirstCursor) -> Vec<(usize, Index)> {
+        let scores = cursor.scores();
+        let (mut part, mut played) = (Vec::new(), 0);
+        for (n, &c) in cursor.last_point().iter().enumerate() {
+            if c == 0 {
+                continue;
+            }
+            played += 1;
+            if scores.get(n).and_then(|a| a.get(c as usize)).is_some_and(|&v| v & 1 == 1) {
+                part.push((n, c));
+            }
+        }
+        if part.len() == played {
+            part.clear();
+        }
+        part
+    }
+
     fn weak_on_boards(cursor: &BestFirstCursor, per_board: u32) -> bool {
         let scores = cursor.scores();
         let (mut ranks, mut boards) = (0u32, 0u32);
@@ -3412,13 +3434,15 @@ impl AlphaBeta {
         let mut batch_size = 1;
         // The captures and promotions searched so far (see `repeats_tactics`).
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
+        // The checking semimoves of the multi-board actions searched so far.
+        let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                     break;
                 }
                 // (ordering score, action, weak on boards, from the star, moves off the best)
-                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>)> = Vec::with_capacity(BATCH);
+                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>)> = Vec::with_capacity(BATCH);
                 let size = batch_size;
                 batch_size = (2 * batch_size).min(BATCH);
                 while batch.len() < size {
@@ -3474,12 +3498,13 @@ impl AlphaBeta {
                             // search reaches every action (no depth at which one is out of sight).
                             let weak = !pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
-                            batch.push((self.action_score(s, &act, ply), act, weak, in_star, off));
+                            let cpart = Self::check_part(&nb.cursor);
+                            batch.push((self.action_score(s, &act, ply), act, weak, in_star, off, cpart));
                         }
                     }
                 }
                 batch.sort_by(|a, b| b.0.cmp(&a.0));
-                for (sc, act, weak, in_star, off) in batch {
+                for (sc, act, weak, in_star, off, cpart) in batch {
                     if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         break;
@@ -3493,6 +3518,15 @@ impl AlphaBeta {
                     // as such (with two boards, every capture would else bring each move of the
                     // other board to full depth).
                     let reducible = quiet || Self::repeats_tactics(s, &act, &mut tactics_seen);
+                    // The same check again with other moves on the other boards: reduced like a
+                    // quiet move (the check itself was searched in full with the first).
+                    let check_variant = !cpart.is_empty() && {
+                        let seen = checks_seen.contains(&cpart);
+                        if !seen {
+                            checks_seen.push(cpart);
+                        }
+                        seen
+                    };
                     // A quiet move that newly attacks an exposed enemy royal's zone is not reduced: attacks on
                     // an exposed king are won by such moves, found only deep (site losses op7pTy,
                     // qayxss: Qh3, Bb8).
@@ -3505,7 +3539,7 @@ impl AlphaBeta {
                     if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && reducible {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
-                        if !ic {
+                        if !ic || check_variant {
                             r = lmr(depth, searched) - pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
