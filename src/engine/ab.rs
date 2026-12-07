@@ -985,9 +985,6 @@ impl<'a> CheckDetector<'a> {
         // the moved piece sees (a board added only adds what rays find), so the reach from the
         // arrival's board decides, as for a physical move: its line's (shared with the physical
         // moves there), or for a travel creating a timeline the new line's at its half-turn.
-        if let Some(dep) = departure
-            && dep.value.hostile(!player) & mask == 0
-            && !slot_visible(s, (arrival.t, arrival.l, arrival.c), (dep.t, dep.l, dep.c), mb.result.kind(mv.to.xy()) == KNIGHT_W)
         {
             let (l, v) = (arrival.l, 2 * at.0 + at.1 as i32 + 1);
             let reach = if l == mv.to.l() {
