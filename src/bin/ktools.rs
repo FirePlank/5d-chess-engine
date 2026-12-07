@@ -685,11 +685,19 @@ fn main() {
             writeln!(out, "nodeoracle {:016x} travel_mate {:.1}ms move_loop {:.1}ms", h.finish(), ttm, tml).unwrap();
             write!(out, "{}", kairos::misc::prof::report()).unwrap();
         }
-        "abbench" => abbench(
-            args.get(2).map(|s| s.as_str()).unwrap_or("data/bench_ab.g"),
-            args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20),
-            &mut out,
-        ),
+        "abbench" => {
+            // SAMPLE_PROF=1: sample the search thread's instruction pointer (`sampler`) and print
+            // the hottest functions after the bench (build with `--profile profiling` for names).
+            let sampler = std::env::var_os("SAMPLE_PROF").map(|_| sampler::Sampler::start());
+            abbench(
+                args.get(2).map(|s| s.as_str()).unwrap_or("data/bench_ab.g"),
+                args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20),
+                &mut out,
+            );
+            if let Some(sp) = sampler {
+                write!(out, "{}", sp.finish(40)).unwrap();
+            }
+        }
         "overrunpos" => overrunpos(&args[2..], &mut out),
         "firstact" => firstact(args.get(2).map(|s| s.as_str()).unwrap_or("games/ov_hard.g"), args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20000), &mut out),
         "overrun" => overrun(
@@ -4368,4 +4376,265 @@ fn blendfit(args: &[String], out: &mut impl Write) {
             out.write_all(t.as_bytes()).unwrap();
         }
     });
+}
+
+
+/// A sampling profiler for one thread without ETW or admin rights: a helper thread suspends the
+/// target about every half millisecond, copies its registers and the top of its stack, resumes
+/// it, and unwinds the copy with the x64 unwind tables (nothing that takes a lock runs while the
+/// target is suspended: it may hold the heap lock). Reports self time per function, inclusive
+/// time, and the engine functions that call system code (the allocator, memmove). Build with
+/// `--profile profiling` for function names.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod sampler {
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    type Handle = *mut c_void;
+    #[repr(C, align(16))]
+    struct Context([u8; 1232]);
+    impl Context {
+        fn get(&self, off: usize) -> u64 {
+            u64::from_le_bytes(self.0[off..off + 8].try_into().unwrap())
+        }
+        fn set(&mut self, off: usize, v: u64) {
+            self.0[off..off + 8].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    const RSP: usize = 0x98;
+    const RBP: usize = 0xA0;
+    const RIP: usize = 0xF8;
+    #[repr(C)]
+    struct SymbolInfo {
+        size_of_struct: u32,
+        type_index: u32,
+        reserved: [u64; 2],
+        index: u32,
+        size: u32,
+        mod_base: u64,
+        flags: u32,
+        value: u64,
+        address: u64,
+        register: u32,
+        scope: u32,
+        tag: u32,
+        name_len: u32,
+        max_name_len: u32,
+        name: [u8; 512],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+        fn OpenThread(access: u32, inherit: i32, id: u32) -> Handle;
+        fn SuspendThread(h: Handle) -> u32;
+        fn ResumeThread(h: Handle) -> u32;
+        fn GetThreadContext(h: Handle, c: *mut Context) -> i32;
+        fn GetCurrentProcess() -> Handle;
+        fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut c_void;
+        fn RtlVirtualUnwind(kind: u32, base: u64, pc: u64, entry: *mut c_void, ctx: *mut Context, handler_data: *mut *mut c_void, frame: *mut u64, ptrs: *mut c_void) -> *mut c_void;
+    }
+    #[link(name = "dbghelp")]
+    unsafe extern "system" {
+        fn SymInitialize(p: Handle, path: *const u8, invade: i32) -> i32;
+        fn SymFromAddr(p: Handle, addr: u64, disp: *mut u64, sym: *mut SymbolInfo) -> i32;
+        fn SymGetLineFromAddr64(p: Handle, addr: u64, disp: *mut u32, line: *mut Line64) -> i32;
+    }
+    #[repr(C)]
+    struct Line64 {
+        size_of_struct: u32,
+        key: *mut c_void,
+        line: u32,
+        file: *const u8,
+        address: u64,
+    }
+    const THREAD_ALL_ACCESS: u32 = 0x1F_FFFF;
+    const CONTEXT_FULL: u32 = 0x0010_000B;
+    const STACK_COPY: usize = 1 << 16;
+    const MAX_FRAMES: usize = 32;
+
+    pub struct Sampler {
+        stop: Arc<AtomicBool>,
+        handle: std::thread::JoinHandle<Vec<Vec<u64>>>,
+    }
+
+    impl Sampler {
+        /// Start sampling the calling thread.
+        pub fn start() -> Sampler {
+            let id = unsafe { GetCurrentThreadId() };
+            let (mut low, mut high) = (0usize, 0usize);
+            unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+            let stop = Arc::new(AtomicBool::new(false));
+            let st = stop.clone();
+            let handle = std::thread::spawn(move || {
+                let h = unsafe { OpenThread(THREAD_ALL_ACCESS, 0, id) };
+                let mut stacks: Vec<Vec<u64>> = Vec::with_capacity(1 << 16);
+                let mut ctx = Box::new(Context([0; 1232]));
+                let mut copy = vec![0u8; STACK_COPY];
+                while !st.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_micros(500));
+                    // Only copies while the target is suspended.
+                    let (ok, rsp, len) = unsafe {
+                        if SuspendThread(h) == u32::MAX {
+                            continue;
+                        }
+                        ctx.0[0x30..0x34].copy_from_slice(&CONTEXT_FULL.to_le_bytes());
+                        let ok = GetThreadContext(h, &mut *ctx) != 0;
+                        let rsp = ctx.get(RSP) as usize;
+                        let len = if ok && rsp >= low && rsp < high { (high - rsp).min(STACK_COPY) } else { 0 };
+                        if len > 0 {
+                            std::ptr::copy_nonoverlapping(rsp as *const u8, copy.as_mut_ptr(), len);
+                        }
+                        ResumeThread(h);
+                        (ok, rsp, len)
+                    };
+                    if ok {
+                        stacks.push(unwind(&mut ctx, rsp, &copy[..len]));
+                    }
+                }
+                stacks
+            });
+            Sampler { stop, handle }
+        }
+
+        /// Stop and report the `top` functions: self, inclusive, and system code by caller.
+        pub fn finish(self, top: usize) -> String {
+            self.stop.store(true, Ordering::Relaxed);
+            let stacks = self.handle.join().unwrap();
+            let p = unsafe { GetCurrentProcess() };
+            // The PDB is next to the executable.
+            let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default();
+            let path = std::ffi::CString::new(dir).unwrap_or_default();
+            unsafe { SymInitialize(p, path.as_ptr() as *const u8, 1) };
+            let mut names: HashMap<u64, String> = HashMap::new();
+            let mut name = |addr: u64| -> String {
+                names
+                    .entry(addr)
+                    .or_insert_with(|| {
+                        let mut sym: Box<SymbolInfo> = Box::new(unsafe { std::mem::zeroed() });
+                        sym.size_of_struct = 88;
+                        sym.max_name_len = 512;
+                        let mut disp = 0u64;
+                        if unsafe { SymFromAddr(p, addr, &mut disp, &mut *sym) } != 0 {
+                            String::from_utf8_lossy(&sym.name[..(sym.name_len as usize).min(512)]).into_owned()
+                        } else {
+                            "?".into()
+                        }
+                    })
+                    .clone()
+            };
+            let total = stacks.len().max(1) as f64;
+            // SAMPLE_LINES=<name part>: the self samples of matching functions by source line.
+            let mut lines: HashMap<String, u32> = HashMap::new();
+            let want = std::env::var("SAMPLE_LINES").ok();
+            // SAMPLE_UNDER=<name part>: samples inside a matching function, by the function it
+            // called (its line there with SAMPLE_LINES unset).
+            let mut under: HashMap<String, u32> = HashMap::new();
+            let under_fn = std::env::var("SAMPLE_UNDER").ok();
+            let mut selfs: HashMap<String, u32> = HashMap::new();
+            let mut incl: HashMap<String, u32> = HashMap::new();
+            let mut sys: HashMap<String, u32> = HashMap::new();
+            for st in &stacks {
+                // Return addresses point after the call: name the call itself.
+                let fns: Vec<String> = st.iter().enumerate().map(|(i, &a)| name(if i == 0 { a } else { a - 1 })).collect();
+                if let Some(f) = fns.first() {
+                    *selfs.entry(f.clone()).or_default() += 1;
+                    if want.as_deref().is_some_and(|w| f.contains(w)) {
+                        let mut l: Line64 = unsafe { std::mem::zeroed() };
+                        l.size_of_struct = std::mem::size_of::<Line64>() as u32;
+                        let mut d = 0u32;
+                        let key = if unsafe { SymGetLineFromAddr64(p, st[0], &mut d, &mut l) } != 0 {
+                            let file = unsafe { std::ffi::CStr::from_ptr(l.file as *const std::ffi::c_char) }.to_string_lossy().into_owned();
+                            format!("{}:{}", file.rsplit(['\\', '/']).next().unwrap_or(&file), l.line)
+                        } else {
+                            "?".into()
+                        };
+                        *lines.entry(key).or_default() += 1;
+                    }
+                    if !f.contains("::") {
+                        if let Some(c) = fns.iter().find(|g| g.starts_with("kairos::") || g.starts_with("ktools::")) {
+                            *sys.entry(format!("{} <- {}", f, c)).or_default() += 1;
+                        }
+                    }
+                }
+                if let Some(w) = under_fn.as_deref()
+                    && let Some(k) = fns.iter().rposition(|f| f.contains(w)) {
+                        let callee = if k == 0 { "(self)".to_string() } else { fns[k - 1].clone() };
+                        *under.entry(callee).or_default() += 1;
+                    }
+                let mut seen = HashSet::new();
+                for f in &fns {
+                    if seen.insert(f.as_str()) {
+                        *incl.entry(f.clone()).or_default() += 1;
+                    }
+                }
+            }
+            let list = |m: HashMap<String, u32>, title: &str| -> String {
+                let mut v: Vec<_> = m.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1));
+                let mut s = format!("{}:\n", title);
+                for (n, c) in v.into_iter().take(top) {
+                    s += &format!("  {:5.1}%  {}\n", 100.0 * c as f64 / total, n);
+                }
+                s
+            };
+            format!("samples {}\n{}{}{}{}{}", stacks.len(), list(selfs, "self"), list(incl, "inclusive"), list(sys, "system code by first engine caller"), list(lines, "self lines of SAMPLE_LINES"), list(under, "callees of SAMPLE_UNDER (outermost match)"))
+        }
+    }
+
+    /// Return addresses of the stack copied from `rsp` (`copy`), innermost first, unwinding from
+    /// `ctx` with its stack registers moved onto the copy.
+    fn unwind(ctx: &mut Context, rsp: usize, copy: &[u8]) -> Vec<u64> {
+        let base = copy.as_ptr() as u64;
+        let delta = base.wrapping_sub(rsp as u64);
+        let (sp, bp) = (ctx.get(RSP), ctx.get(RBP));
+        ctx.set(RSP, sp.wrapping_add(delta));
+        if bp >= rsp as u64 && bp < rsp as u64 + copy.len() as u64 {
+            ctx.set(RBP, bp.wrapping_add(delta));
+        }
+        let (lo, hi) = (base, base + copy.len() as u64);
+        let mut out = Vec::with_capacity(MAX_FRAMES);
+        for _ in 0..MAX_FRAMES {
+            let pc = ctx.get(RIP);
+            if pc == 0 {
+                break;
+            }
+            out.push(pc);
+            let sp = ctx.get(RSP);
+            if sp < lo || sp + 8 > hi {
+                break;
+            }
+            let mut image = 0u64;
+            let fe = unsafe { RtlLookupFunctionEntry(pc, &mut image, std::ptr::null_mut()) };
+            if fe.is_null() {
+                // A leaf function: the return address is on top of the stack.
+                ctx.set(RIP, unsafe { *(sp as *const u64) });
+                ctx.set(RSP, sp + 8);
+            } else {
+                let (mut hd, mut ef) = (std::ptr::null_mut(), 0u64);
+                unsafe { RtlVirtualUnwind(0, image, pc, fe, ctx, &mut hd, &mut ef, std::ptr::null_mut()) };
+            }
+            let sp2 = ctx.get(RSP);
+            if sp2 < lo || sp2 > hi {
+                break;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod sampler {
+    pub struct Sampler;
+    impl Sampler {
+        pub fn start() -> Sampler {
+            Sampler
+        }
+        pub fn finish(self, _top: usize) -> String {
+            "sampling profiler: Windows x86-64 only
+".into()
+        }
+    }
 }

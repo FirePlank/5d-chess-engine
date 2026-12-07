@@ -1631,6 +1631,10 @@ impl AlphaBeta {
             })
             .collect();
         det.finish(scratch);
+        // One cursor for every travel: the node order depends on the node alone (not on the
+        // travel's space), so it is computed once and each travel only restarts the cursor.
+        let mut probe = BestFirstCursor::default();
+        let mut ordered = false;
         for &((fa, dep, n, i), check) in &kept {
             // The travel plus a few legal moves on the other required boards. Search every
             // hypercuboid holding it: legal completions need not lie in the first.
@@ -1655,8 +1659,14 @@ impl AlphaBeta {
             }
             // Best first (checks, then captures): the helper moves of a mate are usually
             // captures or blocks, which the natural order reaches last.
-            let mut probe = BestFirstCursor::default();
-            self.start_actions(s, info, &mut probe, scratch, SearchSpace::from_vec(space), false);
+            if ordered {
+                probe.forget();
+                probe.set_branch_pending(false);
+                probe.restart(info, SearchSpace::from_vec(space));
+            } else {
+                self.start_actions(s, info, &mut probe, scratch, SearchSpace::from_vec(space), false);
+                ordered = true;
+            }
             probe.set_budget(steps);
             if !check {
                 if let (Some(c), Some(act)) = (captures.as_deref_mut(), probe.next(info, s)) {
