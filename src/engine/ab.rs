@@ -2738,6 +2738,38 @@ impl AlphaBeta {
         })
     }
 
+    /// Whether a quiet physical move of `act` newly attacks the zone of an enemy royal (its
+    /// square and the squares next to it) on its board.
+    fn king_pressure(s: &State, act: &MoveSeq) -> bool {
+        let c = s.get_present().1;
+        act.iter().any(|m| {
+            if m.from.tl() != m.to.tl() {
+                return false;
+            }
+            let b = s.board(m.from.l(), m.from.t(), c);
+            let royals = b.royal() & b.hostile(c);
+            if royals == 0 {
+                return false;
+            }
+            use crate::core::bitboard::{bishop_attack, king_attack, knight_attack, queen_attack, rook_attack};
+            let mut zone = royals;
+            for r in marked_pos(royals) {
+                zone |= king_attack(r);
+            }
+            let (f, t) = (m.from.xy(), m.to.xy());
+            let occ = b.occupied();
+            let occ_after = (occ & !pmask(f)) | pmask(t);
+            let att = |sq: i32, o| match b.kind(f) {
+                QUEEN_W | PRINCESS_W => queen_attack(sq, o),
+                BISHOP_W => bishop_attack(sq, o),
+                ROOK_W => rook_attack(sq, o),
+                KNIGHT_W => knight_attack(sq),
+                _ => 0,
+            };
+            att(t, occ_after) & zone != 0 && att(f, occ) & zone == 0
+        })
+    }
+
     /// Play an action generated as legal for `s`; undo with `s.unmake(mark)`.
     fn make(s: &mut State, act: &MoveSeq) -> Mark {
         let _prof = crate::misc::prof::scope(7);
@@ -3453,6 +3485,10 @@ impl AlphaBeta {
                     // over boards tells neither).
                     let _ = sc;
                     let quiet = !Self::is_tactical(s, &act);
+                    // A quiet move that newly attacks an enemy royal's zone is not reduced: attacks on
+                    // an exposed king are won by such moves, found only deep (site losses op7pTy,
+                    // qayxss: Qh3, Bb8).
+                    let pressure = quiet && Self::king_pressure(s, &act);
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -3466,6 +3502,9 @@ impl AlphaBeta {
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
+                            }
+                            if pressure {
+                                r = 0;
                             }
                             r = r.clamp(0, depth - 2);
                         }
