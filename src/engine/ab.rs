@@ -3540,9 +3540,14 @@ impl AlphaBeta {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
                         if !ic || check_variant {
-                            r = lmr(depth, searched) - pv as i32;
+                            // A combination (two or more boards off their best move) is reduced
+                            // as off the PV even on it: each board's own moves were searched as
+                            // singles, and a combination of them almost never raises alpha there
+                            // (0.09% of PV combinations after a travel, yet 14-23% of the nodes).
+                            let combo = !in_star && off.len() >= 2;
+                            r = lmr(depth, searched) - (pv && !combo) as i32;
                             // A combination whose every move failed alone, clearly.
-                            if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
+                            if combo && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
                             }
                             if pressure {
