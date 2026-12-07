@@ -2711,11 +2711,28 @@ impl AlphaBeta {
 
     fn is_tactical(s: &State, act: &MoveSeq) -> bool {
         let h = s.get_board_size().1;
-        act.iter().any(|m| {
-            let (pc, victim) = mover_victim(s, m);
-            victim != NO_PIECE
-                || ((pc == PAWN_W || pc == BRAWN_W) && m.to.y() == promotion_rank(h, s.get_present().1) && m.from.tl() == m.to.tl())
-        })
+        act.iter().any(|m| Self::tactical_move(s, m, h))
+    }
+
+    /// Whether the move `m` captures or promotes (`h`: the board height).
+    fn tactical_move(s: &State, m: &FullMove, h: i32) -> bool {
+        let (pc, victim) = mover_victim(s, m);
+        victim != NO_PIECE || ((pc == PAWN_W || pc == BRAWN_W) && m.to.y() == promotion_rank(h, s.get_present().1) && m.from.tl() == m.to.tl())
+    }
+
+    /// Whether the tactical action `act` repeats captures and promotions already searched at
+    /// this node (`seen`), only with other moves on its other boards; records them if not.
+    fn repeats_tactics(s: &State, act: &MoveSeq, seen: &mut Vec<Vec<FullMove>>) -> bool {
+        let h = s.get_board_size().1;
+        let part: Vec<FullMove> = act.iter().filter(|m| Self::tactical_move(s, m, h)).copied().collect();
+        if part.len() == act.len() {
+            return false;
+        }
+        if seen.contains(&part) {
+            return true;
+        }
+        seen.push(part);
+        false
     }
 
     /// Whether a quiet physical move of `act` newly attacks the zone of an exposed enemy royal
@@ -3393,6 +3410,8 @@ impl AlphaBeta {
         // An action was left unsearched (the action cap, or a TT action that failed validation).
         let mut skipped = false;
         let mut batch_size = 1;
+        // The captures and promotions searched so far (see `repeats_tactics`).
+        let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -3469,6 +3488,11 @@ impl AlphaBeta {
                     // over boards tells neither).
                     let _ = sc;
                     let quiet = !Self::is_tactical(s, &act);
+                    // The same capture again with other moves on the other boards: its tactics
+                    // were searched with the first; what is new is quiet, reduced and skipped
+                    // as such (with two boards, every capture would else bring each move of the
+                    // other board to full depth).
+                    let reducible = quiet || Self::repeats_tactics(s, &act, &mut tactics_seen);
                     // A quiet move that newly attacks an exposed enemy royal's zone is not reduced: attacks on
                     // an exposed king are won by such moves, found only deep (site losses op7pTy,
                     // qayxss: Qh3, Bb8).
@@ -3478,7 +3502,7 @@ impl AlphaBeta {
                     let mut child_check = None;
                     // Checking actions are not reduced: mating lines run through them. Nor is any
                     // action at a mate threat (see `threat`).
-                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && quiet {
+                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && reducible {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
                         if !ic {
@@ -3494,7 +3518,7 @@ impl AlphaBeta {
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
-                    if weak && !pressure && !threat && quiet && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                    if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         skipped = true;
                         continue;
