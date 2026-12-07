@@ -143,3 +143,23 @@ rounds in a row are flat.
 
 Items 1-4 are code with no Elo risk (tools and harness), so they go to main once tested. Item 5
 follows the usual data/SPRT rules: latest net, one SPRT at a time.
+
+## Pilot result (2026-12-07): rejected
+
+- **Games (teacher1):** 24,000 at 80+0.8 vs 10+0.1 on data/books/teacher.g, same engine (main
+  9908b23). The teacher scored +256.3 +/- 5.2 Elo. The games are in games/nnue/teacher1.jsonl,
+  outside the SPRT export glob.
+- **Export:** `NNUE_QUIET=1 NNUE_TEACHER_SIDE=new` gave 438,517 records (games/nnue/t_teacher1).
+- **Fine-tune (q_ft_t1):** the ft16b recipe with t_teacher1@2 added
+  (games/nnue/ft_t1.sh). Validation was flat; the best checkpoint was epoch 4.
+- **Suites at 1 thread:**
+  - The attack suite stayed at 7/14, with the same misses. Nxf7 now evaluates at +4 cp instead of being
+    refuted, but Qh3 and Bb8 still need depth 12-13.
+  - data/sac_mined.g went from 64/73 to 65/73.
+- **SPRT net_teacher1 vs 1258459:** -6.5 +/- 6.2 Elo over 9,022 games on the mixed book at 10+0.1, H0
+  accepted. The control ft16b (the same recipe without teacher data) was -3.8 +/- 7.2, so the
+  teacher data added nothing measurable and may have cost a few Elo.
+- **Reading:** the 8x-time scores do not carry what the attack positions need. The missed moves
+  are deep tactics (depth 12+), which a static eval at the student's depth cannot encode from a
+  few hundred thousand positions. More teacher data would only change that if the teacher side
+  searched much deeper than 8x time allows, so this route is parked.
