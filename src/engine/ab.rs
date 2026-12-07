@@ -3240,7 +3240,13 @@ impl AlphaBeta {
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
+                        // The test searches this very node, at this ply: its cutoffs must not
+                        // replace the node's own killers.
+                        let killers = self.killers.get(ply).cloned();
                         let v = self.negamax(s, (depth - 1) / 2, ply, sb - 1, sb, false);
+                        if let Some(k) = killers {
+                            self.killers[ply] = k;
+                        }
                         (self.excluded, self.excl_key) = outer;
                         if self.aborted {
                             return 0;
