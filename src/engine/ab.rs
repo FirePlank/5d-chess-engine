@@ -2736,6 +2736,40 @@ impl AlphaBeta {
         act.iter().any(|m| Self::tactical_move(s, m, h))
     }
 
+    /// Whether every capture of the tactical action `act` loses material in the exchange on its
+    /// square (the victim is worth less than what the mover then loses), with no promotion.
+    fn losing_captures(s: &State, act: &MoveSeq) -> bool {
+        let h = s.get_board_size().1;
+        let player = s.get_present().1;
+        let mut any = false;
+        for m in act.iter() {
+            let (mover, victim) = mover_victim(s, m);
+            if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(h, player) && m.from.tl() == m.to.tl() {
+                return false;
+            }
+            if victim == NO_PIECE {
+                continue;
+            }
+            any = true;
+            let b = s.board(m.to.l(), m.to.t(), player);
+            // The mover itself is no supporter of its own square.
+            let att = b.attacks_to(m.to.xy()) & !pmask(m.to.xy()) & if m.from.tl() == m.to.tl() { !pmask(m.from.xy()) } else { !0 };
+            let enemy = att & b.hostile(player);
+            if enemy == 0 {
+                return false;
+            }
+            let loss = if att & b.hostile(!player) == 0 {
+                piece_value(mover)
+            } else {
+                (piece_value(mover) - marked_pos(enemy).map(|sq| piece_value(b.kind(sq))).min().unwrap_or(0)).max(0)
+            };
+            if piece_value(victim) >= loss {
+                return false;
+            }
+        }
+        any
+    }
+
     /// Whether the move `m` captures or promotes (`h`: the board height).
     fn tactical_move(s: &State, m: &FullMove, h: i32) -> bool {
         let (pc, victim) = mover_victim(s, m);
@@ -3518,6 +3552,9 @@ impl AlphaBeta {
                     // as such (with two boards, every capture would else bring each move of the
                     // other board to full depth).
                     let reducible = quiet || Self::repeats_tactics(s, &act, &mut tactics_seen);
+                    // A capture that loses the exchange is reduced like a quiet move (never
+                    // skipped by board rank, as captures are not).
+                    let losing = !reducible && Self::losing_captures(s, &act);
                     // The same check again with other moves on the other boards: reduced like a
                     // quiet move (the check itself was searched in full with the first).
                     let check_variant = !cpart.is_empty() && {
@@ -3536,7 +3573,7 @@ impl AlphaBeta {
                     let mut child_check = None;
                     // Checking actions are not reduced: mating lines run through them. Nor is any
                     // action at a mate threat (see `threat`).
-                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && reducible {
+                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || losing) {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
                         if !ic || check_variant {
