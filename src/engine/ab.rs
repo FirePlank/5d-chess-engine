@@ -4731,11 +4731,11 @@ impl AlphaBeta {
                 let falling = avg_score.map_or(1.0, |a| (1.0 + (a - best_score) as f64 / (150.0 * 48.0)).clamp(0.75, 1.6));
                 avg_score = Some(avg_score.map_or(best_score, |a| (a + best_score) / 2));
                 let instability = (0.8 + 0.9 * changes).min(2.0);
-                // The next depth costs about as much as all before it together: none is
-                // started past 0.65 of the target.
+                // No depth is started past 0.8 of the target: an unfinished depth still
+                // gives its fail highs (0.5 lost -15.2, iter_start_050).
                 // One action taking nearly all the nodes of a stable search is settled.
                 let settled = if effort > ROOT_EFFORT_HIGH && changes < 0.5 { ROOT_EFFORT_SCALE } else { 1.0 };
-                if elapsed * 1000.0 > p.target(falling, instability) * 0.65 * settled {
+                if elapsed * 1000.0 > p.target(falling, instability) * 0.8 * settled {
                     if elapsed * 1000.0 >= p.free as f64 {
                         break;
                     }
