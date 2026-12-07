@@ -3493,8 +3493,7 @@ impl AlphaBeta {
                             r = r.clamp(0, depth - 2);
                         }
                     }
-                    // (Nor is a move that newly attacks an exposed king skipped by board rank.)
-                    if weak && !pressure && !threat && quiet && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                    if weak && !threat && quiet && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         skipped = true;
                         continue;
