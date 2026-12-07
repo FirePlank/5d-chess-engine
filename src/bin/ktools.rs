@@ -2217,6 +2217,10 @@ fn tactics(path: &str, ms: u64, threads: usize, out: &mut impl Write) {
     for t in &suite {
         let mut e = AlphaBeta::new();
         e.set_option("Threads", &OptionValue::Int(threads as i64));
+        // NNUE_FILE: search with that network's evaluation (`EvalFile`).
+        if let Ok(f) = std::env::var("NNUE_FILE") {
+            assert!(e.set_option("EvalFile", &OptionValue::Str(f)), "NNUE_FILE");
+        }
         let stop = std::sync::atomic::AtomicBool::new(false);
         let t0 = Instant::now();
         // Time of the first info line of the current run of lines starting with a correct action.
