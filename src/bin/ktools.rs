@@ -4440,6 +4440,15 @@ mod sampler {
     unsafe extern "system" {
         fn SymInitialize(p: Handle, path: *const u8, invade: i32) -> i32;
         fn SymFromAddr(p: Handle, addr: u64, disp: *mut u64, sym: *mut SymbolInfo) -> i32;
+        fn SymGetLineFromAddr64(p: Handle, addr: u64, disp: *mut u32, line: *mut Line64) -> i32;
+    }
+    #[repr(C)]
+    struct Line64 {
+        size_of_struct: u32,
+        key: *mut c_void,
+        line: u32,
+        file: *const u8,
+        address: u64,
     }
     const THREAD_ALL_ACCESS: u32 = 0x1F_FFFF;
     const CONTEXT_FULL: u32 = 0x0010_000B;
@@ -4517,6 +4526,13 @@ mod sampler {
                     .clone()
             };
             let total = stacks.len().max(1) as f64;
+            // SAMPLE_LINES=<name part>: the self samples of matching functions by source line.
+            let mut lines: HashMap<String, u32> = HashMap::new();
+            let want = std::env::var("SAMPLE_LINES").ok();
+            // SAMPLE_UNDER=<name part>: samples inside a matching function, by the function it
+            // called (its line there with SAMPLE_LINES unset).
+            let mut under: HashMap<String, u32> = HashMap::new();
+            let under_fn = std::env::var("SAMPLE_UNDER").ok();
             let mut selfs: HashMap<String, u32> = HashMap::new();
             let mut incl: HashMap<String, u32> = HashMap::new();
             let mut sys: HashMap<String, u32> = HashMap::new();
@@ -4525,12 +4541,29 @@ mod sampler {
                 let fns: Vec<String> = st.iter().enumerate().map(|(i, &a)| name(if i == 0 { a } else { a - 1 })).collect();
                 if let Some(f) = fns.first() {
                     *selfs.entry(f.clone()).or_default() += 1;
+                    if want.as_deref().is_some_and(|w| f.contains(w)) {
+                        let mut l: Line64 = unsafe { std::mem::zeroed() };
+                        l.size_of_struct = std::mem::size_of::<Line64>() as u32;
+                        let mut d = 0u32;
+                        let key = if unsafe { SymGetLineFromAddr64(p, st[0], &mut d, &mut l) } != 0 {
+                            let file = unsafe { std::ffi::CStr::from_ptr(l.file as *const std::ffi::c_char) }.to_string_lossy().into_owned();
+                            format!("{}:{}", file.rsplit(['\\', '/']).next().unwrap_or(&file), l.line)
+                        } else {
+                            "?".into()
+                        };
+                        *lines.entry(key).or_default() += 1;
+                    }
                     if !f.contains("::") {
                         if let Some(c) = fns.iter().find(|g| g.starts_with("kairos::") || g.starts_with("ktools::")) {
                             *sys.entry(format!("{} <- {}", f, c)).or_default() += 1;
                         }
                     }
                 }
+                if let Some(w) = under_fn.as_deref()
+                    && let Some(k) = fns.iter().rposition(|f| f.contains(w)) {
+                        let callee = if k == 0 { "(self)".to_string() } else { fns[k - 1].clone() };
+                        *under.entry(callee).or_default() += 1;
+                    }
                 let mut seen = HashSet::new();
                 for f in &fns {
                     if seen.insert(f.as_str()) {
@@ -4547,7 +4580,7 @@ mod sampler {
                 }
                 s
             };
-            format!("samples {}\n{}{}{}", stacks.len(), list(selfs, "self"), list(incl, "inclusive"), list(sys, "system code by first engine caller"))
+            format!("samples {}\n{}{}{}{}{}", stacks.len(), list(selfs, "self"), list(incl, "inclusive"), list(sys, "system code by first engine caller"), list(lines, "self lines of SAMPLE_LINES"), list(under, "callees of SAMPLE_UNDER (outermost match)"))
         }
     }
 
