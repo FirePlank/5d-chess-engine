@@ -8,7 +8,7 @@ use super::{Limits, OptionValue};
 use crate::core::action::{Action, FullMove, MoveSeq};
 use crate::core::bitboard::{marked_pos, pmask, Bitboard};
 use crate::core::board::Board;
-use crate::core::check_position::{BoardOverlay, CheckBuf, CheckKind, CheckPosition, SpReach};
+use crate::core::check_position::{CheckBuf, CheckPosition, SpReach};
 use crate::core::hypercuboid::{has_physical_check, interrupt_bounded, interrupt_mark, interrupt_off, interrupt_on, interrupted, plays_wasted_move, BestFirstCursor, Entry, HcCursor, HcInfo, NeedBranch};
 use crate::misc::geometry::{Hc, Point, Slice};
 use crate::core::multiverse::{active_range_for, next_turn};
@@ -974,22 +974,13 @@ impl<'a> CheckDetector<'a> {
             };
             return self.reach[i].1.attacks(mb.result, mv.to.xy());
         }
-        let arrival = BoardOverlay { l: mv.new_position(s).l(), t: at.0, c: at.1, value: mb.result };
-        let mask = pmask(mv.to.xy());
-        let departure = mb.departure.map(|d| {
-            let dt = next_turn((mv.from.t(), player));
-            BoardOverlay { l: mv.from.l(), t: dt.0, c: dt.1, value: d }
-        });
-        // A travel whose departure's new board no ray or jump from the arrival reaches, with no
-        // piece of the side to move on the arrival square there: that board changes nothing
-        // the moved piece sees (a board added only adds what rays find), so the reach from the
-        // arrival's board decides, as for a physical move: its line's (shared with the physical
-        // moves there), or for a travel creating a timeline the new line's at its half-turn.
-        if let Some(dep) = departure
-            && dep.value.hostile(!player) & mask == 0
-            && !slot_visible(s, (arrival.t, arrival.l, arrival.c), (dep.t, dep.l, dep.c), mb.result.kind(mv.to.xy()) == KNIGHT_W)
+        // A travel: the moved piece's reach from the arrival's next board, as for a physical move:
+        // its line's (shared with the physical moves there), or for a travel creating a timeline
+        // the new line's at its half-turn. The departure's new board is left out, so a check
+        // only through that board (a ray running on into it) is not seen: ordering only, at a
+        // fraction of the full overlay scan's cost (travel_check_reach, +4.3 +/- 3.7).
+        let (l, v) = (mv.new_position(s).l(), 2 * at.0 + at.1 as i32 + 1);
         {
-            let (l, v) = (arrival.l, 2 * at.0 + at.1 as i32 + 1);
             let reach = if l == mv.to.l() {
                 let i = match self.reach.iter().position(|r| r.0 == l) {
                     Some(i) => i,
@@ -1009,30 +1000,9 @@ impl<'a> CheckDetector<'a> {
                 };
                 &self.branch_reach[i].1
             };
-            return reach.attacks(mb.result, mv.to.xy());
+            reach.attacks(mb.result, mv.to.xy())
         }
-        checks.gives_check_masked(CheckKind::Superphysical, arrival, player, departure, mask)
     }
-}
-
-/// Whether a piece on the board at `from` (turn, line, colour) could reach the board slot `to`
-/// (turn, line, colour) of the same colour: along a (turn, line) direction whose boards in
-/// between all exist (every piece steps or slides along those; a slide stops at a missing
-/// board), or, for a knight (`knight`), within two steps.
-fn slot_visible(s: &State, from: (i32, i32, bool), to: (i32, i32, bool), knight: bool) -> bool {
-    if from.2 != to.2 {
-        return false;
-    }
-    let (dt, dl) = (to.0 - from.0, to.1 - from.1);
-    if knight && dt.abs().max(dl.abs()) <= 2 {
-        return true;
-    }
-    if !(dt == 0 || dl == 0 || dt.abs() == dl.abs()) {
-        return false;
-    }
-    let (st, sl) = (dt.signum(), dl.signum());
-    // The boards in between exist now or not at all (`to` is the only one the travel adds).
-    (1..dt.abs().max(dl.abs())).all(|k| s.get_board_ptr(from.1 + k * sl, from.0 + k * st, from.2).is_some())
 }
 
 /// The part of a physical move's ordering score that depends on its board alone (see
