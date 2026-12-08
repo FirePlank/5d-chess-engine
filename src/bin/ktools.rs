@@ -2600,6 +2600,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
         dense: [i16; nnue::ND],
         boards: Vec<(u8, i32, Vec<u16>)>,
         rel: Vec<u16>,
+        /// Per board: threat features from the side to move's view, then the other's (NNUE_THREATS).
+        thr: Vec<(Vec<u16>, Vec<u16>)>,
     }
     let base = &args[0];
     let mut lines: Vec<String> = Vec::new();
@@ -2611,6 +2613,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     let no_check = std::env::var_os("NETDATA_NO_CHECK").is_some();
     let keep_teacher = std::env::var_os("NNUE_LABELS_KEEP").is_some();
     let quiet = std::env::var_os("NNUE_QUIET").is_some();
+    let threats = std::env::var_os("NNUE_THREATS").is_some();
     // Some(true): NEW is the teacher; Some(false): BASE is.
     let teacher_new: Option<bool> = std::env::var("NNUE_TEACHER_SIDE").ok().map(|v| match v.as_str() {
         "new" => true,
@@ -2634,6 +2637,10 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     });
     let open = |ext: &str| BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{}.{}", base, ext)).expect("create output"));
     let (mut rec, mut idx, mut brd, mut ftr, mut relf) = (open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"));
+    // Threat files (NNUE_THREATS): per board (in .brd order) u64 offset into .thr, u16 count from
+    // the side to move's view, u16 from the other's; .thr holds the u16 features.
+    let (mut tix, mut thrf) = if threats { (Some(open("tix")), Some(open("thr"))) } else { (None, None) };
+    let mut n_thr = 0u64;
     let (mut n_rec, mut n_brd, mut n_ftr, mut n_rel) = (0u64, 0u64, 0u64, 0u64);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Sample>>(256);
     std::thread::scope(|sc| {
@@ -2683,7 +2690,19 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                             .collect();
                         let mut rel = Vec::new();
                         nnue::relation_features(s, &mut rel);
-                        samples.push((Sample { head, dense, boards, rel }, stm));
+                        let thr = if threats {
+                            nnue::boards(s)
+                                .map(|bi| {
+                                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                                    nnue::threat_features(bi.board, h, stm, &mut a);
+                                    nnue::threat_features(bi.board, h, !stm, &mut b);
+                                    (a, b)
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        samples.push((Sample { head, dense, boards, rel, thr }, stm));
                     }) else {
                         continue;
                     };
@@ -2725,6 +2744,17 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     relf.write_all(&f.to_le_bytes()).unwrap();
                 }
                 n_rel += x.rel.len() as u64;
+                if let (Some(ti), Some(tf)) = (tix.as_mut(), thrf.as_mut()) {
+                    for (a, b) in &x.thr {
+                        ti.write_all(&n_thr.to_le_bytes()).unwrap();
+                        ti.write_all(&(a.len() as u16).to_le_bytes()).unwrap();
+                        ti.write_all(&(b.len() as u16).to_le_bytes()).unwrap();
+                        for f in a.iter().chain(b) {
+                            tf.write_all(&f.to_le_bytes()).unwrap();
+                        }
+                        n_thr += (a.len() + b.len()) as u64;
+                    }
+                }
                 for (role, h, own) in &x.boards {
                     brd.write_all(&(n_rec as u32).to_le_bytes()).unwrap();
                     brd.write_all(&(*role as u16 | (*h as u16) << 8).to_le_bytes()).unwrap();
@@ -2740,7 +2770,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
             }
         }
     });
-    for w in [&mut rec, &mut idx, &mut brd, &mut ftr, &mut relf] {
+    for w in [&mut rec, &mut idx, &mut brd, &mut ftr, &mut relf].into_iter().chain(tix.as_mut()).chain(thrf.as_mut()) {
         w.flush().expect("write records");
     }
     writeln!(out, "{} records, {} boards, {} board features, {} relation features ({} dense inputs) from {} games -> {}.*", n_rec, n_brd, n_ftr, n_rel, nnue::ND, lines.len(), base).unwrap();
