@@ -33,6 +33,47 @@ BRD = np.dtype([('rec', '<u4'), ('role', '<u2'), ('n', '<u2'), ('off', '<u8')])
 
 IDX = np.dtype([('b', '<u8'), ('r', '<u8')])
 
+# King-zone features (trainer-only experiment, docs/design/king_aware_nnue.md option A): per board
+# and view, what stands within 2 squares of each of that view's own royals: (kind, own/enemy,
+# offset, royal rank class), empty in-board squares as (offset, rank class), and a flag for a
+# board without an own royal. NNUE_ZONE=1 (or --zone) computes them in every batch.
+ZONE = os.environ.get('NNUE_ZONE') == '1'
+NK = 12                      # nnue::KINDS
+ROYAL_KINDS = (0, 10)        # king, royal queen
+NZ = NK * 2 * 25 * 3 + 25 * 3 + 1
+_DY, _DX = np.divmod(np.arange(25), 5)
+_DY, _DX = _DY - 2, _DX - 2
+
+
+def zone_features(feats, counts, heights):
+    """Zone feature lists of boards whose board features are `feats` (concatenated, `counts`
+    per board), heights `heights`: (features, per-board offsets)."""
+    nb = len(counts)
+    board = np.repeat(np.arange(nb), counts)
+    piece = feats < NK * 128
+    f, bo = feats[piece], board[piece]
+    code, sq = f >> 6, f & 63            # code = kind * 2 + rel
+    grid = np.full((nb, 64), -1, dtype=np.int64)
+    grid[bo, sq] = code
+    royal = ((code >> 1) == ROYAL_KINDS[0]) | ((code >> 1) == ROYAL_KINDS[1])
+    royal &= (code & 1) == 0
+    rb, rs = bo[royal], sq[royal]
+    r, c = rs >> 3, rs & 7
+    rc = np.minimum(r, 2)
+    rr, cc = r[:, None] + _DY[None, :], c[:, None] + _DX[None, :]
+    ok = (rr >= 0) & (rr < heights[rb][:, None]) & (cc >= 0) & (cc < 8)
+    g = grid[rb[:, None], np.clip(rr, 0, 7) * 8 + np.clip(cc, 0, 7)]
+    off = np.arange(25)[None, :]
+    z = np.where(g >= 0, (g * 25 + off) * 3 + rc[:, None], NK * 2 * 25 * 3 + off * 3 + rc[:, None])
+    zb = np.broadcast_to(rb[:, None], z.shape)[ok]
+    z = z[ok]
+    kingless = np.setdiff1d(np.arange(nb), rb)
+    zb = np.concatenate([zb, kingless])
+    z = np.concatenate([z, np.full(len(kingless), NZ - 1)])
+    order = np.argsort(zb, kind='stable')
+    n = np.bincount(zb, minlength=nb)
+    return z[order].astype(np.int64), np.concatenate([[0], np.cumsum(n)[:-1]]).astype(np.int64)
+
 
 class Records:
     """Records with their boards, board features and relation features (`ktools nnuedata`)."""
@@ -66,7 +107,14 @@ class Records:
         else:
             other = self.ftr[ranges(off + n, n)].astype(np.int64)
         offsets = np.concatenate([[0], np.cumsum(n)[:-1]]).astype(np.int64)
-        return {
+        extra = {}
+        if ZONE:
+            hb = (brd['role'] >> 8).astype(np.int64)
+            zo, zoo = zone_features(own, n, hb)
+            zt, zto = zone_features(other, n, hb)
+            extra = {'zown': torch.from_numpy(zo), 'zown_off': torch.from_numpy(zoo),
+                     'zother': torch.from_numpy(zt), 'zother_off': torch.from_numpy(zto)}
+        return {**extra,
             'head': torch.from_numpy(np.ascontiguousarray(rec['h'])),
             'dense': torch.from_numpy(rec['d'].astype(np.float32)),
             'own': torch.from_numpy(own), 'other': torch.from_numpy(other),
@@ -148,9 +196,19 @@ class Net(torch.nn.Module):
             self.rel.weight.normal_(0, 0.05)
             self.b1.fill_(0.1)
 
+    def add_zone(self):
+        """King-zone rows, zero: the network's output is unchanged until they train."""
+        self.zone = torch.nn.EmbeddingBag(NZ, self.acc, mode='sum')
+        with torch.no_grad():
+            self.zone.weight.zero_()
+
     def forward(self, b):
-        a_own = torch.clamp(self.ft(b['own'], b['offsets']) + self.b1, 0, 1)
-        a_other = torch.clamp(self.ft(b['other'], b['offsets']) + self.b1, 0, 1)
+        s_own, s_other = self.ft(b['own'], b['offsets']), self.ft(b['other'], b['offsets'])
+        if hasattr(self, 'zone'):
+            s_own = s_own + self.zone(b['zown'], b['zown_off'])
+            s_other = s_other + self.zone(b['zother'], b['zother_off'])
+        a_own = torch.clamp(s_own + self.b1, 0, 1)
+        a_other = torch.clamp(s_other + self.b1, 0, 1)
         e = torch.clamp(self.l2(torch.cat([a_own, a_other], 1)), 0, 1)
         n = b['dense'].shape[0]
         slot = b['board_rec'] * ROLES + b['role']
@@ -167,6 +225,8 @@ class Net(torch.nn.Module):
         first layer; first-layer accumulators inside i16)."""
         with torch.no_grad():
             self.ft.weight.clamp_(-FT_MAX, FT_MAX)
+            if hasattr(self, 'zone'):
+                self.zone.weight.clamp_(-FT_MAX, FT_MAX)
             self.b1.clamp_(-FT_MAX, FT_MAX)
             self.rel.weight.clamp_(-200, 200)
             for w in (self.l2.weight, self.lh.weight):
@@ -256,15 +316,19 @@ def qforward(q, b):
 
 
 def save(net, out):
-    """The engine's file, and the float checkpoint (`out`.pt) to resume or check from."""
-    open(out, 'wb').write(net.to_bytes())
-    torch.save({'acc': net.acc, 'emb': net.emb, 'hidden': net.hidden, 'racc': net.racc, 'use_dense': net.use_dense, 'out_scale': net.out_scale,
+    """The engine's file, and the float checkpoint (`out`.pt) to resume or check from. A net with
+    king-zone rows has no engine format yet: only the checkpoint."""
+    if not hasattr(net, 'zone'):
+        open(out, 'wb').write(net.to_bytes())
+    torch.save({'zone': hasattr(net, 'zone'), 'acc': net.acc, 'emb': net.emb, 'hidden': net.hidden, 'racc': net.racc, 'use_dense': net.use_dense, 'out_scale': net.out_scale,
                 'state': net.state_dict()}, out + '.pt')
 
 
 def load(path):
     c = torch.load(path, map_location='cpu')
     net = Net(c['acc'], c['emb'], c['hidden'], c['racc'], c['use_dense'], np.zeros(ND), c['out_scale'])
+    if c.get('zone'):
+        net.add_zone()
     net.load_state_dict(c['state'])
     return net
 
@@ -383,9 +447,14 @@ def main():
     ap.add_argument('--resume', action='store_true',
                     help='continue the unfinished run saved in <out>.resume (same arguments): weights, optimizer, schedule and shuffle as if never stopped')
     ap.add_argument('--stop-after', type=int, help='stop after this epoch, the run left resumable')
+    ap.add_argument('--zone', action='store_true', help='add king-zone rows (zero) and train them (trainer-only)')
+    ap.add_argument('--zone-only', action='store_true', help='train the zone rows alone, the rest frozen (a probe)')
+    ap.add_argument('--zone-lr-mul', type=float, default=10.0, help='learning rate of the zone rows, x --lr')
     ap.add_argument('--save-each', action='store_true',
                     help='also save every epoch as <out>.e<N> (+ .pt), to judge them on another set than val')
     args = ap.parse_args()
+    global ZONE
+    ZONE = ZONE or args.zone
     dev = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     if args.parity:
         net = load(args.init)
@@ -403,10 +472,15 @@ def main():
         net = load(args.init)
     else:
         net = Net(args.acc, args.emb, args.hidden, args.racc, not args.no_dense, dense_scale(data), args.out_scale)
+    if args.zone and not hasattr(net, 'zone'):
+        net.add_zone()
     net.to(dev)
-    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)
+    zp = list(net.zone.parameters()) if hasattr(net, 'zone') else []
+    rest = [p for p in net.parameters() if all(p is not q for q in zp)]
+    groups = ([] if args.zone_only else [{'params': rest, 'lr': args.lr}]) + ([{'params': zp, 'lr': args.lr * args.zone_lr_mul}] if zp else [])
+    opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=1e-5)
     steps = args.epochs * sum(math.ceil(d.n / args.batch) for d in data)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=max(steps, 1), pct_start=0.05)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[g['lr'] for g in groups], total_steps=max(steps, 1), pct_start=0.05)
 
     def report(ep, extra=''):
         v = measure(net, val, args.k, args.lam, dev)
