@@ -185,3 +185,25 @@ exposed (-4.5%) and smallest where both are (-0.6%): it is general king-placemen
 the exposed-king blind spot (the site exposed-king bias is near-tactical: 300k-node search
 recovers it). A joint fine-tune on one batch of games does not find it. Next probe: threat
 features (enemy attacks onto the own king's zone), which a zone shape cannot express.
+
+## Threat probe (2026-12-08)
+
+Threat features (`NNUE_THREATS=1` in `ktools nnuedata`, `--threats` in train.py, defined by
+`threat_features` in `src/engine/nnue.rs`): for each own royal and each in-board square of its
+king zone, which enemy piece kinds attack it, by direction (8 + the royal square itself), whether
+a non-royal own piece also defends it, and the royal's rank class. NT = 648 rows, zero-initialised,
+base frozen, trained on all 11M positions (t_nn14-17, which now carry .tix/.thr).
+
+| Net | val | SPRT val games: all / none / stm / opp / both | Held-out human |
+|---|---|---|---|
+| shipped q_ft17 | 0.02296 | 64.4 / 49.5 / 69.5 / 67.2 / 93.6 | 91.6 |
+| threats only, 6 ep | 0.02281 | 63.6 / 48.1 / 68.8 / 66.9 / 93.8 | 91.5 |
+| zone only, 6 ep | 0.02265 | 63.0 / 47.5 / 68.5 / 66.2 / 92.7 | 89.1 |
+| zone (from its e4) + threats, 4 more ep | 0.02264 | 64.0 / 48.5 / 69.4 / 67.2 / 93.9 | 90.1 |
+
+Threats alone help half as much as the zone shape, again mostly where no king is exposed, and
+leave the both-exposed bucket unchanged. On top of the zone features they add nothing (val level,
+held-out slightly worse). **Verdict: the exposed-king error is not a missing eval input.** Neither
+king-zone shape nor attack maps move the exposed buckets; the site bias is near-tactical and the
+remedy is search. The zone probe's general -1.4% val gain is about one fresh-data retrain's worth,
+not enough to pay for a new net format and incremental updates.

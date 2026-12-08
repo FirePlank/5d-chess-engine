@@ -38,6 +38,12 @@ IDX = np.dtype([('b', '<u8'), ('r', '<u8')])
 # offset, royal rank class), empty in-board squares as (offset, rank class), and a flag for a
 # board without an own royal. NNUE_ZONE=1 (or --zone) computes them in every batch.
 ZONE = os.environ.get('NNUE_ZONE') == '1'
+# Threat features (`ktools nnuedata` NNUE_THREATS: .tix/.thr next to the export; nnue::NT):
+# enemy attacks on each own royal's square and neighbours, per board and view. NNUE_THREATS=1
+# (or --threats) reads them into every batch.
+THREATS = os.environ.get('NNUE_THREATS') == '1'
+NT = 12 * 9 * 2 * 3
+TIX = np.dtype([('off', '<u8'), ('na', '<u2'), ('nb', '<u2')])
 NK = 12                      # nnue::KINDS
 ROYAL_KINDS = (0, 10)        # king, royal queen
 NZ = NK * 2 * 25 * 3 + 25 * 3 + 1
@@ -108,12 +114,20 @@ class Records:
             other = self.ftr[ranges(off + n, n)].astype(np.int64)
         offsets = np.concatenate([[0], np.cumsum(n)[:-1]]).astype(np.int64)
         extra = {}
+        if THREATS:
+            t = self.tix[board_rows]
+            na, nb_ = t['na'].astype(np.int64), t['nb'].astype(np.int64)
+            to = t['off'].astype(np.int64)
+            ta = self.thr[ranges(to, na)].astype(np.int64)
+            tb = self.thr[ranges(to + na, nb_)].astype(np.int64)
+            extra.update({'town': torch.from_numpy(ta), 'town_off': torch.from_numpy(np.concatenate([[0], np.cumsum(na)[:-1]]).astype(np.int64)),
+                          'tother': torch.from_numpy(tb), 'tother_off': torch.from_numpy(np.concatenate([[0], np.cumsum(nb_)[:-1]]).astype(np.int64))})
         if ZONE:
             hb = (brd['role'] >> 8).astype(np.int64)
             zo, zoo = zone_features(own, n, hb)
             zt, zto = zone_features(other, n, hb)
-            extra = {'zown': torch.from_numpy(zo), 'zown_off': torch.from_numpy(zoo),
-                     'zother': torch.from_numpy(zt), 'zother_off': torch.from_numpy(zto)}
+            extra.update({'zown': torch.from_numpy(zo), 'zown_off': torch.from_numpy(zoo),
+                          'zother': torch.from_numpy(zt), 'zother_off': torch.from_numpy(zto)})
         return {**extra,
             'head': torch.from_numpy(np.ascontiguousarray(rec['h'])),
             'dense': torch.from_numpy(rec['d'].astype(np.float32)),
@@ -139,6 +153,9 @@ class Data(Records):
         self.one_view = os.path.exists(prefix + '.ft1')
         self.ftr = np.memmap(prefix + ('.ft1' if self.one_view else '.ftr'), dtype='<u2', mode='r')
         self.n = len(self.rec)
+        if THREATS:
+            self.tix = np.memmap(prefix + '.tix', dtype=TIX, mode='r')
+            self.thr = np.memmap(prefix + '.thr', dtype='<u2', mode='r') if os.path.getsize(prefix + '.thr') else np.zeros(0, dtype='<u2')
 
     def block(self, a, b):
         """Records a..b read into memory (one sequential read of each file), as `Records`."""
@@ -161,6 +178,15 @@ class Block(Records):
         self.ftr = np.array(d.ftr[f0:f1])
         self.rel = np.array(d.rel[r0:r1])
         self.brd['off'] -= f0
+        if THREATS:
+            self.tix = np.array(d.tix[b0:b1])
+            if len(self.tix):
+                t0 = int(self.tix[0]['off'])
+                t1 = int(self.tix[-1]['off']) + int(self.tix[-1]['na']) + int(self.tix[-1]['nb'])
+                self.thr = np.array(d.thr[t0:t1])
+                self.tix['off'] -= t0
+            else:
+                self.thr = np.zeros(0, dtype='<u2')
         self.idx = np.empty(len(idx), dtype=IDX)
         self.idx['b'] = idx['b'] - b0
         self.idx['r'] = idx['r'] - r0 if len(d.rel) else 0
@@ -202,8 +228,17 @@ class Net(torch.nn.Module):
         with torch.no_grad():
             self.zone.weight.zero_()
 
+    def add_threats(self):
+        """Threat rows, zero: the network's output is unchanged until they train."""
+        self.thr = torch.nn.EmbeddingBag(NT, self.acc, mode='sum')
+        with torch.no_grad():
+            self.thr.weight.zero_()
+
     def forward(self, b):
         s_own, s_other = self.ft(b['own'], b['offsets']), self.ft(b['other'], b['offsets'])
+        if hasattr(self, 'thr'):
+            s_own = s_own + self.thr(b['town'], b['town_off'])
+            s_other = s_other + self.thr(b['tother'], b['tother_off'])
         if hasattr(self, 'zone'):
             s_own = s_own + self.zone(b['zown'], b['zown_off'])
             s_other = s_other + self.zone(b['zother'], b['zother_off'])
@@ -225,8 +260,9 @@ class Net(torch.nn.Module):
         first layer; first-layer accumulators inside i16)."""
         with torch.no_grad():
             self.ft.weight.clamp_(-FT_MAX, FT_MAX)
-            if hasattr(self, 'zone'):
-                self.zone.weight.clamp_(-FT_MAX, FT_MAX)
+            for m in ('zone', 'thr'):
+                if hasattr(self, m):
+                    getattr(self, m).weight.clamp_(-FT_MAX, FT_MAX)
             self.b1.clamp_(-FT_MAX, FT_MAX)
             self.rel.weight.clamp_(-200, 200)
             for w in (self.l2.weight, self.lh.weight):
@@ -318,9 +354,9 @@ def qforward(q, b):
 def save(net, out):
     """The engine's file, and the float checkpoint (`out`.pt) to resume or check from. A net with
     king-zone rows has no engine format yet: only the checkpoint."""
-    if not hasattr(net, 'zone'):
+    if not hasattr(net, 'zone') and not hasattr(net, 'thr'):
         open(out, 'wb').write(net.to_bytes())
-    torch.save({'zone': hasattr(net, 'zone'), 'acc': net.acc, 'emb': net.emb, 'hidden': net.hidden, 'racc': net.racc, 'use_dense': net.use_dense, 'out_scale': net.out_scale,
+    torch.save({'zone': hasattr(net, 'zone'), 'thr': hasattr(net, 'thr'), 'acc': net.acc, 'emb': net.emb, 'hidden': net.hidden, 'racc': net.racc, 'use_dense': net.use_dense, 'out_scale': net.out_scale,
                 'state': net.state_dict()}, out + '.pt')
 
 
@@ -329,6 +365,8 @@ def load(path):
     net = Net(c['acc'], c['emb'], c['hidden'], c['racc'], c['use_dense'], np.zeros(ND), c['out_scale'])
     if c.get('zone'):
         net.add_zone()
+    if c.get('thr'):
+        net.add_threats()
     net.load_state_dict(c['state'])
     return net
 
@@ -448,13 +486,15 @@ def main():
                     help='continue the unfinished run saved in <out>.resume (same arguments): weights, optimizer, schedule and shuffle as if never stopped')
     ap.add_argument('--stop-after', type=int, help='stop after this epoch, the run left resumable')
     ap.add_argument('--zone', action='store_true', help='add king-zone rows (zero) and train them (trainer-only)')
-    ap.add_argument('--zone-only', action='store_true', help='train the zone rows alone, the rest frozen (a probe)')
+    ap.add_argument('--threats', action='store_true', help='add threat rows (zero) and train them (trainer-only; NNUE_THREATS exports)')
+    ap.add_argument('--zone-only', action='store_true', help='train the added rows (zone, threats) alone, the rest frozen (a probe)')
     ap.add_argument('--zone-lr-mul', type=float, default=10.0, help='learning rate of the zone rows, x --lr')
     ap.add_argument('--save-each', action='store_true',
                     help='also save every epoch as <out>.e<N> (+ .pt), to judge them on another set than val')
     args = ap.parse_args()
-    global ZONE
+    global ZONE, THREATS
     ZONE = ZONE or args.zone
+    THREATS = THREATS or args.threats
     dev = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     if args.parity:
         net = load(args.init)
@@ -474,8 +514,10 @@ def main():
         net = Net(args.acc, args.emb, args.hidden, args.racc, not args.no_dense, dense_scale(data), args.out_scale)
     if args.zone and not hasattr(net, 'zone'):
         net.add_zone()
+    if args.threats and not hasattr(net, 'thr'):
+        net.add_threats()
     net.to(dev)
-    zp = list(net.zone.parameters()) if hasattr(net, 'zone') else []
+    zp = [p for m in ('zone', 'thr') if hasattr(net, m) for p in getattr(net, m).parameters()]
     rest = [p for p in net.parameters() if all(p is not q for q in zp)]
     groups = ([] if args.zone_only else [{'params': rest, 'lr': args.lr}]) + ([{'params': zp, 'lr': args.lr * args.zone_lr_mul}] if zp else [])
     opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=1e-5)

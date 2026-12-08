@@ -233,6 +233,41 @@ pub fn relation_features(s: &State, out: &mut Vec<u16>) {
     }
 }
 
+/// Threat features of a board from colour `view`'s side (an export-only probe, `ktools nnuedata`
+/// NNUE_THREATS): for each of the view's own royals and each square of it and its 8 neighbours,
+/// every enemy piece attacking that square on this board: (attacker kind, direction from the
+/// royal in the view's orientation (0: onto it), square defended by an own non-royal, royal rank
+/// class (back rank, second, further)).
+pub const NT: usize = 12 * 9 * 2 * 3;
+
+/// The threat features (see `NT`) of board `b` (height `h`) for `view`, appended to `out`.
+pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
+    let wall = b.wall();
+    let own = b.friendly(view) & !wall;
+    let enemy = b.hostile(view);
+    for r in marked_pos(b.royal() & own) {
+        let rank = if view { h - 1 - (r >> 3) } else { r >> 3 };
+        let rc = rank.clamp(0, 2) as usize;
+        for d in marked_pos((king_attack(r) | pmask(r)) & !wall) {
+            let att = b.attacks_to(d);
+            let hits = att & enemy;
+            if hits == 0 {
+                continue;
+            }
+            let (dx, mut dy) = ((d & 7) - (r & 7), (d >> 3) - (r >> 3));
+            if view {
+                dy = -dy;
+            }
+            let dir = if (dx, dy) == (0, 0) { 0 } else { 1 + [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)].iter().position(|&x| x == (dx, dy)).unwrap() };
+            let def = (att & own & !b.royal() != 0) as usize;
+            for a in marked_pos(hits) {
+                let Some(k) = kind_index(b.kind(a)) else { continue };
+                out.push((((k * 9 + dir) * 2 + def) * 3 + rc) as u16);
+            }
+        }
+    }
+}
+
 const MAGIC: &[u8; 8] = b"KNNUE003";
 
 static EMBEDDED: std::sync::OnceLock<Option<std::sync::Arc<Model>>> = std::sync::OnceLock::new();
