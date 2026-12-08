@@ -30,5 +30,7 @@ How to list them: Supabase REST (URL and publishable key in the site's `static/j
 | 37FjbY | 2026-11-30 | B | mauer01 | reviewed 12-07 | `games/site_losses4/`; the 3...Ng4? 4.Qb3 Q>>xf7 line again, played by 194e426, which predates the Tones Defense book (5081bb2): covered |
 | qayxss | 2026-12-06 | B | Anonymous 300+5 | reviewed 12-06 | `games/site_losses3/`; London 6...g6 -> book 6...Bxd3 (2db8c3e); Bb8 depth 12-13 |
 | op7pTy | 2026-12-06 | B | Anonymous 300+5 | reviewed 12-06 | same |
+| QRtbMc | 2026-12-08 | B | nikita 480+3 | reviewed 12-08 | `games/site_nikita/`; 3.Nc3 Nc6 4.Bf4 g6 5.e4 dxe4 6.Ne5 Bg7 7.Nxf7 Kxf7 8.Bc4+ e6 (nikita played it 4 times; 2 others won on time). Kairos rates it level (d16 at 6...Bg7: -2), deeper search drifts to White (-7 at d12 -> -47 at d15 after Nxf7). Lost later to 14.Q>>xh7+ travel attack at 3 timelines: +120 at ply 27, -258 by ply 33 |
+| 0D3RaE | 2026-12-08 | B | nikita 480+3 | not reviewed | `games/site_nikita/`; 4...g6 5.e4 Bg7 6.e5 Bg4 7.Be2 Ne4 8.h3 Nxf2 ... 11.B>>xf7+ travel sac, mated at ply 33 |
 
-Last checked against the database: 2026-12-07 (19 losses).
+Last checked against the database: 2026-12-08 (21 losses).
