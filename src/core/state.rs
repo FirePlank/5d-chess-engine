@@ -260,6 +260,16 @@ impl State {
         }
     }
 
+    /// `apply_move`, promoting to `promo` when it is not `NO_PIECE` (the default).
+    #[inline]
+    pub fn apply_promo<const UNSAFE: bool>(&mut self, fm: FullMove, promo: Piece) -> bool {
+        if promo == NO_PIECE {
+            self.apply_move::<UNSAFE>(fm)
+        } else {
+            self.apply_ext::<UNSAFE>(ExtMove::new(fm, promo))
+        }
+    }
+
     pub fn apply_ext<const UNSAFE: bool>(&mut self, mv: ExtMove) -> bool {
         let ExtMove { fm, promote_to } = mv;
         let p = fm.from;
@@ -279,15 +289,17 @@ impl State {
             if self.m.get_timeline_end(p.l()) != (p.t(), player) {
                 return false;
             }
-            let mut ml = MoveList::new();
-            self.m.gen_moves(p, player, &mut ml);
-            match ml.iter().find(|(tl, _)| *tl == q.tl()) {
-                Some((_, bb)) => {
-                    if pmask(q.xy()) & bb == 0 {
-                        return false;
-                    }
-                }
-                None => return false,
+            // Only the destinations on the target board: a move on its own board needs no
+            // travels generated, a travel no physical moves.
+            let reach = if d.tl() == Vec4::ZERO {
+                self.m.gen_physical_moves(p, player)
+            } else {
+                let mut ml = MoveList::new();
+                self.m.gen_superphysical_moves(p, player, &mut ml);
+                ml.iter().find(|(tl, _)| *tl == q.tl()).map_or(0, |&(_, bb)| bb)
+            };
+            if pmask(q.xy()) & reach == 0 {
+                return false;
             }
         }
         let (_, size_y) = self.m.get_board_size();

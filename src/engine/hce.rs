@@ -313,7 +313,7 @@ pub(crate) fn open_rays(sq: i32, own: Bitboard, dirs: &[(i32, i32)], w: i32, h: 
     n
 }
 
-pub(crate) fn kind_value10(b: &Board, sq: i32) -> i32 {
+pub fn kind_value10(b: &Board, sq: i32) -> i32 {
     let z = pmask(sq);
     if b.lpawn() & z != 0 {
         10
@@ -569,13 +569,11 @@ fn board_extra(b: &Board, extra: &mut [[i32; ex::COUNT]; 2], w: i32, h: i32, att
         }
         let back = if c == 0 { 0xff } else { 0xffu64 << (8 * (h - 1)) };
         f[ex::UNDEVELOPED] += ((b.knight() | b.bishop()) & me & back).count_ones() as i32;
-        // The f7 weakness of the enemy royals (see `ex::F7_WEAK`).
-        for k in marked_pos(b.royal() & me) {
-            f[ex::K_DEF] += (king_attack(k) & att_nr[c]).count_ones() as i32;
-        }
-        for k in marked_pos(b.royal() & me) {
-            f[ex::DEF_BOARD] += (king_attack(k) & att_nr[c]).count_ones() as i32;
-        }
+        // Squares around own royals other own pieces defend: `ex::K_DEF` and `ex::DEF_BOARD`
+        // count the same thing (both are tuned weights and NNUE inputs, so both stay).
+        let k_def: i32 = marked_pos(b.royal() & me).map(|k| (king_attack(k) & att_nr[c]).count_ones() as i32).sum();
+        f[ex::K_DEF] += k_def;
+        f[ex::DEF_BOARD] += k_def;
         if b.royal() & me == 0 {
             f[ex::KINGLESS] += 1;
             f[ex::KL_SWARM] += (them & !b.lpawn() & !b.royal()).count_ones() as i32;
@@ -736,6 +734,12 @@ pub trait TermSource {
         None
     }
     fn past_put(&mut self, _key: u64, _v: [i32; 2]) {}
+    /// The terms of board `b` and, when `chess`, its standard-chess terms
+    /// (`chess::board_chess`), memoized where the terms are.
+    fn terms_chess(&mut self, b: &Board, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
+        let bc = chess.then(|| chess::board_chess(b, w, h));
+        (bc, self.terms(b, w, h))
+    }
 }
 
 /// Terms computed on every request.
@@ -751,6 +755,8 @@ impl TermSource for Direct {
 pub struct TermCache {
     size: (i32, i32),
     slots: Vec<(Board, bool, BoardTerms)>,
+    /// Each slot's standard-chess terms, once asked for (`chess`).
+    chess: Vec<Option<BoardChess>>,
     past: Vec<(u64, [i32; 2])>,
 }
 
@@ -759,8 +765,45 @@ impl Default for TermCache {
         TermCache {
             size: (0, 0),
             slots: vec![(Board::default(), false, BoardTerms::ZERO); 1 << 12],
+            chess: vec![None; 1 << 12],
             past: vec![(0, [0; 2]); 1 << 14],
         }
+    }
+}
+
+/// Multipliers of `TermCache::slot`, one per word of `Board::raw_bbs`.
+const SLOT_MUL: [u64; 12] = [
+    0x4164d8399f767c45, 0x5bc8fbbcbde5c099, 0xb0c11fdecb91ce37, 0xd76d4330f1446beb, 0xa6eb8c9ebd69fe29, 0x87b0b125ec1d7da1,
+    0xd7210dff076ce2ef, 0xc6a5387777330bdb, 0x3fc1ea36f17fd375, 0x0d464138a6233255, 0x2827688de6a16a3b, 0x5f2dd97f1cfb10f7,
+];
+
+impl TermCache {
+    /// The slot of board `b` (words multiplied independently, then mixed once).
+    #[inline]
+    fn slot(&self, b: &Board) -> usize {
+        let mut k = 0u64;
+        for (x, m) in b.raw_bbs().iter().zip(SLOT_MUL) {
+            k = k.wrapping_add((x ^ (x >> 32)).wrapping_mul(m));
+        }
+        k ^= k >> 29;
+        k = k.wrapping_mul(0xbf58476d1ce4e5b9);
+        (k >> 52) as usize & (self.slots.len() - 1)
+    }
+
+    /// The slot holding board `b`'s terms, computed into it if it held something else.
+    #[inline]
+    fn fill(&mut self, b: &Board, w: i32, h: i32) -> usize {
+        if self.size != (w, h) {
+            self.size = (w, h);
+            self.slots.iter_mut().for_each(|e| e.1 = false);
+        }
+        let i = self.slot(b);
+        let e = &mut self.slots[i];
+        if !e.1 || e.0 != *b {
+            *e = (*b, true, board_terms(b, w, h));
+            self.chess[i] = None;
+        }
+        i
     }
 }
 
@@ -776,21 +819,14 @@ impl TermSource for TermCache {
     }
     #[inline]
     fn terms(&mut self, b: &Board, w: i32, h: i32) -> &BoardTerms {
-        if self.size != (w, h) {
-            self.size = (w, h);
-            self.slots.iter_mut().for_each(|e| e.1 = false);
-        }
-        let mut k = 0x9e3779b97f4a7c15u64;
-        for x in b.raw_bbs() {
-            k = (k ^ x).wrapping_mul(0xbf58476d1ce4e5b9);
-            k ^= k >> 29;
-        }
-        let i = (k >> 52) as usize & (self.slots.len() - 1);
-        let e = &mut self.slots[i];
-        if !e.1 || e.0 != *b {
-            *e = (*b, true, board_terms(b, w, h));
-        }
-        &e.2
+        let i = self.fill(b, w, h);
+        &self.slots[i].2
+    }
+    #[inline]
+    fn terms_chess(&mut self, b: &Board, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
+        let i = self.fill(b, w, h);
+        let bc = chess.then(|| *self.chess[i].get_or_insert_with(|| chess::board_chess(b, w, h)));
+        (bc, &self.slots[i].2)
     }
 }
 
@@ -821,7 +857,7 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
         let (t, c) = s.get_timeline_end(l);
         let b = s.board(l, t, c);
         let active = l >= amin && l <= amax;
-        let bt = src.terms(b, w, h);
+        let (bc, bt) = src.terms_chess(b, w, h, active && chess_on);
         if let Some(a) = atts.get_mut((l - l_min) as usize) {
             *a = [bt.att[0], bt.att[1], bt.att_nr[0], bt.att_nr[1]];
         }
@@ -834,8 +870,7 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
                     sd.extra[c][i] += bt.extra[c][i];
                 }
             }
-            if chess_on {
-                let bc: BoardChess = chess::board_chess(b, w, h);
+            if let Some(bc) = bc {
                 for d in 0..2 {
                     for k in 0..chess::NG {
                         sd.chess[d][k] += bc.v[d][k];
@@ -1890,8 +1925,8 @@ mod royal_tests {
                     let (w, ss) = HcInfo::build_hc(&s);
                     for mv in w.search(&s, ss).take(kids) {
                         let mut t = s.clone();
-                        for &m in &mv {
-                            t.apply_move::<true>(m);
+                        for (i, &m) in mv.iter().enumerate() {
+                            t.apply_promo::<true>(m, mv.promo(i));
                         }
                         t.submit::<true>();
                         out.push(t);

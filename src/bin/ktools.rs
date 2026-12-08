@@ -169,7 +169,12 @@ fn main() {
                 }
                 let mut last = String::new();
                 let t = Instant::now();
-                let best = e.find_best_move(&s, &Limits { movetime: Some(ms), ..Default::default() }, &stop, &mut |m| last = m);
+                // GAMEPROBE_NODES: a node limit instead of `ms` (deterministic with one thread).
+                let lim = match std::env::var("GAMEPROBE_NODES").ok().and_then(|v| v.parse().ok()) {
+                    Some(n) => Limits { nodes: Some(n), ..Default::default() },
+                    None => Limits { movetime: Some(ms), ..Default::default() },
+                };
+                let best = e.find_best_move(&s, &lim, &stop, &mut |m| last = m);
                 let (w, _) = HcInfo::build_hc(&s);
                 let (mut phys, mut arr, mut dep) = (0, 0, 0);
                 let u = w.get_universe();
@@ -582,6 +587,8 @@ fn main() {
         }
         "netdata" => netdata(&args[2..], &mut out),
         "nnuedata" => nnuedata(&args[2..], &mut out),
+        "xthreat" => xthreat(&args[2..], &mut out),
+        "blendfit" => blendfit(&args[2..], &mut out),
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
         "nnuerecs" => nnuerecs(&args[2..], &mut out),
@@ -644,13 +651,53 @@ fn main() {
                 actions, with_future, 100.0 * with_future as f64 / actions.max(1) as f64, phys, dep, arr, optional_boards as f64 / actions.max(1) as f64).unwrap();
         }
         "bookeval" => bookeval(&args[2..], &mut out),
+        "bookexact" => bookexact(&args[2..], &mut out),
         "mate1recall" => mate1recall(&args[2..], &mut out),
         "matescan" => matescan(&args[2..], &mut out),
-        "abbench" => abbench(
-            args.get(2).map(|s| s.as_str()).unwrap_or("data/bench_ab.g"),
-            args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20),
-            &mut out,
-        ),
+        "matekinds" => matekinds(&args[2..], &mut out),
+        "depthtl" => depthtl(&args[2..], &mut out),
+        "nodebench" => {
+            // nodebench file.g [cap] [ms]: travel_mate and move-loop enumeration per node.
+            let path = args.get(2).expect("file");
+            let cap: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(200);
+            let ms: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(10000);
+            let verbose = std::env::var_os("NB_VERBOSE").is_some();
+            let text = std::fs::read_to_string(path).unwrap();
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let (mut ttm, mut tml) = (0.0, 0.0);
+            for (k, line) in text.lines().filter(|l| l.starts_with("G ")).enumerate() {
+                let s = parse_g_line(line).unwrap();
+                let mut e = kairos::engine::ab::AlphaBeta::new();
+                let _g = kairos::core::hypercuboid::interrupt_on(&stop, Some(Instant::now() + std::time::Duration::from_millis(ms)));
+                let (tm, tm_ms, ml, ml_ms, n) = e.bench_node(&s, cap);
+                (tm.as_str(), ml.as_str()).hash(&mut h);
+                ttm += tm_ms;
+                tml += ml_ms;
+                writeln!(out, "node {} tl {} travel_mate {:.1}ms move_loop {:.1}ms ({} actions, {})", k, s.active_timelines(), tm_ms, ml_ms, n, ml.split(':').next().unwrap()).unwrap();
+                if verbose {
+                    writeln!(out, "  {}
+  {}", tm, ml).unwrap();
+                }
+                out.flush().unwrap();
+            }
+            writeln!(out, "nodeoracle {:016x} travel_mate {:.1}ms move_loop {:.1}ms", h.finish(), ttm, tml).unwrap();
+            write!(out, "{}", kairos::misc::prof::report()).unwrap();
+        }
+        "abbench" => {
+            // SAMPLE_PROF=1: sample the search thread's instruction pointer (`sampler`) and print
+            // the hottest functions after the bench (build with `--profile profiling` for names).
+            let sampler = std::env::var_os("SAMPLE_PROF").map(|_| sampler::Sampler::start());
+            abbench(
+                args.get(2).map(|s| s.as_str()).unwrap_or("data/bench_ab.g"),
+                args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20),
+                &mut out,
+            );
+            if let Some(sp) = sampler {
+                write!(out, "{}", sp.finish(40)).unwrap();
+            }
+        }
         "overrunpos" => overrunpos(&args[2..], &mut out),
         "firstact" => firstact(args.get(2).map(|s| s.as_str()).unwrap_or("games/ov_hard.g"), args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20000), &mut out),
         "overrun" => overrun(
@@ -1126,6 +1173,8 @@ fn main() {
                 }
             }
         }
+        "sacmine" => sacmine(&args[2..], &mut out),
+        "exposedmine" => exposedmine(&args[2..], &mut out),
         "tactics" => tactics(
             args.get(2).map(|s| s.as_str()).unwrap_or("data/tactics.g"),
             args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2000),
@@ -1176,6 +1225,29 @@ fn main() {
                     Some(m) => writeln!(out, "L{} {}/{} first new: {}", n + 1, known, plies, m).unwrap(),
                 }
             }
+        }
+        "uci2pgn" => {
+            // uci2pgn <position> <moves> [<more moves>]: the 5dpgn of a 5DUCI position and the
+            // actions ("... submit" each; the last list may leave its final action unsubmitted)
+            // played from it.
+            use kairos::core::action::{Action, ExtMove};
+            use kairos::core::variants::{apply_uci_moves, position_from_uci};
+            use kairos::web::pgn::{write_5dpgn_opts, PgnOptions};
+            use kairos::web::record::setup_of_state;
+            let mut s = position_from_uci(args.get(2).expect("position")).expect("position");
+            let setup = setup_of_state(&s);
+            let text = args[3..].join(" submit ");
+            let mut actions = Vec::new();
+            for chunk in text.split("submit").map(str::trim).filter(|c| !c.is_empty()) {
+                let ext: Vec<ExtMove> = chunk
+                    .split_whitespace()
+                    .map(|t| s.normalize_promotion(ExtMove::parse(t).expect("move")).expect("promotion"))
+                    .collect();
+                actions.push(Action::from_vector(&ext, &s));
+                apply_uci_moves(&mut s, &format!("{chunk} submit")).expect("play");
+            }
+            let opts = PgnOptions { short: false, mate: false };
+            writeln!(out, "{}", write_5dpgn_opts(&[], &setup, &actions, opts)).unwrap();
         }
         "pgn2g" => {
             // pgn2g [all] <file.5dpgn>... : the "G" line of each game's main-line end ("all":
@@ -1989,6 +2061,150 @@ fn puzzles(path: &str, ms: u64, out: &mut impl Write) {
     writeln!(out, "solved {}/{}", solved, total).unwrap();
 }
 
+/// `sacmine <out.g> <max> <games.jsonl>...`: f-sac positions of engine games for a tactics suite.
+/// Every position up to present turn SAC_TURN (default 10) where the side to move has an f-sac
+/// signature travel (`sac::signature_travels`: a queen or bishop travel onto a square next to an
+/// enemy royal on a past board, capturing or checking) is searched to SAC_NODES nodes (default
+/// 1M, one thread); when its best action holds such a travel and scores SAC_MIN (default 150)
+/// or more, the position goes to `out.g` as `# sac played|missed <file>:<game> best <action>`
+/// ("missed": the game's engine played something else). At most `max` positions are searched;
+/// positions seen before are skipped.
+fn sacmine(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::{apply_uci_moves, position_from_uci};
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::Limits;
+    let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+    let (max_turn, nodes, min_cp) = (env("SAC_TURN", 10) as i32, env("SAC_NODES", 1_000_000) as u64, env("SAC_MIN", 150) as i32);
+    let path = &args[0];
+    let max: usize = args[1].parse().expect("max positions");
+    let mut file = std::fs::File::create(path).expect("output suite");
+    let mut seen = std::collections::HashSet::new();
+    let (mut searched, mut kept) = (0usize, 0usize);
+    'files: for games in &args[2..] {
+        let text = std::fs::read_to_string(games).expect("games file");
+        let fname = std::path::Path::new(games).file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        for line in text.lines() {
+            let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+            let game = json_field(line, "game").unwrap_or("?");
+            let Ok(mut s) = position_from_uci(pos) else { continue };
+            let acts: Vec<&str> = moves.split(" submit").map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+            for (i, act) in acts.iter().enumerate() {
+                if s.get_present().0 > max_turn {
+                    break;
+                }
+                let travels = kairos::engine::sac::signature_travels(&s);
+                if !travels.is_empty() && seen.insert(s.hash()) {
+                    if searched >= max {
+                        break 'files;
+                    }
+                    searched += 1;
+                    let mut e = AlphaBeta::new();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    let mut last = String::new();
+                    let best = e.find_best_move(&s, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |m| last = m);
+                    let mut w = last.split_whitespace().skip_while(|w| *w != "score").skip(1);
+                    let cp = match (w.next(), w.next().and_then(|v| v.parse::<i32>().ok())) {
+                        (Some("cp"), Some(v)) => v,
+                        (Some("mate"), Some(v)) if v > 0 => 100_000,
+                        _ => -100_000,
+                    };
+                    if let Some(a) = best {
+                        let lan = kairos::web::tree::action_lan(&s, &a);
+                        if cp >= min_cp && travels.iter().any(|t| lan.contains(&t.to_string())) {
+                            let played = travels.iter().any(|t| act.contains(&t.to_string()));
+                            let g = format!("G 1 {} moves {}", pos, acts[..i].iter().map(|a| format!("{} submit", a)).collect::<Vec<_>>().join(" "));
+                            writeln!(file, "# sac {} {}:{} T{} cp {} best {}", if played { "played" } else { "missed" }, fname, game, s.get_present().0, cp.min(9999), lan).unwrap();
+                            writeln!(file, "{}", g.trim_end()).unwrap();
+                            kept += 1;
+                        }
+                    }
+                    writeln!(out, "{} searched, {} kept", searched, kept).unwrap();
+                    out.flush().unwrap();
+                }
+                if apply_uci_moves(&mut s, &format!("{} submit", act)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    writeln!(out, "done: {} searched, {} kept -> {}", searched, kept, path).unwrap();
+}
+
+/// `exposedmine <out.g> <max> <games.jsonl>...`: opening book of exposed-king positions for
+/// teacher games (docs/design/teacher_games_plan.md). A position an engine played from qualifies
+/// when the enemy's latest L0 board shows its king opened (its f-pawn gone, or its king off
+/// e/g/c/b of its back rank) while the side to move has a queen (with EXP_TRAVEL=1 also a queen
+/// or bishop travel onto a past board next to the enemy royal, capturing or checking:
+/// `sac::exposure_travels`, any turn; the site losses' attacks start before one exists), and the game's own
+/// score is within EXP_MAX_CP (default 300) of level. Present turns EXP_MIN_TURN..=EXP_MAX_TURN
+/// (default 5..=16), at most EXP_MAX_LINES timelines (default 1: the attack before any travel);
+/// one position per game (its first), positions seen before skipped.
+fn exposedmine(args: &[String], out: &mut impl Write) {
+    use kairos::core::bitboard::pmask;
+    let env = |k: &str, d: i64| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+    let (min_turn, max_turn, max_cp) = (env("EXP_MIN_TURN", 5) as i32, env("EXP_MAX_TURN", 16) as i32, env("EXP_MAX_CP", 300) as i32);
+    let max_lines = env("EXP_MAX_LINES", 1) as i32;
+    let need_travel = env("EXP_TRAVEL", 0) != 0;
+    // Internal units per reported centipawn.
+    let max_int = (max_cp as f64 * kairos::engine::REPORT_SCALE as f64 / 100.0).round() as i32;
+    let path = &args[0];
+    let max: usize = args[1].parse().expect("max positions");
+    let mut file = std::fs::File::create(path).expect("output book");
+    let mut seen = std::collections::HashSet::new();
+    let (mut games, mut kept) = (0usize, 0usize);
+    let exposed = |s: &kairos::core::state::State| -> bool {
+        let m = s.multiverse();
+        let d = !s.get_present().1;
+        let (t, col) = m.get_timeline_end(0);
+        let b = m.board(0, t, col);
+        let back = if d { 56 } else { 0 };
+        let f_pawn = pmask(back + if d { -8 } else { 8 } + 5);
+        let homes = [4, 6, 2, 1].iter().fold(0, |acc, &x| acc | pmask(back + x));
+        let king = b.royal() & b.friendly(d) & !b.hostile(d);
+        b.queen() & b.hostile(d) != 0 && (b.pawn() & b.friendly(d) & f_pawn == 0 || (king != 0 && king & homes == 0))
+    };
+    'files: for f in &args[2..] {
+        let text = std::fs::read_to_string(f).expect("games file");
+        let fname = std::path::Path::new(f).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        for line in text.lines() {
+            if kept >= max {
+                break 'files;
+            }
+            let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+            let acts: Vec<&str> = moves.split(" submit").map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+            games += 1;
+            let mut found: Option<(u64, i32, i32)> = None;
+            replay_game(line, |s, t, _| {
+                let turn = s.get_present().0;
+                let (lo, hi) = s.multiverse().get_lines_range();
+                if found.is_some() || turn < min_turn || turn > max_turn || hi - lo + 1 > max_lines || t.is_none_or(|v| v.abs() > max_int) {
+                    return;
+                }
+                if exposed(s) && (!need_travel || !kairos::engine::sac::exposure_travels(s, i32::MAX).is_empty()) && seen.insert(s.hash()) {
+                    found = Some((s.hash(), turn, t.unwrap_or(0)));
+                }
+            });
+            // The number of actions that reach the found position.
+            let reach = |hash: u64| -> Option<usize> {
+                let mut s = kairos::core::variants::position_from_uci(pos).ok()?;
+                for (i, a) in acts.iter().enumerate() {
+                    if s.hash() == hash {
+                        return Some(i);
+                    }
+                    kairos::core::variants::apply_uci_moves(&mut s, &format!("{} submit", a)).ok()?;
+                }
+                None
+            };
+            if let Some((i, turn, t)) = found.and_then(|(h, turn, t)| reach(h).map(|i| (i, turn, t))) {
+                writeln!(file, "# exposed {}:{} T{} score {}", fname, json_field(line, "game").unwrap_or("?"), turn, t).unwrap();
+                writeln!(file, "{}", format!("G 1 {} moves {}", pos, acts[..i].iter().map(|a| format!("{} submit", a)).collect::<Vec<_>>().join(" ")).trim_end()).unwrap();
+                kept += 1;
+            }
+        }
+    }
+    writeln!(out, "{} games, {} positions -> {}", games, kept, path).unwrap();
+}
+
 /// Tactics regression suite (`kairos::misc::tactics`): searches each position for `ms` and
 /// reports whether the played action is correct, and from when every reported line agreed.
 fn tactics(path: &str, ms: u64, threads: usize, out: &mut impl Write) {
@@ -2009,6 +2225,10 @@ fn tactics(path: &str, ms: u64, threads: usize, out: &mut impl Write) {
     for t in &suite {
         let mut e = AlphaBeta::new();
         e.set_option("Threads", &OptionValue::Int(threads as i64));
+        // NNUE_FILE: search with that network's evaluation (`EvalFile`).
+        if let Ok(f) = std::env::var("NNUE_FILE") {
+            assert!(e.set_option("EvalFile", &OptionValue::Str(f)), "NNUE_FILE");
+        }
         let stop = std::sync::atomic::AtomicBool::new(false);
         let t0 = Instant::now();
         // Time of the first info line of the current run of lines starting with a correct action.
@@ -2147,6 +2367,9 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 /// move not in check, with no capture quiescence would credit (`local::capture_gain` on its
 /// boards of the present), and its played action neither capturing nor checking; the teacher's
 /// score of the others includes tactics the search resolves itself.
+/// NNUE_TEACHER_SIDE=new|old (teacher games, `sprt --tc-new`): only that engine's positions keep
+/// their search score; the other side's become result-only (NaN score), as its shallower search
+/// is the eval being corrected.
 /// NNUE_LABELS=file (`labelrun` output, for the same games file): only the relabelled positions,
 /// with their new scores (or, with NNUE_LABELS_KEEP=1, their old ones, for comparison).
 fn nnuedata(args: &[String], out: &mut impl Write) {
@@ -2168,6 +2391,12 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     let no_check = std::env::var_os("NETDATA_NO_CHECK").is_some();
     let keep_teacher = std::env::var_os("NNUE_LABELS_KEEP").is_some();
     let quiet = std::env::var_os("NNUE_QUIET").is_some();
+    // Some(true): NEW is the teacher; Some(false): BASE is.
+    let teacher_new: Option<bool> = std::env::var("NNUE_TEACHER_SIDE").ok().map(|v| match v.as_str() {
+        "new" => true,
+        "old" | "base" => false,
+        _ => panic!("NNUE_TEACHER_SIDE=new|old, got {v}"),
+    });
     let local_vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
     let labels: Option<std::collections::HashMap<(usize, usize), f32>> = std::env::var("NNUE_LABELS").ok().map(|p| {
         std::fs::read_to_string(p)
@@ -2198,8 +2427,11 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     g += threads;
                     let mut samples: Vec<(Sample, bool)> = Vec::new();
                     let mut ply = 0;
+                    // The side to move at the first engine action (the opening's end).
+                    let mut first_stm: Option<bool> = None;
                     let Some(white) = replay_game(line, |s, t, played| {
                         ply += 1;
+                        first_stm.get_or_insert(s.get_present().1);
                         if (no_check || quiet) && s.has_phantom_check() {
                             return;
                         }
@@ -2237,9 +2469,17 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     };
                     // An action-limit draw is a game cut off, not a result: scores only.
                     let censored = json_field(line, "reason").is_some_and(|r| r.starts_with("action limit"));
+                    // The teacher's colour (true = black): NEW moved first after the opening iff new_first.
+                    let teacher_black = teacher_new.zip(first_stm).map(|(tn, first)| {
+                        let new_black = if json_field(line, "new_first") == Some("true") { first } else { !first };
+                        new_black == tn
+                    });
                     let done: Vec<Sample> = samples
                         .into_iter()
                         .map(|(mut x, black)| {
+                            if teacher_black.is_some_and(|tb| tb != black) {
+                                x.head[0] = f32::NAN;
+                            }
                             x.head[1] = if censored { f32::NAN } else if black { 1.0 - white } else { white };
                             x
                         })
@@ -2301,6 +2541,97 @@ fn is_quiet(s: &State, played: &str, local_vals: &kairos::engine::local::Values)
         .map(|l| kairos::engine::local::capture_gain(s.board(l, present.0, present.1), present.1, h, local_vals))
         .sum();
     gain <= 0 && !tactical(s, played)
+}
+
+/// `xthreat games...`: candidate evaluation terms on quiet positions (as `NNUE_QUIET` exports),
+/// the side to move's view, one row each: result, static eval, 10 move stats for the side to move
+/// and 10 for the opponent (after a null move; -1 when that leaves a royal in check), then 6
+/// timeline stats. Move stats: same-board captures (max victim, max victim - attacker, count),
+/// cross-board captures (the same), captures by a lesser piece (same-board, cross-board count),
+/// physical and superphysical move counts. Values are kind_value10 units, royals excluded.
+fn xthreat(args: &[String], out: &mut impl Write) {
+    use kairos::core::bitboard::{marked_pos, pmask};
+    use kairos::core::vec4::Vec4;
+    use kairos::engine::hce;
+    let local_vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
+    let stats = |s: &State| -> [i32; 10] {
+        let c = s.get_present().1;
+        let (amin, amax) = s.get_active_range();
+        let m = s.multiverse();
+        let mut r = [0i32; 10];
+        let mut ml = Vec::new();
+        for l in amin..=amax {
+            let (t, bc) = s.get_timeline_end(l);
+            if bc != c {
+                continue;
+            }
+            let b = m.board(l, t, c);
+            for sq in marked_pos(b.hostile(!c)) {
+                let p = Vec4::from_xy(sq, Vec4::new(0, 0, t, l));
+                let av = if b.royal() & pmask(sq) != 0 { 1000 } else { hce::kind_value10(b, sq) };
+                ml.clear();
+                m.gen_moves(p, c, &mut ml);
+                for &(tl, bb) in ml.iter() {
+                    let same = tl == p.tl();
+                    r[if same { 8 } else { 9 }] += bb.count_ones() as i32;
+                    let tb = m.board(tl.l(), tl.t(), c);
+                    for v in marked_pos(bb & tb.hostile(c) & !tb.royal()) {
+                        let vv = hce::kind_value10(tb, v);
+                        let k = if same { 0 } else { 3 };
+                        r[k] = r[k].max(vv);
+                        r[k + 1] = r[k + 1].max(vv - av.min(vv + 1000));
+                        r[k + 2] += 1;
+                        if vv > av {
+                            r[if same { 6 } else { 7 }] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        r
+    };
+    let lines_of = |s: &State| -> [i32; 6] {
+        let (pt, pc) = s.get_present();
+        let (lo, hi) = s.get_lines_range();
+        let (amin, amax) = s.get_active_range();
+        let (i0, i1) = s.get_initial_lines_range();
+        let mine = (lo..=hi).filter(|&l| l > i1).count() as i32 - (lo..=hi).filter(|&l| l < i0).count() as i32;
+        let bal = if pc { -mine } else { mine };
+        let (mut ahead, mut n_ahead, mut mand) = (0, 0, 0);
+        for l in amin..=amax {
+            let (t, c) = s.get_timeline_end(l);
+            let d = 2 * (t - pt) + (c as i32 - pc as i32);
+            ahead += d;
+            n_ahead += (d != 0) as i32;
+            mand += (d == 0) as i32;
+        }
+        [bal, amax - amin + 1, (hi - lo + 1) - (amax - amin + 1), ahead, n_ahead, mand]
+    };
+    let mut e = kairos::engine::ab::AlphaBeta::new();
+    for f in args {
+        let text = std::fs::read_to_string(f).expect("games");
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let mut rows: Vec<(bool, i32, [i32; 10], [i32; 10], [i32; 6])> = Vec::new();
+            let Some(white) = replay_game(line, |s, _t, played| {
+                if !is_quiet(s, played, &local_vals) {
+                    return;
+                }
+                let ev = e.eval_of(s);
+                let me = stats(s);
+                let mut n = s.clone();
+                n.make_null();
+                let opp = if n.has_phantom_check() { [-1; 10] } else { stats(&n) };
+                rows.push((s.get_present().1, ev, me, opp, lines_of(s)));
+            }) else {
+                continue;
+            };
+            for (black, ev, me, opp, ln) in rows {
+                let res = if black { 1.0 - white } else { white };
+                let j = |a: &[i32]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("	");
+                writeln!(out, "{}	{}	{}	{}	{}", res, ev, j(&me), j(&opp), j(&ln)).unwrap();
+            }
+        }
+    }
 }
 
 /// Whether action `played` (5DUCI moves) of the side to move in `s` captures or gives check.
@@ -3278,6 +3609,150 @@ fn matecheck(args: &[String], out: &mut impl Write) {
     writeln!(out, "cases {} | mate claimed {} | consistent {} | flagged cases by kind {:?} | proven claims undelivered {} | {} nodes/search, {:.0}s", total, claimed, clean, counts, proven_false, nodes, t0.elapsed().as_secs_f64()).unwrap();
 }
 
+/// `bookexact [book_file]`: book positions whose moves change with the move order reaching
+/// them. The book keys positions by the boards in play (`State::frontier_hash`), so another
+/// order of the same moves finds the same entry; but past boards decide travels, checks through
+/// time and escapes from mate. Every legal reordering of a line's own moves (each side's moves
+/// among themselves; lines of one-board moves only) that reaches the same boards with a history
+/// the book does not know is replayed, and each book move of the position compared: legal in
+/// both, the same check and mate, the same boards after it. A line listed needs `{exact}`.
+fn bookexact(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::apply_uci_moves;
+    use std::collections::{HashMap, HashSet};
+    let path = args.first().cloned().unwrap_or_else(|| "data/book_theory.txt".to_string());
+    let text = std::fs::read_to_string(&path).expect("book file");
+    struct Pos {
+        line: usize,
+        g: String,
+        exact: bool,
+        moves: Vec<(String, String)>,
+    }
+    let mut positions: Vec<Pos> = Vec::new();
+    for (n, l) in text.lines().enumerate() {
+        let l = l.trim();
+        if let Some(g) = l.strip_prefix("P ") {
+            positions.push(Pos { line: n + 1, g: g.to_string(), exact: false, moves: Vec::new() });
+        } else if l == "E" {
+            if let Some(p) = positions.last_mut() {
+                p.exact = true;
+            }
+        } else if let Some(m) = l.strip_prefix("m ") {
+            let (head, pgn) = m.split_once(';').unwrap_or((m, ""));
+            let lan = head.split_whitespace().skip(2).collect::<Vec<_>>().join(" ");
+            if let Some(p) = positions.last_mut() {
+                p.moves.push((lan, pgn.trim().to_string()));
+            }
+        }
+    }
+    let mut known: HashMap<u64, HashSet<u64>> = HashMap::new();
+    let mut exact_frontiers: HashSet<u64> = HashSet::new();
+    let states: Vec<Option<State>> = positions.iter().map(|p| parse_g_line(&p.g).ok()).collect();
+    for (p, s) in positions.iter().zip(&states) {
+        if let Some(s) = s {
+            known.entry(s.frontier_hash()).or_default().insert(s.hash());
+            if p.exact {
+                exact_frontiers.insert(s.frontier_hash());
+            }
+        }
+    }
+    // `s` after `action`, if legal (the mover leaves no royal capturable).
+    let play = |s: &State, action: &str| -> Option<State> {
+        let mut t = s.clone();
+        apply_uci_moves(&mut t, &format!("{action} submit")).ok()?;
+        (!t.royal_capturable(t.get_present().1)).then_some(t)
+    };
+    let outcome = |s: &State| -> (bool, bool) {
+        let (info, ss) = HcInfo::build_hc(s);
+        let none = info.search(s, ss).next().is_none();
+        let check = s.has_phantom_check();
+        (check, none && check)
+    };
+    let (mut checked, mut skipped, mut flagged) = (0usize, 0usize, 0usize);
+    let mut reported: HashSet<(u64, String)> = HashSet::new();
+    for (p, s) in positions.iter().zip(&states) {
+        let Some(s) = s else { continue };
+        let frontier = s.frontier_hash();
+        // Already only valid for its own order, or nothing to compare.
+        if exact_frontiers.contains(&frontier) || p.moves.is_empty() {
+            continue;
+        }
+        let Some((start_g, moves)) = p.g.split_once(" moves ") else { continue };
+        let actions: Vec<String> = moves.split("submit").map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+        // One-board moves only (a travel's own target depends on the order), at most 7 a side.
+        if actions.iter().any(|a| a.split_whitespace().count() != 1 || a.matches('(').count() != 1) || actions.len() > 14 {
+            skipped += 1;
+            continue;
+        }
+        let Ok(start) = parse_g_line(start_g) else { continue };
+        checked += 1;
+        let first = start.get_present().1;
+        let sides: [Vec<&String>; 2] = [
+            actions.iter().enumerate().filter(|(i, _)| i % 2 == 0).map(|x| x.1).collect(),
+            actions.iter().enumerate().filter(|(i, _)| i % 2 == 1).map(|x| x.1).collect(),
+        ];
+        // Every legal reordering: the next action of the side to move from those it has left.
+        let mut alts: Vec<(State, Vec<String>)> = Vec::new();
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut stack: Vec<(State, [u32; 2], Vec<String>)> = vec![(start.clone(), [0, 0], Vec::new())];
+        while let Some((st, used, order)) = stack.pop() {
+            if alts.len() >= 64 {
+                break;
+            }
+            if order.len() == actions.len() {
+                if st.frontier_hash() == frontier && !known[&frontier].contains(&st.hash()) && seen.insert(st.hash()) {
+                    alts.push((st, order));
+                }
+                continue;
+            }
+            let side = usize::from(st.get_present().1 != first);
+            for (k, a) in sides[side].iter().enumerate() {
+                if used[side] >> k & 1 != 0 {
+                    continue;
+                }
+                // The same move from the same square on another turn: rename the turn.
+                let Some(rest) = a.split_once(')').map(|x| x.1) else { continue };
+                let renamed = format!("(0T{}){}", st.get_present().0, rest);
+                if let Some(next) = play(&st, &renamed) {
+                    let mut u = used;
+                    u[side] |= 1 << k;
+                    let mut o = order.clone();
+                    o.push(renamed);
+                    stack.push((next, u, o));
+                }
+            }
+        }
+        for (alt, order) in &alts {
+            for (lan, pgn) in &p.moves {
+                let a = play(s, lan);
+                let b = play(alt, lan);
+                let why = match (&a, &b) {
+                    (Some(_), None) => Some("illegal in this order".to_string()),
+                    (Some(x), Some(y)) => {
+                        let (ox, oy) = (outcome(x), outcome(y));
+                        if ox.1 != oy.1 {
+                            Some(format!("mate {} here, {} in the book's order", oy.1, ox.1))
+                        } else if ox.0 != oy.0 {
+                            Some(format!("check {} here, {} in the book's order", oy.0, ox.0))
+                        } else if x.frontier_hash() != y.frontier_hash() {
+                            Some("reaches other boards".to_string())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(why) = why
+                    && reported.insert((frontier, lan.clone()))
+                {
+                    flagged += 1;
+                    writeln!(out, "book line {}: {} ({}): {}\n  book order: {}\n  other order: {}", p.line, pgn, lan, why, actions.join(" "), order.join(" ")).unwrap();
+                }
+            }
+        }
+    }
+    writeln!(out, "{} positions checked ({} with travels or several boards skipped), {} moves that depend on the order", checked, skipped, flagged).unwrap();
+}
+
 /// `bookeval [nodes] [threads] [out.tsv] [max_secs] [depth_cap] [book_file]`: searches every
 /// book position once with a fixed node budget and writes its score, best action and PV.
 /// Also writes `<out>.edges.tsv` and `<out>.positions.tsv`; resumes past rows already written.
@@ -3606,6 +4081,132 @@ fn mate1recall(args: &[String], out: &mut impl Write) {
 /// `matescan <file.g>... [-n max] [-t threads]`: runs the root mate-in-one scan (depth 1) on each
 /// position and reports whether it played a mate, what the scan reported, and the time.
 /// Env as for `mate1recall`, plus M1_PLY (for jsonl games) and M1_SAVE=<path> for mated lines.
+/// How games end in checkmate: the checks on the mated side in the final position, by the
+/// checking piece, physical (same board) or across time/timelines, adjacent or from a distance,
+/// and whether the mating action travelled.
+///   matekinds games.jsonl...
+fn matekinds(args: &[String], out: &mut impl Write) {
+    use kairos::core::check_position::CheckPosition;
+    use kairos::core::variants::{apply_uci_moves, position_from_uci};
+    use std::collections::BTreeMap;
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut games, mut mates) = (0usize, 0usize);
+    for f in args {
+        let text = std::fs::read_to_string(f).expect("games file");
+        for line in text.lines() {
+            games += 1;
+            if json_field(line, "reason") != Some("checkmate") {
+                continue;
+            }
+            let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+            let Ok(mut s) = position_from_uci(pos) else { continue };
+            if apply_uci_moves(&mut s, moves).is_err() {
+                continue;
+            }
+            mates += 1;
+            let last = moves.trim_end().trim_end_matches("submit").trim_end();
+            let last = &last[last.rfind("submit").map(|i| i + 6).unwrap_or(0)..];
+            // A move whose destination names another board: "(0T5)b3(0T1)f7".
+            let travelled = last.split_whitespace().any(|m| m.matches('(').count() > 1);
+            let stm = s.get_present().1;
+            let checks = CheckPosition::for_phantom(&s).checks(!stm, true);
+            let mut seen = std::collections::BTreeSet::new();
+            for m in &checks {
+                // The phantom pass may leave the attacker's board a half-turn off: either colour's board.
+                let p = [!stm, stm].iter().find_map(|&c| s.get_board_ptr(m.from.l(), m.from.t(), c).map(|b| b.get_piece(m.from.xy()))).unwrap_or(b'?') & 0x7f;
+                let (dx, dy, dl, dt) = (m.to.x() - m.from.x(), m.to.y() - m.from.y(), m.to.l() - m.from.l(), m.to.t() - m.from.t());
+                let dist = dx.abs().max(dy.abs()).max(dl.abs()).max(dt.abs());
+                let axes = [dx, dy, dl, dt].iter().filter(|&&v| v != 0).count();
+                let plane = if dl == 0 && dt == 0 { "board" } else if dl == 0 { "time" } else if dt == 0 { "timelines" } else { "time+timelines" };
+                let _ = axes;
+                let knight = (p as char).eq_ignore_ascii_case(&'n');
+                let reach = if knight { "knight" } else if dist > 1 { "line, distant" } else { "adjacent" };
+                let k = format!("{:15} {:14} {}", plane, reach, if travelled { "mating action travelled" } else { "" });
+                if seen.insert(k.clone()) {
+                    *kinds.entry(k).or_default() += 1;
+                }
+            }
+            if checks.is_empty() {
+                *kinds.entry("no check found".into()).or_default() += 1;
+            }
+        }
+    }
+    writeln!(out, "{} games, {} checkmates; check kinds per mate (a mate may have several):", games, mates).unwrap();
+    let mut v: Vec<_> = kinds.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    for (k, n) in v {
+        writeln!(out, "{:6} {:5.1}%  {}", n, 100.0 * n as f64 / mates.max(1) as f64, k).unwrap();
+    }
+}
+
+/// The depth the engines reached in recorded games (`depths`) by the number of active
+/// timelines (and of all timelines) of the position they searched, and around the first
+/// timeline a game creates.
+///   depthtl games.jsonl...
+fn depthtl(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::{apply_uci_moves, position_from_uci};
+    use std::collections::BTreeMap;
+    let mut by_active: BTreeMap<i32, (f64, usize)> = BTreeMap::new();
+    let mut around: BTreeMap<i32, (f64, usize)> = BTreeMap::new();
+    for f in args {
+        let text = std::fs::read_to_string(f).expect("games file");
+        for line in text.lines() {
+            let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+            let Some(e) = line.find("\"depths\":") else { continue };
+            let t = &line[e..];
+            let t = &t[t.find('[').unwrap_or(0) + 1..];
+            let depths: Vec<i32> = t[..t.find(']').unwrap_or(0)].split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let Ok(mut s) = position_from_uci(pos) else { continue };
+            let mut active = Vec::new();
+            let mut prefix = Vec::new();
+            for act in moves.split("submit").map(str::trim).filter(|a| !a.is_empty()) {
+                active.push(s.active_timelines() as i32);
+                prefix.push(act);
+                if apply_uci_moves(&mut s, &format!("{} submit", act)).is_err() {
+                    break;
+                }
+            }
+            let first = active.iter().position(|&a| a > 1);
+            // DEPTHTL_SAVE=<file>: the positions searched one action before and one, five after
+            // the first with two active timelines, as .g lines tagged -1, +1, +5.
+            if let (Ok(path), Some(f)) = (std::env::var("DEPTHTL_SAVE"), first) {
+                let mut g = String::new();
+                for k in [-1i32, 1, 5] {
+                    let i = f as i32 + k;
+                    if i >= 0 && (i as usize) < prefix.len() {
+                        let m: String = prefix[..i as usize].iter().map(|a| format!(" {} submit", a)).collect();
+                        g += &format!("G {} {} moves{}
+", k, pos, m);
+                    }
+                }
+                use std::io::Write as _;
+                std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap().write_all(g.as_bytes()).unwrap();
+            }
+            for (i, (&a, &d)) in active.iter().zip(&depths).enumerate() {
+                let x = by_active.entry(a.min(9)).or_default();
+                x.0 += d as f64;
+                x.1 += 1;
+                if let Some(f) = first {
+                    let k = i as i32 - f as i32;
+                    if (-6..=6).contains(&k) {
+                        let y = around.entry(k).or_default();
+                        y.0 += d as f64;
+                        y.1 += 1;
+                    }
+                }
+            }
+        }
+    }
+    writeln!(out, "mean depth by active timelines (9: 9 or more):").unwrap();
+    for (a, (d, n)) in &by_active {
+        writeln!(out, "  {:2} {:6.2} ({} searches)", a, d / *n as f64, n).unwrap();
+    }
+    writeln!(out, "mean depth by actions from the first one searched with two or more active timelines:").unwrap();
+    for (k, (d, n)) in &around {
+        writeln!(out, "  {:+3} {:6.2} ({})", k, d / *n as f64, n).unwrap();
+    }
+}
+
 fn matescan(args: &[String], out: &mut impl Write) {
     use kairos::core::variants::{apply_uci_moves, position_from_uci};
     use kairos::engine::ab::AlphaBeta;
@@ -3720,4 +4321,320 @@ fn matescan(args: &[String], out: &mut impl Write) {
         writeln!(out, "regions {} | actions checked {} | broken {}", st(0), st(1), st(2)).unwrap();
     }
     writeln!(out, "positions {} | mate {} | none {} | partial {} (unresolved checks {}) | time p50 {:.4}s p90 {:.4}s p99 {:.4}s max {:.4}s total {:.2}s", r.len(), mates, none, partial, unresolved, q(0.5), q(0.9), q(0.99), q(1.0), times.iter().sum::<f64>()).unwrap();
+}
+
+/// `blendfit games.jsonl...`: per quiet position (as `NNUE_QUIET` keeps them) of games with a
+/// result: active timelines, all timelines, handcrafted and NNUE evaluation (side to move's view)
+/// and the result for the side to move, tab-separated, for fitting `EvalBlend` per timeline count.
+fn blendfit(args: &[String], out: &mut impl Write) {
+    use kairos::engine::hce;
+    let mut lines: Vec<String> = Vec::new();
+    for f in args {
+        let text = std::fs::read_to_string(f).expect("games");
+        lines.extend(text.lines().filter(|l| !l.trim().is_empty()).map(String::from));
+    }
+    let threads = 14;
+    let local_vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(256);
+    std::thread::scope(|sc| {
+        for tid in 0..threads {
+            let (lines, tx, local_vals) = (&lines, tx.clone(), &local_vals);
+            sc.spawn(move || {
+                let mut e = kairos::engine::ab::AlphaBeta::new();
+                let mut g = tid;
+                while g < lines.len() {
+                    let line = &lines[g];
+                    g += threads;
+                    if json_field(line, "reason").is_some_and(|r| r.starts_with("action limit")) {
+                        continue;
+                    }
+                    let mut rows: Vec<(usize, usize, i32, i32, bool)> = Vec::new();
+                    let Some(white) = replay_game(line, |s, _, played| {
+                        if s.has_phantom_check() || !is_quiet(s, played, local_vals) {
+                            return;
+                        }
+                        let (h, n) = e.eval_parts(s);
+                        let (lo, hi) = s.get_lines_range();
+                        rows.push((s.active_timelines(), (hi - lo + 1) as usize, h, n.unwrap_or(h), s.get_present().1));
+                    }) else {
+                        continue;
+                    };
+                    let mut text = String::new();
+                    for (a, t, h, n, black) in rows {
+                        let r = if black { 1.0 - white } else { white };
+                        text.push_str(&format!("{}	{}	{}	{}	{}
+", a, t, h, n, r));
+                    }
+                    if tx.send(text).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for t in rx {
+            out.write_all(t.as_bytes()).unwrap();
+        }
+    });
+}
+
+
+/// A sampling profiler for one thread without ETW or admin rights: a helper thread suspends the
+/// target about every half millisecond, copies its registers and the top of its stack, resumes
+/// it, and unwinds the copy with the x64 unwind tables (nothing that takes a lock runs while the
+/// target is suspended: it may hold the heap lock). Reports self time per function, inclusive
+/// time, and the engine functions that call system code (the allocator, memmove). Build with
+/// `--profile profiling` for function names.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod sampler {
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    type Handle = *mut c_void;
+    #[repr(C, align(16))]
+    struct Context([u8; 1232]);
+    impl Context {
+        fn get(&self, off: usize) -> u64 {
+            u64::from_le_bytes(self.0[off..off + 8].try_into().unwrap())
+        }
+        fn set(&mut self, off: usize, v: u64) {
+            self.0[off..off + 8].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    const RSP: usize = 0x98;
+    const RBP: usize = 0xA0;
+    const RIP: usize = 0xF8;
+    #[repr(C)]
+    struct SymbolInfo {
+        size_of_struct: u32,
+        type_index: u32,
+        reserved: [u64; 2],
+        index: u32,
+        size: u32,
+        mod_base: u64,
+        flags: u32,
+        value: u64,
+        address: u64,
+        register: u32,
+        scope: u32,
+        tag: u32,
+        name_len: u32,
+        max_name_len: u32,
+        name: [u8; 512],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+        fn OpenThread(access: u32, inherit: i32, id: u32) -> Handle;
+        fn SuspendThread(h: Handle) -> u32;
+        fn ResumeThread(h: Handle) -> u32;
+        fn GetThreadContext(h: Handle, c: *mut Context) -> i32;
+        fn GetCurrentProcess() -> Handle;
+        fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut c_void;
+        fn RtlVirtualUnwind(kind: u32, base: u64, pc: u64, entry: *mut c_void, ctx: *mut Context, handler_data: *mut *mut c_void, frame: *mut u64, ptrs: *mut c_void) -> *mut c_void;
+    }
+    #[link(name = "dbghelp")]
+    unsafe extern "system" {
+        fn SymInitialize(p: Handle, path: *const u8, invade: i32) -> i32;
+        fn SymFromAddr(p: Handle, addr: u64, disp: *mut u64, sym: *mut SymbolInfo) -> i32;
+        fn SymGetLineFromAddr64(p: Handle, addr: u64, disp: *mut u32, line: *mut Line64) -> i32;
+    }
+    #[repr(C)]
+    struct Line64 {
+        size_of_struct: u32,
+        key: *mut c_void,
+        line: u32,
+        file: *const u8,
+        address: u64,
+    }
+    const THREAD_ALL_ACCESS: u32 = 0x1F_FFFF;
+    const CONTEXT_FULL: u32 = 0x0010_000B;
+    const STACK_COPY: usize = 1 << 16;
+    const MAX_FRAMES: usize = 32;
+
+    pub struct Sampler {
+        stop: Arc<AtomicBool>,
+        handle: std::thread::JoinHandle<Vec<Vec<u64>>>,
+    }
+
+    impl Sampler {
+        /// Start sampling the calling thread.
+        pub fn start() -> Sampler {
+            let id = unsafe { GetCurrentThreadId() };
+            let (mut low, mut high) = (0usize, 0usize);
+            unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+            let stop = Arc::new(AtomicBool::new(false));
+            let st = stop.clone();
+            let handle = std::thread::spawn(move || {
+                let h = unsafe { OpenThread(THREAD_ALL_ACCESS, 0, id) };
+                let mut stacks: Vec<Vec<u64>> = Vec::with_capacity(1 << 16);
+                let mut ctx = Box::new(Context([0; 1232]));
+                let mut copy = vec![0u8; STACK_COPY];
+                while !st.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_micros(500));
+                    // Only copies while the target is suspended.
+                    let (ok, rsp, len) = unsafe {
+                        if SuspendThread(h) == u32::MAX {
+                            continue;
+                        }
+                        ctx.0[0x30..0x34].copy_from_slice(&CONTEXT_FULL.to_le_bytes());
+                        let ok = GetThreadContext(h, &mut *ctx) != 0;
+                        let rsp = ctx.get(RSP) as usize;
+                        let len = if ok && rsp >= low && rsp < high { (high - rsp).min(STACK_COPY) } else { 0 };
+                        if len > 0 {
+                            std::ptr::copy_nonoverlapping(rsp as *const u8, copy.as_mut_ptr(), len);
+                        }
+                        ResumeThread(h);
+                        (ok, rsp, len)
+                    };
+                    if ok {
+                        stacks.push(unwind(&mut ctx, rsp, &copy[..len]));
+                    }
+                }
+                stacks
+            });
+            Sampler { stop, handle }
+        }
+
+        /// Stop and report the `top` functions: self, inclusive, and system code by caller.
+        pub fn finish(self, top: usize) -> String {
+            self.stop.store(true, Ordering::Relaxed);
+            let stacks = self.handle.join().unwrap();
+            let p = unsafe { GetCurrentProcess() };
+            // The PDB is next to the executable.
+            let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default();
+            let path = std::ffi::CString::new(dir).unwrap_or_default();
+            unsafe { SymInitialize(p, path.as_ptr() as *const u8, 1) };
+            let mut names: HashMap<u64, String> = HashMap::new();
+            let mut name = |addr: u64| -> String {
+                names
+                    .entry(addr)
+                    .or_insert_with(|| {
+                        let mut sym: Box<SymbolInfo> = Box::new(unsafe { std::mem::zeroed() });
+                        sym.size_of_struct = 88;
+                        sym.max_name_len = 512;
+                        let mut disp = 0u64;
+                        if unsafe { SymFromAddr(p, addr, &mut disp, &mut *sym) } != 0 {
+                            String::from_utf8_lossy(&sym.name[..(sym.name_len as usize).min(512)]).into_owned()
+                        } else {
+                            "?".into()
+                        }
+                    })
+                    .clone()
+            };
+            let total = stacks.len().max(1) as f64;
+            // SAMPLE_LINES=<name part>: the self samples of matching functions by source line.
+            let mut lines: HashMap<String, u32> = HashMap::new();
+            let want = std::env::var("SAMPLE_LINES").ok();
+            // SAMPLE_UNDER=<name part>: samples inside a matching function, by the function it
+            // called (its line there with SAMPLE_LINES unset).
+            let mut under: HashMap<String, u32> = HashMap::new();
+            let under_fn = std::env::var("SAMPLE_UNDER").ok();
+            let mut selfs: HashMap<String, u32> = HashMap::new();
+            let mut incl: HashMap<String, u32> = HashMap::new();
+            let mut sys: HashMap<String, u32> = HashMap::new();
+            for st in &stacks {
+                // Return addresses point after the call: name the call itself.
+                let fns: Vec<String> = st.iter().enumerate().map(|(i, &a)| name(if i == 0 { a } else { a - 1 })).collect();
+                if let Some(f) = fns.first() {
+                    *selfs.entry(f.clone()).or_default() += 1;
+                    if want.as_deref().is_some_and(|w| f.contains(w)) {
+                        let mut l: Line64 = unsafe { std::mem::zeroed() };
+                        l.size_of_struct = std::mem::size_of::<Line64>() as u32;
+                        let mut d = 0u32;
+                        let key = if unsafe { SymGetLineFromAddr64(p, st[0], &mut d, &mut l) } != 0 {
+                            let file = unsafe { std::ffi::CStr::from_ptr(l.file as *const std::ffi::c_char) }.to_string_lossy().into_owned();
+                            format!("{}:{}", file.rsplit(['\\', '/']).next().unwrap_or(&file), l.line)
+                        } else {
+                            "?".into()
+                        };
+                        *lines.entry(key).or_default() += 1;
+                    }
+                    if !f.contains("::") {
+                        if let Some(c) = fns.iter().find(|g| g.starts_with("kairos::") || g.starts_with("ktools::")) {
+                            *sys.entry(format!("{} <- {}", f, c)).or_default() += 1;
+                        }
+                    }
+                }
+                if let Some(w) = under_fn.as_deref()
+                    && let Some(k) = fns.iter().rposition(|f| f.contains(w)) {
+                        let callee = if k == 0 { "(self)".to_string() } else { fns[k - 1].clone() };
+                        *under.entry(callee).or_default() += 1;
+                    }
+                let mut seen = HashSet::new();
+                for f in &fns {
+                    if seen.insert(f.as_str()) {
+                        *incl.entry(f.clone()).or_default() += 1;
+                    }
+                }
+            }
+            let list = |m: HashMap<String, u32>, title: &str| -> String {
+                let mut v: Vec<_> = m.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1));
+                let mut s = format!("{}:\n", title);
+                for (n, c) in v.into_iter().take(top) {
+                    s += &format!("  {:5.1}%  {}\n", 100.0 * c as f64 / total, n);
+                }
+                s
+            };
+            format!("samples {}\n{}{}{}{}{}", stacks.len(), list(selfs, "self"), list(incl, "inclusive"), list(sys, "system code by first engine caller"), list(lines, "self lines of SAMPLE_LINES"), list(under, "callees of SAMPLE_UNDER (outermost match)"))
+        }
+    }
+
+    /// Return addresses of the stack copied from `rsp` (`copy`), innermost first, unwinding from
+    /// `ctx` with its stack registers moved onto the copy.
+    fn unwind(ctx: &mut Context, rsp: usize, copy: &[u8]) -> Vec<u64> {
+        let base = copy.as_ptr() as u64;
+        let delta = base.wrapping_sub(rsp as u64);
+        let (sp, bp) = (ctx.get(RSP), ctx.get(RBP));
+        ctx.set(RSP, sp.wrapping_add(delta));
+        if bp >= rsp as u64 && bp < rsp as u64 + copy.len() as u64 {
+            ctx.set(RBP, bp.wrapping_add(delta));
+        }
+        let (lo, hi) = (base, base + copy.len() as u64);
+        let mut out = Vec::with_capacity(MAX_FRAMES);
+        for _ in 0..MAX_FRAMES {
+            let pc = ctx.get(RIP);
+            if pc == 0 {
+                break;
+            }
+            out.push(pc);
+            let sp = ctx.get(RSP);
+            if sp < lo || sp + 8 > hi {
+                break;
+            }
+            let mut image = 0u64;
+            let fe = unsafe { RtlLookupFunctionEntry(pc, &mut image, std::ptr::null_mut()) };
+            if fe.is_null() {
+                // A leaf function: the return address is on top of the stack.
+                ctx.set(RIP, unsafe { *(sp as *const u64) });
+                ctx.set(RSP, sp + 8);
+            } else {
+                let (mut hd, mut ef) = (std::ptr::null_mut(), 0u64);
+                unsafe { RtlVirtualUnwind(0, image, pc, fe, ctx, &mut hd, &mut ef, std::ptr::null_mut()) };
+            }
+            let sp2 = ctx.get(RSP);
+            if sp2 < lo || sp2 > hi {
+                break;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod sampler {
+    pub struct Sampler;
+    impl Sampler {
+        pub fn start() -> Sampler {
+            Sampler
+        }
+        pub fn finish(self, _top: usize) -> String {
+            "sampling profiler: Windows x86-64 only
+".into()
+        }
+    }
 }

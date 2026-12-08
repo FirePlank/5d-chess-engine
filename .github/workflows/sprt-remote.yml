@@ -33,6 +33,7 @@ jobs:
       old: ${{ steps.cfg.outputs.old }}
       name: ${{ steps.cfg.outputs.name }}
       tc: ${{ steps.cfg.outputs.tc }}
+      tc_new: ${{ steps.cfg.outputs.tc_new }}
       elo0: ${{ steps.cfg.outputs.elo0 }}
       elo1: ${{ steps.cfg.outputs.elo1 }}
       new_args: ${{ steps.cfg.outputs.new_args }}
@@ -40,6 +41,11 @@ jobs:
       base: ${{ steps.cfg.outputs.base }}
       book: ${{ steps.cfg.outputs.book }}
       max_seconds: ${{ steps.cfg.outputs.max_seconds }}
+      threads: ${{ steps.cfg.outputs.threads }}
+      selfplay: ${{ steps.cfg.outputs.selfplay }}
+      book_plies: ${{ steps.cfg.outputs.book_plies }}
+      book_margin: ${{ steps.cfg.outputs.book_margin }}
+      seed_base: ${{ steps.cfg.outputs.seed_base }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,6 +64,7 @@ jobs:
             echo "old=$(jq -r '.old' $c)"
             echo "name=$(jq -r '.name' $c)"
             echo "tc=$(jq -r '.tc // "tc 10+0.1"' $c)"
+            echo "tc_new=$(jq -r '.tc_new // ""' $c)"
             echo "elo0=$(jq -r '.elo0 // 0' $c)"
             echo "elo1=$(jq -r '.elo1 // 5' $c)"
             echo "new_args=$(jq -r '.new_args // ""' $c)"
@@ -65,6 +72,11 @@ jobs:
             echo "base=$(jq -r '.base // "self"' $c)"
             echo "book=$(jq -r '.book // ""' $c)"
             echo "max_seconds=$(jq -r '.max_seconds // 0' $c)"
+            echo "threads=$(jq -r '.threads // 1' $c)"
+            echo "selfplay=$(jq -r '.selfplay // false' $c)"
+            echo "book_plies=$(jq -r '.book_plies // 6' $c)"
+            echo "book_margin=$(jq -r '.book_margin // 0' $c)"
+            echo "seed_base=$(jq -r '.seed_base // 0' $c)"
           } >> "$GITHUB_OUTPUT"
 
       - uses: Swatinem/rust-cache@v2
@@ -83,7 +95,7 @@ jobs:
           echo "new=$(key HEAD)" >> "$GITHUB_OUTPUT"
           echo "old=$(key "${{ steps.cfg.outputs.old }}")" >> "$GITHUB_OUTPUT"
           if [ "${{ steps.cfg.outputs.base }}" = self ] && [ "$(key HEAD)" = "$(key "${{ steps.cfg.outputs.old }}")" ] \
-             && [ "${{ steps.cfg.outputs.new_args }}" = "${{ steps.cfg.outputs.old_args }}" ]; then
+             && [ "${{ steps.cfg.outputs.new_args }}" = "${{ steps.cfg.outputs.old_args }}" ]              && [ "${{ steps.cfg.outputs.selfplay }}" != true ] && [ -z "${{ steps.cfg.outputs.tc_new }}" ]; then
             echo "::error::Null test: new and old engine are identical"; exit 1
           fi
 
@@ -215,11 +227,22 @@ jobs:
           old_args="${{ needs.setup.outputs.old_args }}"
           [ "$base" = self ] || old_args="${base#cpp:}"
           tc="${{ needs.setup.outputs.tc }}"
+          # Time odds (teacher games): new plays on its own clock, base on tc's.
+          tc_new="${{ needs.setup.outputs.tc_new }}"
           book="${{ needs.setup.outputs.book }}"
+          # Threads per engine: both sides search with that many, and the runner plays as many
+          # games at once as its cores hold (one engine thinks at a time in a game).
+          th="${{ needs.setup.outputs.threads }}"
+          conc=$(( $(nproc) / th )); [ "$conc" -ge 1 ] || conc=1
+          topts=""; [ "$th" -gt 1 ] && topts="--new-option Threads=$th --base-option Threads=$th"
+          # Self-play data (selfplay: true): new and old may be the same engine; every game gets
+          # its own generated opening of book_plies actions (any candidate within book_margin of the
+          # best), and with --nodes each search gets +-15% of them so games keep diverging.
+          [ "${{ needs.setup.outputs.selfplay }}" = true ] && topts="$topts --unpaired --book-plies ${{ needs.setup.outputs.book_plies }} --book-margin ${{ needs.setup.outputs.book_margin }}"
           ./bins/sprt --new "$PWD/bins/new-kairos ${{ needs.setup.outputs.new_args }}" \
             --base "$PWD/bins/old-kairos $old_args" ${book:+--book "$book"} \
-            --${tc% *} ${tc#* } --elo0="${{ needs.setup.outputs.elo0 }}" --elo1="${{ needs.setup.outputs.elo1 }}" \
-            --concurrency "$(nproc)" --compact --seed "${{ matrix.shard }}" \
+            --${tc% *} ${tc#* } ${tc_new:+--tc-new "$tc_new"} --elo0="${{ needs.setup.outputs.elo0 }}" --elo1="${{ needs.setup.outputs.elo1 }}" \
+            $topts --concurrency "$conc" --compact --seed "$(( ${{ matrix.shard }} + ${{ needs.setup.outputs.seed_base }} ))" \
             --min-games "${{ needs.setup.outputs.per_shard }}" --max-games "${{ needs.setup.outputs.per_shard }}" \
             --max-seconds "${{ needs.setup.outputs.max_seconds }}" \
             --games-out "$G" | tail -12

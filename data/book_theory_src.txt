@@ -148,13 +148,20 @@
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. e3 {exact} / e6 3. c3 / c6 {play 5}
 # 1. Nf3 Nf6 2. e3 c6 (360, fixed "2. e3 c6"): 3. Bc4 invites the f7 sac and refutes 3...Qb6 with
 # Bxf7+ and the knight travel to f5 (363, fixed "(>1L)"); 3...d5 is the critical reply (365).
-[Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. e3 {exact} / c6 {play 2} 3. Bc4 {play 10} / d5 {play 10}
+# 3. Bc4 is {know}: the engine searches its own third move there (removed from play 2026-12-07).
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. e3 {exact} / c6 {play 2} 3. Bc4 {know} / d5 {play 10}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. e3 {exact} / c6 3. Bc4 / Qb6 {know} 4. Bxf7+ {play 10} / Kxf7 {know} 5. (0T5)Nf3>>(0T4)f5~ (>L1) {play 10}
 
 # --- 1. e3 Nf6 2. Nf3 (322-376; the Trojan lines' headers say Standard, the section is Turn
 # Zero). 1. e3 is not our first move (1. Nf3 is), but Black must know the traps.
 # 2...e6 3. b3 stops the f-pawn phase: Ba3 trades for the f8 bishop (369).
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} {play 10} / e6 {play 10} 3. b3 {play 10} / Ng4 {know} 4. Ba3 {play 10} / f5 {know} 5. Bxf8 {play 10}
+# 2...e6 3. c3 (v3.0 guide 693): Qb3 next threatens the queen travel to (0T1)f7 two turns before
+# Black can travel, so 3...Ng4 loses (site games fihgRN, rR8pgP, a52SQP). Tones Defense: 3...c5 and
+# 4...Qa5 give Black's queen the counter-travel to (0T0)f5; if White travels anyway Black's forcing
+# line (queen sac on f2, the L1 queen's parallel travel to f6, the second travel to f2) comes
+# first (line from mauer01, 2026-11-27). Since this defence 3. c3 is "considered a weak move".
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / e6 3. c3 {know} / c5 {play 10} 4. Qb3 {know} / Qa5 {play 10} 5. (0T5)Qb3>>x(0T1)f7+~ (>L1) {know} / (1T1)Kxf7 {play 10} 6. (1T2)Nf3 {know} / (1T2)Ke8 {play 10} 7. (1T3)e3 {know} / (1T3)e6 {play 10} 8. (1T4)Ng5 {know} / (0T5)Qa5>>(0T0)f5~ (>L-1) {play 10} 9. (-1T1)e3 {know} / (-1T1)Qxf2+ {play 10} 10. (-1T2)Kxf2 {know} / (1T4)Qd8>(-1T2)f6+ {play 10} 11. (-1T3)Nf3 {know} / (-1T3)Qf5 {play 10} 12. (-1T4)g3 {know} / (-1T4)Qf5>>x(-1T1)f2+~ (>L-2) {play 10} 13. (-1T5)Qd1>>(-1T1)h5~ (>L2) {know} / (2T1)Qxf2+ {play 10}
 # 2...Ng4 (371): "With perfect play, Black will be forced to sac a piece"; the recommended White
 # line (374) and White's counter-travel when Black travels anyway (376).
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / Ng4 {know} 3. Ng5 {play 10} / f5 {know} 4. Qxg4 {play 10} / fxg4 {know} 5. Nf7 {play 10} / e6 {know} 6. Nxd8 {play 10} / Kxd8 {know} 7. a3 {play 10} / Na6 {know} 8. f4 {play 10} / Nc5 {know} 9. g3 {play 10} / (0T9)Bf8>>x(0T3)f2~ (>L-1) {know} 10. (-1T4)Ke1>>(0T5)d1~ (>L1) {play 10} / (-1T4)e6 {know} 11. (0T10)Bf1>>(0T4)f7~ (>L2) {play 10}
@@ -211,6 +218,13 @@
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. d4 / d5 3. c3 / c6 4. Bg5 / Bg4 5. e3 / Ne4 {know} 6. h3 {play 10} / Bh5 {play 10}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. d4 / d5 3. c3 / c6 4. Bg5 / Bg4 5. e3 / Ne4 6. h3 / Bxf3 {know} 7. Qxf3 {play 10}
 
+
+# --- 4. Bf4 Bf5 5. e3 Nbd7 6. Bd3 (site losses op7pTy and qayxss, 2026-12-06, the same line twice:
+# out of book Kairos played 6...g6?!, then 7. Bxf5 gxf5 8. Ng5 and 9. Nxf7 Kxf7 left the king open to
+# a queen travel onto h7 that it sees only after Bb8, ~100M nodes later). Black trades with 6...Bxd3
+# and keeps the kingside closed (7...e6: +45 for White at depth 16, no attack after 8. Ng5 Qe7).
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. d4 / d5 3. c3 / c6 4. Bf4 / Bf5 5. e3 / Nbd7 {play 10} 6. Bd3 {know} / Bxd3 {play 10} 7. Qxd3 {know} / e6 {play 10}
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. d4 / d5 3. c3 / c6 4. Bf4 / Bf5 5. e3 / Nbd7 6. Bd3 / g6 {know} 7. Bxf5 {play 10} / gxf5 {know} 8. Ng5 {play 10}
 
 # --- London with 8. Ng5: docs/theory/lichess_study_london_ng5.pgn ("5d chess london Ng5", the
 # user's Lichess study, PlankfullFire). Lichess only knows 2D chess, so each chapter is one board:
@@ -1174,7 +1188,8 @@
 # symmetrically against the English" (c5 gives Black the more passive position), so 2...c6, the
 # Jack the Ripper Variation (274: "the optimal way to play against the English"), and 2...e6.
 # 3. Qb3 Qb6 4. Qxb6 axb6 trades queens "to disallow exiled kings" (275-278).
-[Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. c4 / c6 {play 10} 3. Qb3 {play 10} / Qb6 {play 10} 4. Qxb6 {play 10} / axb6 {play 10}
+# 4. Qxb6 is {know}: the engine searches its own fourth move there (removed from play 2026-12-07).
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. c4 / c6 {play 10} 3. Qb3 {play 10} / Qb6 {play 10} 4. Qxb6 {know} / axb6 {play 10}
 # 5. d4 and 5. d3 both meet Na6 with Bd2, stopping Nb4 (285-296; the guide's "6. Bb2" is illegal).
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. c4 / c6 3. Qb3 / Qb6 4. Qxb6 / axb6 5. d4 {play 10} / Na6 {play 10} 6. Bd2 {play 10}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. c4 / c6 3. Qb3 / Qb6 4. Qxb6 / axb6 5. d3 {play 5} / Na6 {play 10} 6. Bd2 {play 10}
@@ -1219,9 +1234,10 @@
 # with no defence set up; 3...c6 allows a forced mate with piece sacrifices.
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e4 / Nf6 2. d4 / Nxe4 {know} 3. Qf3 {play 10} / Nf6 {know} 4. Qb3 {play 10}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e4 / Nf6 2. d4 / Nxe4 3. Qf3 / c6 {know} 4. Qxf7+ {play 10} / Kxf7 {know} 5. Bc4+ {play 10} / d5 {know} 6. Bxd5+ {play 10} / Qxd5 {know} 7. Bf4 {play 10}
-# 3. c3 c6 (751-754, the mainline): 4. Bg5 Bg4 (768-774); 4. e5, the Hindemith variation, is losing
-# for White after Bf5 and the bishop travel to f2 (755-767).
-[Board "Standard - Turn Zero"] [Mode "5D"] 1. e4 / Nf6 2. d4 / d5 3. c3 / c6 4. Bg5 {play 5} / Bg4 {play 10}
+# 3. c3 c6 (751-754, the mainline): 4. Bg5 Bg4 (768-774), known but not recommended (expert review,
+# 2026-10-23); 4. e5, the Hindemith variation, is losing for White after Bf5 and the bishop travel to
+# f2 (755-767).
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. e4 / Nf6 2. d4 / d5 3. c3 / c6 4. Bg5 {know} / Bg4 {know}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e4 / Nf6 2. d4 / d5 3. c3 / c6 4. e5 {know} / Bf5 {play 10} 5. Be3 {play 10} / (0T5)Bf5>>(0T2)f2 {play 10}
 # 2...e6 (777-800): White is in grave danger after 3. c3 Ng4 (the f2 sacrifice); 3. Bg5 is the
 # defence. After 3...c5/c6 White plays b4 against Qa5#; after 3...h6 the bishop goes to h4.
@@ -1371,6 +1387,7 @@
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. e3 {exact} / e6 3. c3 / c5 {name e3 vs f2/f7 Sac: 1. Nf3 Nf6 2. e3 e6 3. c3}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nf3 / Nf6 2. e3 {exact} / c6 3. Bc4 / d5 {name e3 vs f2/f7 Sac: 1. Nf3 Nf6 2. e3 c6 3. Bc4}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / e6 3. b3 / Ng4 {name e3 vs f2/f7 Sac: 1. e3 Nf6 2. Nf3 e6 3. b3}
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / e6 3. c3 / c5 4. Qb3 / Qa5 {name e3 vs f2/f7 Sac: Tones Defense}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / Ng4 {name e3 vs f2/f7 Sac: 1. e3 Nf6 2. Nf3 Ng4}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / d5 3. Bd3 / c6 4. Ng5 {name e3 vs f2/f7 Sac: Trojan's Trap}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e3 / Nf6 2. Nf3 {exact} / d5 3. h3 {name e3 vs f2/f7 Sac: 1. e3 Nf6 2. Nf3 d5 3. h3}

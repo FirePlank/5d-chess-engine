@@ -4,32 +4,94 @@ use super::integer_set::{Bits, Index, IntegerSet};
 
 pub type Point = Vec<Index>;
 
-/// A product of per-axis coordinate sets, stored flat: every axis gets `k` words. Word
-/// buffers are recycled through a per-thread pool.
+/// A product of per-axis coordinate sets, stored flat: the axes before `split` get `k0` words
+/// each, the rest `k1` (`Layout`). Word buffers are recycled through a per-thread pool.
 #[derive(Default, PartialEq, Eq)]
 pub struct Hc {
-    k: usize,
+    layout: Layout,
     w: Vec<u64>,
+}
+
+/// Where each axis of a hypercuboid lies in its words: two widths, so the many narrow axes of
+/// boards' moves don't take the width of the arrival axes after them (with many timelines an
+/// arrival axis needs 34 words and a board's moves one or two: one width for all doubled the
+/// words every hypercuboid copy moves).
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+struct Layout {
+    k0: u32,
+    k1: u32,
+    split: u32,
+    dim: u32,
+}
+
+impl Layout {
+    /// For axes of `widths` words: `k1` the widest, from the first axis that wide on.
+    fn of(widths: impl Iterator<Item = usize> + Clone) -> Layout {
+        let k1 = widths.clone().max().unwrap_or(0).max(1);
+        let split = widths.clone().position(|w| w == k1).unwrap_or(0);
+        let k0 = widths.clone().take(split).max().unwrap_or(0).max(1);
+        Layout { k0: k0 as u32, k1: k1 as u32, split: split as u32, dim: widths.count() as u32 }
+    }
+    /// Words in all.
+    #[inline(always)]
+    fn words(&self) -> usize {
+        self.split as usize * self.k0 as usize + (self.dim - self.split) as usize * self.k1 as usize
+    }
+    /// The words of axis `i`.
+    #[inline(always)]
+    fn range(&self, i: usize) -> std::ops::Range<usize> {
+        let (split, k0, k1) = (self.split as usize, self.k0 as usize, self.k1 as usize);
+        if i < split {
+            i * k0..(i + 1) * k0
+        } else {
+            let start = split * k0 + (i - split) * k1;
+            start..start + k1
+        }
+    }
 }
 
 thread_local! {
     static HC_POOL: std::cell::RefCell<Vec<Vec<u64>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Words held by the pool's buffers (their capacities).
+    static HC_POOL_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 const HC_POOL_MAX: usize = 1 << 16;
+/// Words a thread's pool holds at most (64 MB; 8 MB in the browser, whose threads share one
+/// memory of at most 4 GB and whose allocator keeps small blocks per thread anyway): with many
+/// timelines a buffer is ~14 KB, and 65,536 of them per search thread ran that memory out.
+const HC_POOL_WORDS: usize = if cfg!(target_arch = "wasm32") { 1 << 20 } else { 8 << 20 };
 
 /// A word buffer holding a copy of `src` (from the pool when one is free).
 #[inline]
 fn pooled_copy(src: &[u64]) -> Vec<u64> {
     let mut w = HC_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
-    w.clear();
+    HC_POOL_HELD.with(|h| h.set(h.get() - w.capacity()));
+    fit(&mut w, src.len());
     w.extend_from_slice(src);
     w
+}
+
+/// Empty `w`, holding at least `n` words. A buffer too small is replaced by one of exactly `n`
+/// words, not grown: growing doubles it, and the pool then held buffers two to four times the
+/// size of the hypercuboids (with 57 timelines, a quarter of a search's memory).
+#[inline]
+fn fit(w: &mut Vec<u64>, n: usize) {
+    w.clear();
+    if w.capacity() < n {
+        *w = Vec::with_capacity(n);
+    }
 }
 
 impl Clone for Hc {
     #[inline]
     fn clone(&self) -> Self {
-        Hc { k: self.k, w: pooled_copy(&self.w) }
+        Hc { layout: self.layout, w: pooled_copy(&self.w) }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.layout = source.layout;
+        fit(&mut self.w, source.w.len());
+        self.w.extend_from_slice(&source.w);
     }
 }
 
@@ -40,9 +102,12 @@ impl Drop for Hc {
             let w = std::mem::take(&mut self.w);
             HC_POOL.with(|p| {
                 let mut p = p.borrow_mut();
-                if p.len() < HC_POOL_MAX {
-                    p.push(w);
-                }
+                HC_POOL_HELD.with(|h| {
+                    if p.len() < HC_POOL_MAX && h.get() + w.capacity() <= HC_POOL_WORDS {
+                        h.set(h.get() + w.capacity());
+                        p.push(w);
+                    }
+                });
             });
         }
     }
@@ -52,14 +117,14 @@ impl std::ops::Index<usize> for Hc {
     type Output = Bits;
     #[inline(always)]
     fn index(&self, i: usize) -> &Bits {
-        Bits::from_words(&self.w[i * self.k..(i + 1) * self.k])
+        Bits::from_words(&self.w[self.layout.range(i)])
     }
 }
 impl std::ops::IndexMut<usize> for Hc {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut Bits {
-        let k = self.k;
-        Bits::from_words_mut(&mut self.w[i * k..(i + 1) * k])
+        let r = self.layout.range(i);
+        Bits::from_words_mut(&mut self.w[r])
     }
 }
 
@@ -102,31 +167,37 @@ impl Slice {
 impl Hc {
     /// Axes sized to hold every value of the given sets (and of any subset of them).
     pub fn new(axes: Vec<IntegerSet>) -> Self {
-        let k = axes.iter().map(|a| a.words().len()).max().unwrap_or(0).max(1);
-        let mut w = vec![0u64; k * axes.len()];
+        let layout = Layout::of(axes.iter().map(|a| a.words().len()));
+        let mut w = vec![0u64; layout.words()];
         for (n, a) in axes.iter().enumerate() {
-            w[n * k..n * k + a.words().len()].copy_from_slice(a.words());
+            let start = layout.range(n).start;
+            w[start..start + a.words().len()].copy_from_slice(a.words());
         }
-        Hc { k, w }
+        Hc { layout, w }
     }
     /// Make this `dim` axes, axis `n` holding {0, ..., len(n) - 1} (reusing the storage).
     pub fn set_ranges(&mut self, dim: usize, len: impl Fn(usize) -> usize) {
-        let k = (0..dim).map(|n| len(n).div_ceil(64)).max().unwrap_or(0).max(1);
-        self.k = k;
-        self.w.clear();
-        self.w.resize(k * dim, 0);
+        let layout = Layout::of((0..dim).map(|n| len(n).div_ceil(64)));
+        self.layout = layout;
+        fit(&mut self.w, layout.words());
+        self.w.resize(layout.words(), 0);
         for n in 0..dim {
             let l = len(n);
-            let ax = &mut self.w[n * k..(n + 1) * k];
+            let ax = &mut self.w[layout.range(n)];
             ax[..l / 64].fill(u64::MAX);
             if !l.is_multiple_of(64) {
                 ax[l / 64] = (1u64 << (l % 64)) - 1;
             }
         }
     }
+    /// The words it holds (its axes' sets).
+    #[inline]
+    pub fn words(&self) -> usize {
+        self.w.len()
+    }
     #[inline(always)]
     pub fn dimension(&self) -> usize {
-        self.w.len() / self.k.max(1)
+        self.layout.dim as usize
     }
     pub fn contains(&self, p: &Point) -> bool {
         (0..self.dimension()).all(|n| self[n].contains(p[n]))
@@ -142,10 +213,18 @@ impl Hc {
     }
 
     /// Remove a slice the HC is known to intersect; the pieces go to `out` in order.
-    pub fn remove_slice_with(&self, s: &Slice, mut out: impl FnMut(Hc)) {
-        let mut remaining = self.clone();
+    pub fn remove_slice_with(&self, s: &Slice, out: impl FnMut(Hc)) {
+        self.clone().into_remove_slice_with(s, out);
+    }
+
+    /// Remove a slice while reusing the owned HC as the remaining intersection.
+    pub fn into_remove_slice_with(self, s: &Slice, mut out: impl FnMut(Hc)) {
+        let mut remaining = self;
         for (i, fixed) in &s.fixed {
             let i = *i;
+            if remaining[i].is_subset_of(fixed) {
+                continue;
+            }
             let mut x = remaining.clone();
             x[i].minus(fixed);
             // A slice may list coordinates outside this HC: the later pieces must not gain them.
@@ -163,8 +242,13 @@ impl Hc {
     }
 
     /// Everything but the point `p`, as disjoint pieces (in axis order) passed to `out`.
-    pub fn remove_point_with(&self, p: &Point, mut out: impl FnMut(Hc)) {
-        let mut remaining = self.clone();
+    pub fn remove_point_with(&self, p: &Point, out: impl FnMut(Hc)) {
+        self.clone().into_remove_point_with(p, out);
+    }
+
+    /// Remove a point while reusing the owned HC as the remaining prefix.
+    pub fn into_remove_point_with(self, p: &Point, mut out: impl FnMut(Hc)) {
+        let mut remaining = self;
         for i in 0..p.len() {
             if remaining[i].has_other_than(p[i]) {
                 let mut x = remaining.clone();
@@ -192,17 +276,7 @@ impl Hc {
 
     fn remove_intersected(&self, s: &Slice) -> SearchSpace {
         let mut result = SearchSpace::default();
-        let mut remaining = self.clone();
-        for (i, fixed) in &s.fixed {
-            let i = *i;
-            let mut x = remaining.clone();
-            // x[i] = remaining[i] \ fixed; remaining[i] = remaining[i] ∩ fixed.
-            x[i].minus(fixed);
-            remaining[i].and_assign(fixed);
-            if !x[i].is_empty() {
-                result.hcs.push(x);
-            }
-        }
+        self.remove_slice_with(s, |h| result.hcs.push(h));
         result
     }
 
@@ -238,6 +312,12 @@ impl Hc {
         (a, b)
     }
 }
+
+/// Hypercuboids `SearchSpace::remove_slice_backwards` looks at, from the back, at most (as
+/// `REGION_LOOKBACK` for regions). A slice met by most of them walked a list of thousands every
+/// time (an escape search with 57 timelines spent 0.4 ms per slice); the pieces it leaves meet
+/// the same problem again later and are cut then.
+const SLICE_LOOKBACK: usize = 64;
 
 /// Union of hypercuboids, consumed from the back.
 #[derive(Clone, Debug, Default)]
@@ -296,22 +376,98 @@ impl SearchSpace {
         let mut current = self.hcs.len() - 1;
         loop {
             let has_previous = current != 0;
-            if self.hcs[current].intersects(s) {
-                let pieces = if force_back {
-                    self.hcs[current].remove_slice_carefully(s)
-                } else {
-                    self.hcs[current].remove_slice_if_good(s, max_codim)
-                };
-                self.hcs.splice(current..current + 1, pieces.hcs);
+            let hc = &self.hcs[current];
+            if hc.intersects(s) {
+                // As `remove_slice_carefully` / `remove_slice_if_good`, without copying a
+                // hypercuboid they leave whole (with many timelines one is tens of KB).
+                let split = if force_back { s.fixed.iter().all(|(i, fixed)| hc[*i].intersects(fixed)) } else { hc.is_slice_good(s, max_codim) };
+                if split {
+                    // Its pieces replace it: it is taken, not copied.
+                    let hc = std::mem::take(&mut self.hcs[current]);
+                    let mut pieces = Vec::new();
+                    hc.into_remove_slice_with(s, |h| pieces.push(h));
+                    self.hcs.splice(current..current + 1, pieces);
+                }
                 intersect += 1;
             } else {
                 disjoint += 1;
             }
-            if !has_previous || disjoint * disjoint_weight >= intersect {
+            if !has_previous || disjoint * disjoint_weight >= intersect || intersect + disjoint >= SLICE_LOOKBACK {
                 break;
             }
             force_back = false;
             current -= 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_slice(hc: &Hc, s: &Slice) -> Vec<Hc> {
+        let mut out = Vec::new();
+        let mut remaining = hc.clone();
+        for (i, fixed) in &s.fixed {
+            let mut x = remaining.clone();
+            x[*i].minus(fixed);
+            remaining[*i].and_assign(fixed);
+            if !x[*i].is_empty() { out.push(x); }
+        }
+        out
+    }
+
+    fn reference_point(hc: &Hc, p: &Point) -> Vec<Hc> {
+        let mut out = Vec::new();
+        let mut remaining = hc.clone();
+        for (i, &v) in p.iter().enumerate() {
+            if remaining[i].has_other_than(v) {
+                let mut x = remaining.clone();
+                x[i].erase(v);
+                out.push(x);
+            }
+            remaining[i].assign_singleton(v);
+        }
+        out
+    }
+
+    #[test]
+    fn splits_preserve_the_exact_piece_sequence() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for case in 0..2048 {
+            let dim = (next() % 12 + 1) as usize;
+            let width = (next() % 4 + 1) as usize * 64;
+            let axes: Vec<_> = (0..dim).map(|_| {
+                let mut set = IntegerSet::new();
+                for _ in 0..next() % 40 { set.insert((next() as usize % width) as Index); }
+                set
+            }).collect();
+            let hc = Hc::new(axes.clone());
+            let mut slice = Slice::new();
+            let mut point = Vec::new();
+            for (i, axis) in axes.iter().enumerate() {
+                if next() & 1 == 0 {
+                    let mut fixed = if next() & 1 == 0 { axis.clone() } else { IntegerSet::new() };
+                    // Include values outside the live set and across word boundaries.
+                    for _ in 0..next() % 40 { fixed.insert((next() as usize % width) as Index); }
+                    slice.fix_axis(i, fixed);
+                }
+                point.push((next() as usize % (hc.layout.range(i).len() * 64)) as Index);
+            }
+            let expected = reference_slice(&hc, &slice);
+            let mut got = Vec::new();
+            hc.clone().into_remove_slice_with(&slice, |h| got.push(h));
+            assert_eq!(got, expected, "slice case {case}");
+            assert_eq!(hc.remove_slice(&slice).hcs, expected);
+            let expected = reference_point(&hc, &point);
+            let mut got = Vec::new();
+            hc.clone().into_remove_point_with(&point, |h| got.push(h));
+            assert_eq!(got, expected, "point case {case}");
+            assert_eq!(hc.remove_point(&point).hcs, expected);
+            let mut copy = Hc::new(vec![IntegerSet::range(512)]);
+            copy.clone_from(&hc);
+            assert_eq!(copy, hc);
         }
     }
 }

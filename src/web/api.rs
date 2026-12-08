@@ -8,7 +8,7 @@ use super::tree::{parse_lan_moves, parse_move_json, v4, Game, ROOT};
 use crate::core::action::{Action, ExtMove};
 use crate::core::variants::position_from_uci;
 use crate::engine::ab::AlphaBeta;
-use crate::engine::Limits;
+use crate::engine::{Limits, OptionValue};
 use crate::obj;
 use std::sync::atomic::AtomicBool;
 
@@ -18,7 +18,12 @@ pub struct Api {
     engine: Option<AlphaBeta>,
     hash_mb: Option<usize>,
     /// Engine options (`Threads`, ...) applied to the engine now and when it is created.
-    options: Vec<(String, i64)>,
+    options: Vec<(String, OptionValue)>,
+}
+
+/// The integer value of option `name`, if set.
+fn int_option(options: &[(String, OptionValue)], name: &str) -> Option<i64> {
+    options.iter().find(|(n, _)| n == name).and_then(|(_, v)| if let OptionValue::Int(i) = v { Some(*i) } else { None })
 }
 
 fn err(e: impl Into<String>) -> Json {
@@ -176,7 +181,8 @@ impl Api {
                     let Ok(moves) = parse_lan_moves(act) else { break };
                     let a = Action::from_vector(&moves, &s);
                     let Ok(next) = super::tree::play_action(&s, a.moves()) else { break };
-                    out.push(obj![("san", super::tree::action_san(&s, &a)), ("lan", act.trim()), ("player", s.get_present().1)]);
+                    let (san, full) = super::tree::action_san_pair(&s, &a);
+                    out.push(obj![("san", san), ("sanFull", full), ("lone", super::tree::lone_board(&s)), ("lan", act.trim()), ("player", s.get_present().1)]);
                     s = next;
                 }
                 Ok(ok(obj![("actions", Json::Arr(out))]))
@@ -268,8 +274,8 @@ impl Api {
                     }
                 };
                 let trans = book.transpositions(&s);
-                let mut moves: Vec<&crate::engine::book::BookMove> =
-                    book.probe(&s).map(|v| v.iter().collect()).unwrap_or_default();
+                let own = book.probe(&s).map(|v| v.into_owned()).unwrap_or_default();
+                let mut moves: Vec<&crate::engine::book::BookMove> = own.iter().collect();
                 moves.extend(trans.iter());
                 moves.sort_by_key(|m| (!m.play, std::cmp::Reverse(m.weight)));
                 let list: Vec<Json> =
@@ -283,10 +289,16 @@ impl Api {
                 Ok(ok(obj![]))
             }
             "set_option" => {
+                // An integer, or a string (`MateVerify` takes `counted`, say).
                 let name = j.get("name").str().ok_or("missing name")?.to_string();
-                let value = j.get("value").int().ok_or("missing value")?;
+                let v = j.get("value");
+                let value = match (v.int(), v.str()) {
+                    (Some(n), _) => OptionValue::Int(n),
+                    (None, Some(s)) => OptionValue::Str(s.to_string()),
+                    _ => return Err("missing value".into()),
+                };
                 if let Some(e) = self.engine.as_mut() {
-                    e.set_option(&name, &crate::engine::OptionValue::Int(value));
+                    e.set_option(&name, &value);
                 }
                 self.options.retain(|(n, _)| *n != name);
                 self.options.push((name, value));
@@ -327,22 +339,22 @@ impl Api {
         let eng = self.engine.get_or_insert_with(|| {
             let mut e = AlphaBeta::new();
             if let Some(mb) = hash {
-                e.set_option("Hash", &crate::engine::OptionValue::Int(mb as i64));
+                e.set_option("Hash", &OptionValue::Int(mb as i64));
             }
             for (name, value) in options {
-                e.set_option(name, &crate::engine::OptionValue::Int(*value));
+                e.set_option(name, value);
             }
             e
         });
         if j.get("newGame").bool() == Some(true) {
             eng.new_game();
         }
-        eng.set_option("OwnBook", &crate::engine::OptionValue::Bool(j.get("book").bool() == Some(true)));
+        eng.set_option("OwnBook", &OptionValue::Bool(j.get("book").bool() == Some(true)));
         // `multiPV`: this search's, else the `set_option` value, else 1.
-        let multipv = j.get("multiPV").int().or_else(|| options.iter().find(|(n, _)| n == "MultiPV").map(|o| o.1)).unwrap_or(1);
-        eng.set_option("MultiPV", &crate::engine::OptionValue::Int(multipv));
-        let skill = j.get("skillLevel").int().or_else(|| options.iter().find(|(n, _)| n == "Skill Level").map(|o| o.1)).unwrap_or(8);
-        eng.set_option("Skill Level", &crate::engine::OptionValue::Int(skill));
+        let multipv = j.get("multiPV").int().or_else(|| int_option(options, "MultiPV")).unwrap_or(1);
+        eng.set_option("MultiPV", &OptionValue::Int(multipv));
+        let skill = j.get("skillLevel").int().or_else(|| int_option(options, "Skill Level")).unwrap_or(8);
+        eng.set_option("Skill Level", &OptionValue::Int(skill));
         let stop = AtomicBool::new(false);
         let best = eng.find_best_move(&s, &limits, &stop, &mut |m| info(&m));
         let bestmove = best.map(|a| super::tree::action_lan(&s, &a));
