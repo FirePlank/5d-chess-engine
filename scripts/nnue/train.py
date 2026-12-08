@@ -383,6 +383,8 @@ def main():
     ap.add_argument('--resume', action='store_true',
                     help='continue the unfinished run saved in <out>.resume (same arguments): weights, optimizer, schedule and shuffle as if never stopped')
     ap.add_argument('--stop-after', type=int, help='stop after this epoch, the run left resumable')
+    ap.add_argument('--save-each', action='store_true',
+                    help='also save every epoch as <out>.e<N> (+ .pt), to judge them on another set than val')
     args = ap.parse_args()
     dev = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     if args.parity:
@@ -462,6 +464,8 @@ def main():
             best = v
             save(net, args.out)
             line += ' saved'
+        if args.save_each:
+            save(net, f'{args.out}.e{ep}')
         print(line, flush=True)
         if ep < args.epochs:
             torch.save({'args': same, 'epoch': ep, 'best': best, 'net': net.state_dict(), 'opt': opt.state_dict(),
