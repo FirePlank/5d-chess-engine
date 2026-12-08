@@ -685,9 +685,6 @@ pub struct AlphaBeta {
     tt: Arc<TtTable>,
     history: Vec<i32>,
     killers: Vec<[Option<MoveSeq>; 2]>,
-    /// The semimove of the last cutting action per exact board (`board_key` of the board it
-    /// left), see `board_reply`.
-    board_cuts: Vec<(u64, FullMove)>,
     /// Per ply: the last evasion that failed high in quiescence (tried before building).
     qkillers: Vec<Option<MoveSeq>>,
     nodes: u64,
@@ -1083,7 +1080,6 @@ impl AlphaBeta {
             tt,
             history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
-            board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             nodes: 0,
             deadline: None,
@@ -3297,15 +3293,6 @@ impl AlphaBeta {
         if excl_node && let Some(x) = &self.excluded {
             pre_tried.push(x.clone());
         }
-        // The board reply (see `board_reply`) after the TT action, before the killers.
-        let mut board_reply: Option<MoveSeq> = None;
-        if ply <= MAX_PLY && !excl_node
-            && let Some(a) = self.board_reply(s, ply)
-            && !remembered.iter().any(|r| same_moves(r, &a))
-            && !self.killers[ply].iter().flatten().any(|k| same_moves(k, &a)) {
-                remembered.push(a.clone());
-                board_reply = Some(a);
-            }
         if ply <= MAX_PLY {
             remembered.extend(self.killers[ply].iter().flatten().filter(|k| tt_action.as_ref() != Some(*k)).cloned());
         }
@@ -3492,8 +3479,7 @@ impl AlphaBeta {
                         Ok(Some(act)) => {
                             generated += 1;
                             let travel = full.is_some() && Self::travel_class(&mut nb.cursor, travels);
-                            // (The board reply's moves may come in another order.)
-                            if pre_tried.contains(&act) || board_reply.as_ref().is_some_and(|a| same_moves(a, &act)) {
+                            if pre_tried.contains(&act) {
                                 continue;
                             }
                             let in_star = star_class >= 0 && nb.cursor.last_class() == star_class;
@@ -3767,13 +3753,6 @@ impl AlphaBeta {
     }
 
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
-        let player = s.get_present().1;
-        for m in act {
-            if let Some(b) = s.get_board_ptr(m.from.l(), m.from.t(), player) {
-                let k = crate::core::multiverse::board_key(m.from.l(), m.from.t() * 2 + player as i32, b);
-                self.board_cuts[k as usize & (BOARD_CUTS - 1)] = (k, *m);
-            }
-        }
         if Self::is_tactical(s, act) {
             return;
         }
@@ -3796,30 +3775,6 @@ impl AlphaBeta {
             self.killers[ply][1] = self.killers[ply][0].take();
             self.killers[ply][0] = Some(act.clone());
         }
-    }
-
-    /// A remembered action put together board by board: on each mandatory board the semimove
-    /// of the last action that cut on that exact board (`board_cuts`), else the killers' move
-    /// from it. With several boards a whole killer is rarely legal again (a filler move on one
-    /// board changes it), while each board recurs all over the tree with the same refutation.
-    fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
-        let player = s.get_present().1;
-        let status = s.get_timeline_status();
-        let mut out = MoveSeq::new();
-        let mut hit = false;
-        for &l in &status.mandatory {
-            let (t, _) = s.get_timeline_end(l);
-            let b = s.get_board_ptr(l, t, player)?;
-            let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
-            let e = self.board_cuts[k as usize & (BOARD_CUTS - 1)];
-            if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
-                out.push(e.1);
-                hit = true;
-            } else {
-                out.push(*self.killers[ply].iter().flatten().flat_map(|k| k.iter()).find(|m| m.from.l() == l && m.from.t() == t)?);
-            }
-        }
-        hit.then_some(out)
     }
 
     #[inline]
@@ -4025,10 +3980,7 @@ impl Helper {
                     // The job was built by the main thread, maybe in memory it just grew.
                     crate::misc::shared_memory::sync();
                     match msg {
-                        HelperMsg::NewGame => {
-                            e.history.iter_mut().for_each(|h| *h = 0);
-                            e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
-                        }
+                        HelperMsg::NewGame => e.history.iter_mut().for_each(|h| *h = 0),
                         HelperMsg::Search(job) => {
                             let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done } = *job;
                             if stop.load(Ordering::Relaxed) {
@@ -4073,7 +4025,6 @@ impl AlphaBeta {
         for h in self.history.iter_mut() {
             *h = 0;
         }
-        self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
@@ -5408,12 +5359,4 @@ mod tests {
         assert!(a.moves().iter().any(|m| m.fm == travel), "played {}", a);
         assert_eq!(e.last_score(), MATE - 3);
     }
-}
-
-/// Entries of `AlphaBeta::board_cuts` (a power of two).
-const BOARD_CUTS: usize = 1 << 16;
-
-/// Whether two actions play the same moves, in any order.
-fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
-    a.len() == b.len() && a.iter().all(|m| b.iter().any(|o| o == m))
 }
