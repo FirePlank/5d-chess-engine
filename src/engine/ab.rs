@@ -688,11 +688,6 @@ pub struct AlphaBeta {
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
-    /// Fail-highs keyed by the position without one board (see `zone_keys`): (key, depth,
-    /// score).
-    zone_cuts: Vec<(u64, i32, i32)>,
-    /// The ply whose node is being verified after a `zone_cuts` hit (no second one there).
-    zone_ply: usize,
     /// Per ply: the last evasion that failed high in quiescence (tried before building).
     qkillers: Vec<Option<MoveSeq>>,
     nodes: u64,
@@ -1088,8 +1083,6 @@ impl AlphaBeta {
             tt,
             history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
-            zone_cuts: vec![(0, 0, 0); ZONE_CUTS],
-            zone_ply: usize::MAX,
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             nodes: 0,
@@ -3263,26 +3256,6 @@ impl AlphaBeta {
             }
         }
 
-        // The same position but for one board failed high at this depth or deeper, on an action
-        // with no tactics on that board (see `zone_store`): most often a sibling that differs
-        // by a filler move, falling to the same refutation. A reduced search confirms it, as
-        // for the null move.
-        if !pv && !excl_node && self.zone_ply != ply && depth >= ZONE_MIN_DEPTH && beta.abs() < MATE - 1000
-            && !known_check.unwrap_or_else(|| self.in_check(s))
-            && self.zone_hit(s, depth, beta) {
-                let r = NMP_R + depth / NMP_DIV;
-                let outer = std::mem::replace(&mut self.zone_ply, ply);
-                let v = self.negamax(s, depth - r, ply, beta - 1, beta, false);
-                self.zone_ply = outer;
-                if self.aborted {
-                    return 0;
-                }
-                if v >= beta && v < MATE - 1000 {
-                    self.proven = false;
-                    return v;
-                }
-            }
-
         let mut best = -INF;
         let mut best_action = MoveSeq::new();
         let mut searched = 0usize;
@@ -3366,7 +3339,6 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.on_cutoff(s, &act, depth, ply);
-                self.zone_store(s, &act, depth, best);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                 self.proven = proven;
@@ -3437,7 +3409,6 @@ impl AlphaBeta {
             if alpha >= beta {
                 self.bufs.push(nb);
                 self.on_cutoff(s, &act, depth, ply);
-                self.zone_store(s, &act, depth, best);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                 self.proven = proven;
@@ -3641,7 +3612,6 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
-                self.zone_store(s, &act, depth, best);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                         self.proven = proven;
@@ -3720,7 +3690,6 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
-                self.zone_store(s, &act, depth, best);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                         self.proven = proven;
@@ -3851,64 +3820,6 @@ impl AlphaBeta {
             }
         }
         hit.then_some(out)
-    }
-
-    /// For each timeline whose last board is the side to move's: the line and the position
-    /// hash without that board. Two positions that differ only there (the same turn with
-    /// another filler move on that line) share the key.
-    fn zone_keys(s: &State, mut f: impl FnMut(i32, u64) -> bool) {
-        let player = s.get_present().1;
-        let (lo, hi) = s.get_lines_range();
-        let h = s.hash();
-        for l in lo..=hi {
-            let (t, c) = s.get_timeline_end(l);
-            if c != player {
-                continue;
-            }
-            let Some(b) = s.get_board_ptr(l, t, c) else { continue };
-            let k = h ^ crate::core::multiverse::board_key(l, t * 2 + c as i32, b) ^ (l as u32 as u64 + 1).wrapping_mul(0xa24baed4963ee407);
-            if f(l, k) {
-                return;
-            }
-        }
-    }
-
-    /// Remembers the fail-high of `act` (score `best`) under every board it has no tactics on:
-    /// no capture, promotion or travel from it, nor a travel onto its line.
-    fn zone_store(&mut self, s: &State, act: &MoveSeq, depth: i32, best: i32) {
-        if depth < ZONE_MIN_DEPTH || best.abs() >= MATE - 1000 {
-            return;
-        }
-        let h = s.get_board_size().1;
-        let mut busy: Vec<i32> = Vec::new();
-        for m in act {
-            if m.from.tl() != m.to.tl() || Self::tactical_move(s, m, h) {
-                busy.push(m.from.l());
-                busy.push(m.to.l());
-            }
-        }
-        let cuts = &mut self.zone_cuts;
-        Self::zone_keys(s, |l, k| {
-            if !busy.contains(&l) {
-                let e = &mut cuts[k as usize & (ZONE_CUTS - 1)];
-                if e.0 != k || e.1 <= depth {
-                    *e = (k, depth, best);
-                }
-            }
-            false
-        });
-    }
-
-    /// Whether `zone_cuts` holds a fail-high of at least `beta` at `depth` or deeper for this
-    /// position without one of its boards.
-    fn zone_hit(&self, s: &State, depth: i32, beta: i32) -> bool {
-        let mut hit = false;
-        Self::zone_keys(s, |_, k| {
-            let e = self.zone_cuts[k as usize & (ZONE_CUTS - 1)];
-            hit = e.0 == k && e.1 >= depth && e.2 >= beta;
-            hit
-        });
-        hit
     }
 
     #[inline]
@@ -4117,7 +4028,6 @@ impl Helper {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
-                            e.zone_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
                             let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done } = *job;
@@ -4164,7 +4074,6 @@ impl AlphaBeta {
             *h = 0;
         }
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
-        self.zone_cuts.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
@@ -5508,9 +5417,3 @@ const BOARD_CUTS: usize = 1 << 16;
 fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
     a.len() == b.len() && a.iter().all(|m| b.iter().any(|o| o == m))
 }
-
-/// Entries of `AlphaBeta::zone_cuts` (a power of two).
-const ZONE_CUTS: usize = 1 << 18;
-/// The least depth the zone table is written and read at: below it the reduced search that
-/// confirms a hit would be no shallower than the node's own.
-const ZONE_MIN_DEPTH: i32 = 3;
