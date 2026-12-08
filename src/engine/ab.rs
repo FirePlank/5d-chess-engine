@@ -3449,6 +3449,9 @@ impl AlphaBeta {
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
+        // The actions that failed low here, each with the lines its refutation's tactical moves
+        // leave and reach (see `is_analog`).
+        let mut refuted: Vec<(MoveSeq, Vec<i32>)> = Vec::new();
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -3545,7 +3548,9 @@ impl AlphaBeta {
                     // an exposed king are won by such moves, found only deep (site losses op7pTy,
                     // qayxss: Qh3, Bb8).
                     let pressure = quiet && Self::king_pressure(s, &act);
+                    let analog = !pv && Self::is_analog(s, &act, &refuted);
                     let mark = Self::make(s, &act);
+                    let child_key = s.hash();
                     let mut r = 0;
                     let mut child_check = None;
                     // Checking actions are not reduced: mating lines run through them. Nor is any
@@ -3564,6 +3569,12 @@ impl AlphaBeta {
                             }
                             r = r.clamp(0, depth - 2);
                         }
+                    }
+                    // An analog of a refuted action (see `is_analog`): the same refutation most
+                    // likely holds, so it is searched a ply shallower still, down to quiescence,
+                    // and again in full if it beats alpha.
+                    if analog && !threat && reducible && !pressure && searched >= 1 && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                        r = (r + 1).min(depth - 1).max(r);
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
                     if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
@@ -3585,6 +3596,12 @@ impl AlphaBeta {
                         if !self.aborted && v > alpha && v < beta && pv {
                             self.known_check = child_check;
                             v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, true);
+                        }
+                    }
+                    if !self.aborted && v <= alpha && refuted.len() < ANALOG_MAX {
+                        let zone = self.refutation_zone(s, child_key);
+                        if !zone.is_empty() {
+                            refuted.push((act.clone(), zone));
                         }
                     }
                     s.unmake(mark);
@@ -3820,6 +3837,39 @@ impl AlphaBeta {
             }
         }
         hit.then_some(out)
+    }
+
+    /// The lines the tactical moves (captures, promotions, travels) of the refuting action
+    /// remembered for the child position `s` leave and reach; empty when it has none.
+    fn refutation_zone(&self, s: &State, child_key: u64) -> Vec<i32> {
+        let Some(r) = self.tt.probe(child_key, |e| e.action.clone()) else { return Vec::new() };
+        let player = s.get_present().1;
+        let h = s.get_board_size().1;
+        let mut zone = Vec::new();
+        for m in &r {
+            if s.get_board_ptr(m.from.l(), m.from.t(), player).is_none() || s.get_timeline_end(m.from.l()) != (m.from.t(), player) {
+                return Vec::new();
+            }
+            if m.from.tl() != m.to.tl() || Self::tactical_move(s, m, h) {
+                zone.push(m.from.l());
+                zone.push(m.to.l());
+            }
+        }
+        zone
+    }
+
+    /// Whether `act` is an analog of an action already refuted at this node: the same moves,
+    /// but for quiet physical ones on lines the refutation's tactics did not touch (the method
+    /// of analogies: a filler move elsewhere leaves the refutation standing).
+    fn is_analog(s: &State, act: &MoveSeq, refuted: &[(MoveSeq, Vec<i32>)]) -> bool {
+        let h = s.get_board_size().1;
+        refuted.iter().any(|(old, zone)| {
+            old.len() == act.len()
+                && act.iter().all(|m| {
+                    old.iter().any(|o| o == m)
+                        || (!zone.contains(&m.from.l()) && m.from.tl() == m.to.tl() && !Self::tactical_move(s, m, h))
+                })
+        })
     }
 
     #[inline]
@@ -5417,3 +5467,6 @@ const BOARD_CUTS: usize = 1 << 16;
 fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
     a.len() == b.len() && a.iter().all(|m| b.iter().any(|o| o == m))
 }
+
+/// Refuted actions remembered per node for `AlphaBeta::is_analog`.
+const ANALOG_MAX: usize = 16;
