@@ -3765,11 +3765,6 @@ impl AlphaBeta {
         if bound != Bound::Upper || (exhausted && !skipped) {
             self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action);
         }
-        // An exact node's best action is the reply on its boards too (`board_reply`).
-        if bound == Bound::Exact && !best_action.is_empty() {
-            let act = std::mem::take(&mut best_action);
-            self.remember_boards(s, &act);
-        }
         self.proven = proven;
         best
     }
@@ -3786,8 +3781,7 @@ impl AlphaBeta {
         true
     }
 
-    /// Each semimove of `act` as the reply on the board it leaves (`board_cuts`).
-    fn remember_boards(&mut self, s: &State, act: &MoveSeq) {
+    fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         let player = s.get_present().1;
         for m in act {
             if let Some(b) = s.get_board_ptr(m.from.l(), m.from.t(), player) {
@@ -3795,10 +3789,6 @@ impl AlphaBeta {
                 self.board_cuts[k as usize & (BOARD_CUTS - 1)] = (k, *m);
             }
         }
-    }
-
-    fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
-        self.remember_boards(s, act);
         if Self::is_tactical(s, act) {
             return;
         }
