@@ -4644,7 +4644,7 @@ impl AlphaBeta {
             // Share of the iteration's nodes the chosen action took (see the clock below).
             let mut effort = 0.0f64;
             if multi {
-                let pass = self.multipv_pass(&mut work, &roots, depth, lo, hi, roots_complete);
+                let pass = self.multipv_pass(&mut work, &roots, depth, lo, hi, roots_complete, &lines);
                 // Its scores are exact: no fail high is a bound to keep.
                 hi = INF;
                 iter_best = pass.best;
@@ -4877,10 +4877,11 @@ impl AlphaBeta {
     }
 
     /// One depth of MultiPV root search: the first action uses the window `lo..hi`, the next
-    /// get full windows until `MultiPV` are exact, then each is scouted at the `MultiPV`-th best
-    /// score and re-searched only if it beats it.
+    /// get an aspiration window around their score in the last depth's lines `prev` (a full one
+    /// without) until `MultiPV` are exact, then each is scouted at the `MultiPV`-th best score
+    /// and, if it beats it, searched exactly with a window above that score around the scout's.
     #[allow(clippy::too_many_arguments)]
-    fn multipv_pass(&mut self, work: &mut State, roots: &[(i32, MoveSeq)], depth: i32, lo: i32, hi: i32, roots_complete: bool) -> MultiPass {
+    fn multipv_pass(&mut self, work: &mut State, roots: &[(i32, MoveSeq)], depth: i32, lo: i32, hi: i32, roots_complete: bool, prev: &[PvLine]) -> MultiPass {
         let want = self.multipv;
         let mut pass = MultiPass { best: None, best_pv: Vec::new(), all_proven: roots_complete, scores: Vec::with_capacity(roots.len()), lines: Vec::new() };
         // The best exact scores so far, best first, at most `want` of them.
@@ -4897,7 +4898,11 @@ impl AlphaBeta {
                 }
                 v
             } else if bar == -INF {
-                -self.negamax(work, child_depth - 1, 1, -INF, INF, true)
+                let last = prev.iter().find(|l| l.1.first() == Some(act)).map(|l| l.0);
+                match last {
+                    Some(c) if depth >= ASP_MIN_DEPTH => self.root_aspirated(work, child_depth, c, -INF, None),
+                    _ => -self.negamax(work, child_depth - 1, 1, -INF, INF, true),
+                }
             } else {
                 let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(work)) } else { None };
                 let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
@@ -4908,8 +4913,7 @@ impl AlphaBeta {
                     v = -self.negamax(work, child_depth - 1, 1, -bar - 1, -bar, false);
                 }
                 if !self.aborted && v > bar {
-                    self.known_check = child_check;
-                    v = -self.negamax(work, child_depth - 1, 1, -INF, -bar, true);
+                    v = self.root_aspirated(work, child_depth, v, bar, child_check);
                 }
                 exact = v > bar;
                 if exact { v } else { v.min(bar - 1) }
@@ -4936,6 +4940,31 @@ impl AlphaBeta {
         pass.lines.sort_by(|a, b| b.0.cmp(&a.0));
         pass.lines.truncate(want);
         pass
+    }
+
+    /// The exact score of the root child `work` (searched to `child_depth`), above `floor`: an
+    /// aspiration window around `center` (never below `floor`), widened on each failure as
+    /// the root's own. A score at or below `floor` is only a bound.
+    fn root_aspirated(&mut self, work: &mut State, child_depth: i32, center: i32, floor: i32, child_check: Option<bool>) -> i32 {
+        let mut w = ASP_WINDOW;
+        let open = center.abs() >= MATE - 1000;
+        let (mut a, mut b) = if open { (floor, INF) } else { ((center - w).max(floor), (center + w).min(INF)) };
+        loop {
+            self.known_check = child_check;
+            let v = -self.negamax(work, child_depth - 1, 1, -b, -a, true);
+            if self.aborted {
+                return v;
+            }
+            if v <= a && a > floor {
+                w *= ASP_FAIL_MULT;
+                a = if w >= MATE { floor } else { (center - w).max(floor) };
+            } else if v >= b && b < INF {
+                w *= ASP_FAIL_MULT;
+                b = if w >= MATE { INF } else { (center + w).min(INF) };
+            } else {
+                return v;
+            }
+        }
     }
 
     /// The score of the action the last `find_best_move` returned (internal units, from the
