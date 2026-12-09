@@ -2228,6 +2228,9 @@ impl HcCursor {
     pub fn forget(&mut self) {
         self.memo.clear();
         self.excluded.clear();
+        // (A count per context: a pooled cursor would otherwise run out after 2^32 steps over
+        // its whole life and find no action anywhere from then on.)
+        self.steps_left = u32::MAX;
     }
 
     /// Skip every point of `region` from now on (points the caller has no use for, e.g. actions
