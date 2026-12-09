@@ -2747,15 +2747,16 @@ impl AlphaBeta {
     }
 
     /// Whether the tactical action `act` repeats captures and promotions already searched at
-    /// this node (`seen`), only with other moves on its other boards; records them if not.
+    /// this node (`seen`), only with other moves on its other boards, or combines several that
+    /// were each searched in earlier actions; records them if not.
     fn repeats_tactics(s: &State, act: &MoveSeq, seen: &mut Vec<Vec<FullMove>>) -> bool {
         let h = s.get_board_size().1;
         let part: Vec<FullMove> = act.iter().filter(|m| Self::tactical_move(s, m, h)).copied().collect();
-        if part.len() == act.len() {
-            return false;
+        if part.len() >= 2 && part.iter().all(|m| seen.iter().any(|p| p.contains(m))) {
+            return true;
         }
         if seen.contains(&part) {
-            return true;
+            return part.len() < act.len();
         }
         seen.push(part);
         false
