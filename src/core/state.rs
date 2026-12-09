@@ -101,13 +101,6 @@ impl State {
     pub fn hash(&self) -> u64 {
         self.m.hash() ^ (self.player as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ (self.present as u64).wrapping_mul(0xd6e8feb86659fd93)
     }
-    /// Hash of the position up to the present: `hash` without the boards ahead of the present
-    /// (`Multiverse::future_keys`); `None` when no board is ahead. Positions that differ only
-    /// in boards nobody has to play yet share it.
-    pub fn cone_key(&self) -> Option<u64> {
-        let f = self.m.future_keys(crate::core::multiverse::tc_to_v(self.present, self.player));
-        (f != 0).then(|| self.hash() ^ f ^ 0x3c6e_f372_fe94_f82b)
-    }
     /// Hash of the position in play: every timeline's last board, side to move and stored
     /// present, but none of the earlier boards. Positions reached by different move orders
     /// share it (the opening book's key: theory is move-order independent).
