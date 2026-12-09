@@ -690,6 +690,8 @@ pub struct AlphaBeta {
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
+    /// The move that cut on the board before `board_cuts`' one (another move), same slots.
+    board_cuts2: Vec<(u64, FullMove)>,
     /// Per ply: the last evasion that failed high in quiescence (tried before building).
     qkillers: Vec<Option<MoveSeq>>,
     nodes: u64,
@@ -1088,6 +1090,7 @@ impl AlphaBeta {
             history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
+            board_cuts2: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             nodes: 0,
             deadline: None,
@@ -3360,15 +3363,17 @@ impl AlphaBeta {
         if excl_node && let Some(x) = &self.excluded {
             pre_tried.push(x.clone());
         }
-        // The board reply (see `board_reply`) after the TT action, before the killers.
-        let mut board_reply: Option<MoveSeq> = None;
-        if ply <= MAX_PLY && !excl_node
-            && let Some(a) = self.board_reply(s, ply)
-            && !remembered.iter().any(|r| same_moves(r, &a))
-            && !self.killers[ply].iter().flatten().any(|k| same_moves(k, &a)) {
-                remembered.push(a.clone());
-                board_reply = Some(a);
+        // The board replies (see `board_reply`, `board_reply2`) after the TT action, before the
+        // killers.
+        let mut board_replies: Vec<MoveSeq> = Vec::new();
+        if ply <= MAX_PLY && !excl_node {
+            for a in [self.board_reply(s, ply), self.board_reply2(s, ply)].into_iter().flatten() {
+                if !remembered.iter().any(|r| same_moves(r, &a)) && !self.killers[ply].iter().flatten().any(|k| same_moves(k, &a)) {
+                    remembered.push(a.clone());
+                    board_replies.push(a);
+                }
             }
+        }
         if ply <= MAX_PLY {
             remembered.extend(self.killers[ply].iter().flatten().filter(|k| tt_action.as_ref() != Some(*k)).cloned());
         }
@@ -3557,7 +3562,7 @@ impl AlphaBeta {
                             generated += 1;
                             let travel = full.is_some() && Self::travel_class(&mut nb.cursor, travels);
                             // (The board reply's moves may come in another order.)
-                            if pre_tried.contains(&act) || board_reply.as_ref().is_some_and(|a| same_moves(a, &act)) {
+                            if pre_tried.contains(&act) || board_replies.iter().any(|a| same_moves(a, &act)) {
                                 continue;
                             }
                             let in_star = star_class >= 0 && nb.cursor.last_class() == star_class;
@@ -3846,7 +3851,11 @@ impl AlphaBeta {
         for m in act {
             if let Some(b) = s.get_board_ptr(m.from.l(), m.from.t(), player) {
                 let k = crate::core::multiverse::board_key(m.from.l(), m.from.t() * 2 + player as i32, b);
-                self.board_cuts[k as usize & (BOARD_CUTS - 1)] = (k, *m);
+                let i = k as usize & (BOARD_CUTS - 1);
+                if self.board_cuts[i].0 == k && self.board_cuts[i].1 != *m {
+                    self.board_cuts2[i] = self.board_cuts[i];
+                }
+                self.board_cuts[i] = (k, *m);
             }
         }
     }
@@ -3882,6 +3891,16 @@ impl AlphaBeta {
     /// from it. With several boards a whole killer is rarely legal again (a filler move on one
     /// board changes it), while each board recurs all over the tree with the same refutation.
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
+        self.board_reply_from(s, ply, false)
+    }
+
+    /// `board_reply` with each board's earlier cutting move (`board_cuts2`) where it has one;
+    /// None unless some board has.
+    fn board_reply2(&self, s: &State, ply: usize) -> Option<MoveSeq> {
+        self.board_reply_from(s, ply, true)
+    }
+
+    fn board_reply_from(&self, s: &State, ply: usize, second: bool) -> Option<MoveSeq> {
         let player = s.get_present().1;
         let status = s.get_timeline_status();
         let mut out = MoveSeq::new();
@@ -3890,10 +3909,15 @@ impl AlphaBeta {
             let (t, _) = s.get_timeline_end(l);
             let b = s.get_board_ptr(l, t, player)?;
             let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
-            let e = self.board_cuts[k as usize & (BOARD_CUTS - 1)];
-            if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
-                out.push(e.1);
+            let i = k as usize & (BOARD_CUTS - 1);
+            let e2 = self.board_cuts2[i];
+            let e = self.board_cuts[i];
+            if second && e2.0 == k && e2.1.from.l() == l && e2.1.from.t() == t {
+                out.push(e2.1);
                 hit = true;
+            } else if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
+                out.push(e.1);
+                hit |= !second;
             } else {
                 out.push(*self.killers[ply].iter().flatten().flat_map(|k| k.iter()).find(|m| m.from.l() == l && m.from.t() == t)?);
             }
@@ -4107,6 +4131,7 @@ impl Helper {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
+                            e.board_cuts2.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
                             let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done } = *job;
@@ -4153,6 +4178,7 @@ impl AlphaBeta {
             *h = 0;
         }
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
+        self.board_cuts2.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
