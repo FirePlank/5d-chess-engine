@@ -3577,7 +3577,7 @@ impl AlphaBeta {
                     let ppart = if quiet { Self::king_pressure(s, &act) } else { Vec::new() };
                     let pressure = !ppart.is_empty();
                     // The same pressing moves again with other moves on the other boards: reduced
-                    // like a quiet move (the first was searched in full), still never skipped.
+                    // and skipped by board rank like a quiet move (the first was searched in full).
                     let pressure_variant = pressure && {
                         let seen = pressure_seen.contains(&ppart);
                         if !seen {
@@ -3606,7 +3606,7 @@ impl AlphaBeta {
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
-                    if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                    if weak && (!pressure || pressure_variant) && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         skipped = true;
                         continue;
