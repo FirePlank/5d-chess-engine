@@ -750,6 +750,8 @@ pub struct AlphaBeta {
     travel_memo: TravelMemo,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
+    /// Forcing checks extended on the line to each ply (see `sac_ext`).
+    fc_exts: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
     sing_exts: Vec<u8>,
     skill_level: u8,
@@ -1120,6 +1122,7 @@ impl AlphaBeta {
             mate_memo: MateMemo::default(),
             travel_memo: TravelMemo::default(),
             sac_exts: vec![0; MAX_PLY + 2],
+            fc_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
             sac_bot: false,
@@ -3147,6 +3150,7 @@ impl AlphaBeta {
     /// the iteration's, less the skill level's travel reduction.
     fn root_child_depth(&mut self, child: &State, act: &MoveSeq, depth: i32) -> i32 {
         self.sac_exts[0] = 0;
+        self.fc_exts[0] = 0;
         self.sing_exts[0] = 0;
         depth - super::skill::travel_reduction(self.skill_level, act) + self.sac_ext(child, act, 0)
     }
@@ -3161,8 +3165,29 @@ impl AlphaBeta {
             && act.iter().any(|m| m.from.tl() != m.to.tl() && m.to.t() <= super::sac::SIG_TURN)
             && self.in_check(child)) as u8;
         self.sac_exts[ply + 1] = base + ext;
+        // A forcing check, the first on its line: a double check, or one leaving the royal no
+        // flight square on its board. Sudden mates run through these.
+        let fc_base = self.fc_exts[ply];
+        let fc = (fc_base == 0 && self.in_check(child) && Self::forcing_check(child)) as u8;
+        self.fc_exts[ply + 1] = fc_base + fc;
         self.sing_exts[ply + 1] = self.sing_exts[ply];
-        ext as i32
+        ext as i32 + fc as i32
+    }
+
+    /// Whether the side to move in `s` is in a double check, or in a check whose royal has no
+    /// free, unattacked square next to it on its board (attacks from other boards not counted).
+    fn forcing_check(s: &State) -> bool {
+        let attacker = !s.get_present().1;
+        let checks = s.find_checks(attacker);
+        if checks.len() >= 2 {
+            return true;
+        }
+        checks.iter().any(|m| {
+            let b = s.board(m.to.l(), m.to.t(), attacker);
+            let r = m.to.xy();
+            let own = b.friendly(!attacker);
+            marked_pos(crate::core::bitboard::king_attack(r) & !own & !b.wall()).all(|q| b.is_under_attack(q, !attacker))
+        })
     }
 
     /// Search one remembered action (TT move or killer) with PVS; returns its score.
