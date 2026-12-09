@@ -3017,8 +3017,6 @@ impl AlphaBeta {
         let mut tried = 0;
         // Mate proof: the best reply's, and every reply's with all evasions searched.
         let (mut best_proven, mut all_proven) = (false, true);
-        // The evasion search ran out of steps (`Q_EVASION_STEPS`) before it ran out of evasions.
-        let mut unknown = false;
         let mut qkiller = if ply <= MAX_PLY { self.qkillers[ply].clone() } else { None };
         if let Some(k) = qkiller.take()
             && let Some(mark) = Self::make_checked(s, &k) {
@@ -3050,7 +3048,6 @@ impl AlphaBeta {
             let NodeBufs { info, evasions, order, evasion_scores, .. } = &mut *nb;
             evasions.ss = info.rebuild(s, true);
             evasions.forget();
-            evasions.steps_left = Q_EVASION_STEPS;
             // The branch axes are only ordered once some hypercuboid needs their order.
             let fba = info.first_branch_axis();
             self.node_ordering(s, info, false, order, evasions.order.axes_mut(), evasion_scores, 0..fba, BranchOrder::Now);
@@ -3076,11 +3073,6 @@ impl AlphaBeta {
                         // Out of time, not out of evasions.
                         self.aborted = true;
                         break 'search true;
-                    }
-                    if evasions.steps_left == 0 {
-                        // Out of steps (see `Q_EVASION_STEPS`), not out of evasions.
-                        unknown = true;
-                        break;
                     }
                     // Every evasion was searched.
                     break 'search false;
@@ -3120,13 +3112,6 @@ impl AlphaBeta {
         self.bufs.push(nb);
         if aborted {
             return 0;
-        }
-        if !any && unknown {
-            // No evasion found in the steps allowed: most likely mated, but not proven (with
-            // many timelines the proof that nothing is legal can take millions of steps). Far
-            // worse than any evaluation, never a mate score.
-            self.proven = false;
-            return -EVAL_MAX;
         }
         if !any {
             // Only reached in check: mated.
@@ -5461,8 +5446,3 @@ const BOARD_CUTS: usize = 1 << 16;
 fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
     a.len() == b.len() && a.iter().all(|m| b.iter().any(|o| o == m))
 }
-
-/// Generator steps (hypercuboids taken) a quiescence node in check may spend on its evasions:
-/// past them, with none found, it scores as lost without a mate proof. Proving that nothing is
-/// legal takes millions of steps (tens of seconds) in some positions with many timelines.
-const Q_EVASION_STEPS: u32 = 1 << 16;
