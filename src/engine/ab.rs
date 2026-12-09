@@ -685,6 +685,9 @@ pub struct AlphaBeta {
     tt: Arc<TtTable>,
     history: Vec<i32>,
     killers: Vec<[Option<MoveSeq>; 2]>,
+    /// Search results keyed by the position up to the present (`State::cone_key`): (key,
+    /// score minus the node's static evaluation, depth, bound).
+    cone_tt: Vec<(u64, i32, i16, u8)>,
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
@@ -1083,6 +1086,7 @@ impl AlphaBeta {
             tt,
             history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
+            cone_tt: vec![(0, 0, 0, 0); CONE_TT],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             nodes: 0,
@@ -3235,6 +3239,30 @@ impl AlphaBeta {
             Some(Err(a)) => tt_action = a,
             None => {}
         }
+        // The same position up to the present, with other boards ahead of it (e.g. another
+        // move on a line a travel has since left behind): what its search added to its static
+        // evaluation is added to this node's.
+        let mut cone: Option<(u64, i32)> = None;
+        if !excl_node
+            && let Some(ck) = s.cone_key()
+            && !known_check.unwrap_or_else(|| self.in_check(s)) {
+                let e = self.static_eval(s);
+                cone = Some((ck, e));
+                let ent = self.cone_tt[ck as usize & (CONE_TT - 1)];
+                if !pv && beta.abs() < MATE - 1000 && ent.0 == ck && ent.2 as i32 >= depth {
+                    let v = (e + ent.1).clamp(-EVAL_MAX, EVAL_MAX);
+                    let cut = match ent.3 {
+                        1 => v >= beta,
+                        2 => v <= alpha,
+                        _ => v >= beta || v <= alpha,
+                    };
+                    if cut {
+                        self.proven = false;
+                        return v;
+                    }
+                }
+            }
+
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
         let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
@@ -3354,6 +3382,7 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.on_cutoff(s, &act, depth, ply);
+                self.cone_store(cone, depth, 1, best);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                 self.proven = proven;
@@ -3424,6 +3453,7 @@ impl AlphaBeta {
             if alpha >= beta {
                 self.bufs.push(nb);
                 self.on_cutoff(s, &act, depth, ply);
+                self.cone_store(cone, depth, 1, best);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                 self.proven = proven;
@@ -3627,6 +3657,7 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
+                self.cone_store(cone, depth, 1, best);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                         self.proven = proven;
@@ -3705,6 +3736,7 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
+                self.cone_store(cone, depth, 1, best);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                         self.proven = proven;
@@ -3763,6 +3795,7 @@ impl AlphaBeta {
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
         // deeper searches of this node.
         if bound != Bound::Upper || (exhausted && !skipped) {
+            self.cone_store(cone, depth, match bound { Bound::Lower => 1, Bound::Upper => 2, _ => 3 }, best);
             self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action);
         }
         self.proven = proven;
@@ -3835,6 +3868,18 @@ impl AlphaBeta {
             }
         }
         hit.then_some(out)
+    }
+
+    /// Remembers a node's result under its `cone` (key, static evaluation), see `cone_tt`.
+    fn cone_store(&mut self, cone: Option<(u64, i32)>, depth: i32, bound: u8, best: i32) {
+        let Some((k, e)) = cone else { return };
+        if best.abs() >= MATE - 1000 {
+            return;
+        }
+        let ent = &mut self.cone_tt[k as usize & (CONE_TT - 1)];
+        if ent.0 != k || ent.2 as i32 <= depth {
+            *ent = (k, best - e, depth as i16, bound);
+        }
     }
 
     #[inline]
@@ -4043,6 +4088,7 @@ impl Helper {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
+                            e.cone_tt.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
                             let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done } = *job;
@@ -4089,6 +4135,7 @@ impl AlphaBeta {
             *h = 0;
         }
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
+        self.cone_tt.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
@@ -5466,3 +5513,6 @@ fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
 /// past them, with none found, it scores as lost without a mate proof. Proving that nothing is
 /// legal takes millions of steps (tens of seconds) in some positions with many timelines.
 const Q_EVASION_STEPS: u32 = 1 << 16;
+
+/// Entries of `AlphaBeta::cone_tt` (a power of two).
+const CONE_TT: usize = 1 << 20;
