@@ -685,6 +685,9 @@ pub struct AlphaBeta {
     tt: Arc<TtTable>,
     history: Vec<i32>,
     killers: Vec<[Option<MoveSeq>; 2]>,
+    /// The semimove of the last cutting action per exact board (`board_key` of the board it
+    /// left), see `board_reply`.
+    board_cuts: Vec<(u64, FullMove)>,
     /// Per ply: the last evasion that failed high in quiescence (tried before building).
     qkillers: Vec<Option<MoveSeq>>,
     nodes: u64,
@@ -1080,6 +1083,7 @@ impl AlphaBeta {
             tt,
             history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
+            board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             nodes: 0,
             deadline: None,
@@ -3013,6 +3017,8 @@ impl AlphaBeta {
         let mut tried = 0;
         // Mate proof: the best reply's, and every reply's with all evasions searched.
         let (mut best_proven, mut all_proven) = (false, true);
+        // The evasion search ran out of steps (`Q_EVASION_STEPS`) before it ran out of evasions.
+        let mut unknown = false;
         let mut qkiller = if ply <= MAX_PLY { self.qkillers[ply].clone() } else { None };
         if let Some(k) = qkiller.take()
             && let Some(mark) = Self::make_checked(s, &k) {
@@ -3044,6 +3050,7 @@ impl AlphaBeta {
             let NodeBufs { info, evasions, order, evasion_scores, .. } = &mut *nb;
             evasions.ss = info.rebuild(s, true);
             evasions.forget();
+            evasions.steps_left = Q_EVASION_STEPS;
             // The branch axes are only ordered once some hypercuboid needs their order.
             let fba = info.first_branch_axis();
             self.node_ordering(s, info, false, order, evasions.order.axes_mut(), evasion_scores, 0..fba, BranchOrder::Now);
@@ -3069,6 +3076,11 @@ impl AlphaBeta {
                         // Out of time, not out of evasions.
                         self.aborted = true;
                         break 'search true;
+                    }
+                    if evasions.steps_left == 0 {
+                        // Out of steps (see `Q_EVASION_STEPS`), not out of evasions.
+                        unknown = true;
+                        break;
                     }
                     // Every evasion was searched.
                     break 'search false;
@@ -3108,6 +3120,13 @@ impl AlphaBeta {
         self.bufs.push(nb);
         if aborted {
             return 0;
+        }
+        if !any && unknown {
+            // No evasion found in the steps allowed: most likely mated, but not proven (with
+            // many timelines the proof that nothing is legal can take millions of steps). Far
+            // worse than any evaluation, never a mate score.
+            self.proven = false;
+            return -EVAL_MAX;
         }
         if !any {
             // Only reached in check: mated.
@@ -3293,6 +3312,15 @@ impl AlphaBeta {
         if excl_node && let Some(x) = &self.excluded {
             pre_tried.push(x.clone());
         }
+        // The board reply (see `board_reply`) after the TT action, before the killers.
+        let mut board_reply: Option<MoveSeq> = None;
+        if ply <= MAX_PLY && !excl_node
+            && let Some(a) = self.board_reply(s, ply)
+            && !remembered.iter().any(|r| same_moves(r, &a))
+            && !self.killers[ply].iter().flatten().any(|k| same_moves(k, &a)) {
+                remembered.push(a.clone());
+                board_reply = Some(a);
+            }
         if ply <= MAX_PLY {
             remembered.extend(self.killers[ply].iter().flatten().filter(|k| tt_action.as_ref() != Some(*k)).cloned());
         }
@@ -3479,7 +3507,8 @@ impl AlphaBeta {
                         Ok(Some(act)) => {
                             generated += 1;
                             let travel = full.is_some() && Self::travel_class(&mut nb.cursor, travels);
-                            if pre_tried.contains(&act) {
+                            // (The board reply's moves may come in another order.)
+                            if pre_tried.contains(&act) || board_reply.as_ref().is_some_and(|a| same_moves(a, &act)) {
                                 continue;
                             }
                             let in_star = star_class >= 0 && nb.cursor.last_class() == star_class;
@@ -3753,6 +3782,13 @@ impl AlphaBeta {
     }
 
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
+        let player = s.get_present().1;
+        for m in act {
+            if let Some(b) = s.get_board_ptr(m.from.l(), m.from.t(), player) {
+                let k = crate::core::multiverse::board_key(m.from.l(), m.from.t() * 2 + player as i32, b);
+                self.board_cuts[k as usize & (BOARD_CUTS - 1)] = (k, *m);
+            }
+        }
         if Self::is_tactical(s, act) {
             return;
         }
@@ -3775,6 +3811,30 @@ impl AlphaBeta {
             self.killers[ply][1] = self.killers[ply][0].take();
             self.killers[ply][0] = Some(act.clone());
         }
+    }
+
+    /// A remembered action put together board by board: on each mandatory board the semimove
+    /// of the last action that cut on that exact board (`board_cuts`), else the killers' move
+    /// from it. With several boards a whole killer is rarely legal again (a filler move on one
+    /// board changes it), while each board recurs all over the tree with the same refutation.
+    fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
+        let player = s.get_present().1;
+        let status = s.get_timeline_status();
+        let mut out = MoveSeq::new();
+        let mut hit = false;
+        for &l in &status.mandatory {
+            let (t, _) = s.get_timeline_end(l);
+            let b = s.get_board_ptr(l, t, player)?;
+            let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
+            let e = self.board_cuts[k as usize & (BOARD_CUTS - 1)];
+            if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
+                out.push(e.1);
+                hit = true;
+            } else {
+                out.push(*self.killers[ply].iter().flatten().flat_map(|k| k.iter()).find(|m| m.from.l() == l && m.from.t() == t)?);
+            }
+        }
+        hit.then_some(out)
     }
 
     #[inline]
@@ -3980,7 +4040,10 @@ impl Helper {
                     // The job was built by the main thread, maybe in memory it just grew.
                     crate::misc::shared_memory::sync();
                     match msg {
-                        HelperMsg::NewGame => e.history.iter_mut().for_each(|h| *h = 0),
+                        HelperMsg::NewGame => {
+                            e.history.iter_mut().for_each(|h| *h = 0);
+                            e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
+                        }
                         HelperMsg::Search(job) => {
                             let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done } = *job;
                             if stop.load(Ordering::Relaxed) {
@@ -4025,6 +4088,7 @@ impl AlphaBeta {
         for h in self.history.iter_mut() {
             *h = 0;
         }
+        self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
@@ -4595,7 +4659,7 @@ impl AlphaBeta {
             // Share of the iteration's nodes the chosen action took (see the clock below).
             let mut effort = 0.0f64;
             if multi {
-                let pass = self.multipv_pass(&mut work, &roots, depth, lo, hi, roots_complete);
+                let pass = self.multipv_pass(&mut work, &roots, depth, lo, hi, roots_complete, &lines);
                 // Its scores are exact: no fail high is a bound to keep.
                 hi = INF;
                 iter_best = pass.best;
@@ -4828,10 +4892,11 @@ impl AlphaBeta {
     }
 
     /// One depth of MultiPV root search: the first action uses the window `lo..hi`, the next
-    /// get full windows until `MultiPV` are exact, then each is scouted at the `MultiPV`-th best
-    /// score and re-searched only if it beats it.
+    /// get an aspiration window around their score in the last depth's lines `prev` (a full one
+    /// without) until `MultiPV` are exact, then each is scouted at the `MultiPV`-th best score
+    /// and, if it beats it, searched exactly with a window above that score around the scout's.
     #[allow(clippy::too_many_arguments)]
-    fn multipv_pass(&mut self, work: &mut State, roots: &[(i32, MoveSeq)], depth: i32, lo: i32, hi: i32, roots_complete: bool) -> MultiPass {
+    fn multipv_pass(&mut self, work: &mut State, roots: &[(i32, MoveSeq)], depth: i32, lo: i32, hi: i32, roots_complete: bool, prev: &[PvLine]) -> MultiPass {
         let want = self.multipv;
         let mut pass = MultiPass { best: None, best_pv: Vec::new(), all_proven: roots_complete, scores: Vec::with_capacity(roots.len()), lines: Vec::new() };
         // The best exact scores so far, best first, at most `want` of them.
@@ -4848,7 +4913,11 @@ impl AlphaBeta {
                 }
                 v
             } else if bar == -INF {
-                -self.negamax(work, child_depth - 1, 1, -INF, INF, true)
+                let last = prev.iter().find(|l| l.1.first() == Some(act)).map(|l| l.0);
+                match last {
+                    Some(c) if depth >= ASP_MIN_DEPTH => self.root_aspirated(work, child_depth, c, -INF, None),
+                    _ => -self.negamax(work, child_depth - 1, 1, -INF, INF, true),
+                }
             } else {
                 let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(work)) } else { None };
                 let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
@@ -4859,8 +4928,7 @@ impl AlphaBeta {
                     v = -self.negamax(work, child_depth - 1, 1, -bar - 1, -bar, false);
                 }
                 if !self.aborted && v > bar {
-                    self.known_check = child_check;
-                    v = -self.negamax(work, child_depth - 1, 1, -INF, -bar, true);
+                    v = self.root_aspirated(work, child_depth, v, bar, child_check);
                 }
                 exact = v > bar;
                 if exact { v } else { v.min(bar - 1) }
@@ -4887,6 +4955,31 @@ impl AlphaBeta {
         pass.lines.sort_by(|a, b| b.0.cmp(&a.0));
         pass.lines.truncate(want);
         pass
+    }
+
+    /// The exact score of the root child `work` (searched to `child_depth`), above `floor`: an
+    /// aspiration window around `center` (never below `floor`), widened on each failure as
+    /// the root's own. A score at or below `floor` is only a bound.
+    fn root_aspirated(&mut self, work: &mut State, child_depth: i32, center: i32, floor: i32, child_check: Option<bool>) -> i32 {
+        let mut w = ASP_WINDOW;
+        let open = center.abs() >= MATE - 1000;
+        let (mut a, mut b) = if open { (floor, INF) } else { ((center - w).max(floor), (center + w).min(INF)) };
+        loop {
+            self.known_check = child_check;
+            let v = -self.negamax(work, child_depth - 1, 1, -b, -a, true);
+            if self.aborted {
+                return v;
+            }
+            if v <= a && a > floor {
+                w *= ASP_FAIL_MULT;
+                a = if w >= MATE { floor } else { (center - w).max(floor) };
+            } else if v >= b && b < INF {
+                w *= ASP_FAIL_MULT;
+                b = if w >= MATE { INF } else { (center + w).min(INF) };
+            } else {
+                return v;
+            }
+        }
     }
 
     /// The score of the action the last `find_best_move` returned (internal units, from the
@@ -5360,3 +5453,16 @@ mod tests {
         assert_eq!(e.last_score(), MATE - 3);
     }
 }
+
+/// Entries of `AlphaBeta::board_cuts` (a power of two).
+const BOARD_CUTS: usize = 1 << 16;
+
+/// Whether two actions play the same moves, in any order.
+fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
+    a.len() == b.len() && a.iter().all(|m| b.iter().any(|o| o == m))
+}
+
+/// Generator steps (hypercuboids taken) a quiescence node in check may spend on its evasions:
+/// past them, with none found, it scores as lost without a mate proof. Proving that nothing is
+/// legal takes millions of steps (tens of seconds) in some positions with many timelines.
+const Q_EVASION_STEPS: u32 = 1 << 16;

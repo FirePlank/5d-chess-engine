@@ -1175,6 +1175,9 @@ fn main() {
         }
         "sacmine" => sacmine(&args[2..], &mut out),
         "exposedmine" => exposedmine(&args[2..], &mut out),
+        "biasmine" => biasmine(&args[2..], &mut out),
+        "biasprobe" => biasprobe(&args[2..], &mut out),
+        "branchgen" => branchgen(&args[2..], &mut out),
         "tactics" => tactics(
             args.get(2).map(|s| s.as_str()).unwrap_or("data/tactics.g"),
             args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2000),
@@ -2130,6 +2133,223 @@ fn sacmine(args: &[String], out: &mut impl Write) {
     writeln!(out, "done: {} searched, {} kept -> {}", searched, kept, path).unwrap();
 }
 
+/// Nominal material (P 1, N/B 3, R 5, Q 9, ...) of colour `c` on active timelines' latest boards.
+fn nominal_material(sd: &kairos::engine::hce::Sides, c: usize) -> i32 {
+    const V: [i32; 10] = [1, 1, 3, 3, 5, 9, 9, 3, 3, 3];
+    (0..10).map(|k| V[k] * sd.side[c][kairos::engine::hce::si::MAT_A + k]).sum()
+}
+
+/// (richer colour, material lead, richer side's king exposed, sheltered) of `s`, if one side
+/// leads by 2+ nominal pawns.
+fn bias_class(s: &kairos::core::state::State) -> Option<(usize, i32, bool, bool)> {
+    use kairos::engine::hce::{self, si};
+    let sd = hce::sides(s);
+    let (w, b) = (nominal_material(&sd, 0), nominal_material(&sd, 1));
+    if (w - b).abs() < 2 {
+        return None;
+    }
+    let r = if w > b { 0 } else { 1 };
+    let f = &sd.side[r];
+    let exposed = f[si::K_SHIELD] <= 1 || f[si::KING_OFF] > 0;
+    let sheltered = f[si::K_SHIELD] >= 2 && f[si::KING_OFF] == 0;
+    Some((r, (w - b).abs(), exposed, sheltered))
+}
+
+/// `biasmine <exposed.g> <sheltered.g> <max each> <games.jsonl>...`: positions where one side
+/// is 2+ nominal pawns of material up (for two plies running, side to move not in check) and its
+/// king is exposed (K_SHIELD <= 1 or king off its home rank) or sheltered (the control). One
+/// position of each kind per game, present turns BIAS_MIN_TURN..=BIAS_MAX_TURN (4..=20).
+fn biasmine(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::{apply_uci_moves, position_from_uci};
+    use kairos::engine::hce::{self, si};
+    let env = |k: &str, d: i32| std::env::var(k).ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(d);
+    let (tmin, tmax) = (env("BIAS_MIN_TURN", 4), env("BIAS_MAX_TURN", 20));
+    let max: usize = args[2].parse().expect("max");
+    let mut files = [std::fs::File::create(&args[0]).expect("out"), std::fs::File::create(&args[1]).expect("out")];
+    let mut counts = [0usize; 2];
+    let mut seen = std::collections::HashSet::new();
+    'files: for games in &args[3..] {
+        let text = std::fs::read_to_string(games).expect("games file");
+        let fname = std::path::Path::new(games).file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        for line in text.lines() {
+            let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+            let game = json_field(line, "game").or(json_field(line, "id")).unwrap_or("?");
+            let Ok(mut s) = position_from_uci(pos) else { continue };
+            let acts: Vec<&str> = moves.split(" submit").map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+            let mut prev: Option<usize> = None;
+            let mut done = [false; 2];
+            for (i, act) in acts.iter().enumerate() {
+                let t = s.get_present().0;
+                if t > tmax {
+                    break;
+                }
+                let cls = if t >= tmin { bias_class(&s) } else { None };
+                if let Some((r, lead, exposed, sheltered)) = cls {
+                    let stm = s.get_present().1 as usize;
+                    let in_check = hce::sides(&s).side[stm][si::ROYAL_ATT] > 0;
+                    let kind = if exposed { Some(0) } else if sheltered { Some(1) } else { None };
+                    if let Some(k) = kind {
+                        if prev == Some(r) && !in_check && !done[k] && counts[k] < max && seen.insert(s.hash()) {
+                            let g = format!("G 1 {} moves {}", pos, acts[..i].iter().map(|a| format!("{} submit", a)).collect::<Vec<_>>().join(" "));
+                            writeln!(files[k], "# {} {}:{} T{} rich {} lead {}", if k == 0 { "exposed" } else { "sheltered" }, fname, game, t, if r == 0 { "w" } else { "b" }, lead).unwrap();
+                            writeln!(files[k], "{}", g.trim_end()).unwrap();
+                            counts[k] += 1;
+                            done[k] = true;
+                        }
+                    }
+                    prev = Some(r);
+                } else {
+                    prev = None;
+                }
+                if counts[0] >= max && counts[1] >= max {
+                    break 'files;
+                }
+                if apply_uci_moves(&mut s, &format!("{} submit", act)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    writeln!(out, "exposed {} sheltered {}", counts[0], counts[1]).unwrap();
+}
+
+/// `branchgen <out.jsonl> <every> <plies> <nodes> <games.jsonl>...`: NNUE data near human play.
+/// Each game (`position` + `moves`, e.g. site games) is written as a record with every action
+/// scored (null scores, labels come from `labelrun`), and from every `every`th position (offset
+/// by game) the engine plays `plies` actions at `nodes` +-30% (single thread), written as a record
+/// whose human prefix is its opening and whose branch actions carry the search's scores. All
+/// records are "action limit" draws, so `nnuedata` trains them on scores only.
+fn branchgen(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::{apply_uci_moves, position_from_uci};
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::Limits;
+    let (every, plies, nodes): (usize, usize, u64) = (args[1].parse().expect("every"), args[2].parse().expect("plies"), args[3].parse().expect("nodes"));
+    let mut lines: Vec<String> = Vec::new();
+    for f in &args[4..] {
+        lines.extend(std::fs::read_to_string(f).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from));
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let sink = std::sync::Mutex::new(std::fs::File::create(&args[0]).expect("create output"));
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            let (lines, next, sink, count) = (&lines, &next, &sink, &count);
+            std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn_scoped(sc, move || loop {
+                    let g = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(line) = lines.get(g) else { break };
+                    let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+                    let Ok(mut s) = position_from_uci(pos) else { continue };
+                    let acts: Vec<&str> = moves.split(" submit").map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+                    let mut ok = 0;
+                    let mut recs: Vec<String> = Vec::new();
+                    let mut z = (g as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+                    let mut rnd = move || {
+                        z ^= z << 13;
+                        z ^= z >> 7;
+                        z ^= z << 17;
+                        z
+                    };
+                    let mut e = AlphaBeta::new();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    for (i, a) in acts.iter().enumerate() {
+                        if i >= 2 && (i + g) % every == 0 {
+                            let prefix: String = acts[..i].iter().map(|x| format!("{} submit ", x)).collect();
+                            let mut b = s.clone();
+                            let (mut bm, mut evs) = (String::new(), Vec::new());
+                            for _ in 0..plies {
+                                let n = nodes * (70 + rnd() % 61) / 100;
+                                e.new_game();
+                                let Some(act) = e.find_best_move(&b, &Limits { nodes: Some(n), ..Default::default() }, &stop, &mut |_| {}) else { break };
+                                let mut text = String::new();
+                                for em in act.moves() {
+                                    text += &em.lan(&b);
+                                    text.push(' ');
+                                    let Some(nm) = b.normalize_promotion(*em) else { break };
+                                    b.apply_ext::<false>(nm);
+                                }
+                                if !b.submit::<false>() {
+                                    break;
+                                }
+                                evs.push(e.last_score().to_string());
+                                bm += &format!("{}submit ", text);
+                            }
+                            if !evs.is_empty() {
+                                recs.push(format!(
+                                    "{{\"game\": \"{}b{}\", \"new_first\": true, \"score\": 0.5, \"reason\": \"action limit\", \"actions\": {}, \"evals\": [{}], \"position\": \"{}\", \"moves\": \"{}{}\"}}",
+                                    g, i, evs.len(), evs.join(","), esc(pos), prefix, bm.trim_end()
+                                ));
+                            }
+                        }
+                        if apply_uci_moves(&mut s, &format!("{} submit", a)).is_err() {
+                            break;
+                        }
+                        ok += 1;
+                    }
+                    if ok > 0 {
+                        let mv: String = acts[..ok].iter().map(|x| format!("{} submit", x)).collect::<Vec<_>>().join(" ");
+                        recs.push(format!(
+                            "{{\"game\": \"{}h\", \"new_first\": true, \"score\": 0.5, \"reason\": \"action limit\", \"actions\": {}, \"evals\": [{}], \"position\": \"{}\", \"moves\": \"{}\"}}",
+                            g, ok, vec!["null"; ok].join(","), esc(pos), mv
+                        ));
+                    }
+                    let mut f = sink.lock().unwrap();
+                    for r in &recs {
+                        writeln!(f, "{}", r).unwrap();
+                    }
+                    count.fetch_add(recs.len(), std::sync::atomic::Ordering::Relaxed);
+                })
+                .unwrap();
+        }
+    });
+    writeln!(out, "{} records from {} games -> {}", count.into_inner(), lines.len(), args[0]).unwrap();
+}
+
+/// `biasprobe <file.g> <short nodes> <deep nodes>`: per G line, from the side to move's view:
+/// material lead of the side to move (nominal pawns), whether the richer side's king is exposed,
+/// timelines, the static evaluation (blended), the NNUE and handcrafted parts, and the scores
+/// (internal units) of a short and a deep single-thread search. Mates are +-100000.
+/// BIAS_EVALFILE=<net.nnue>: the static scores with that network instead of the built-in one.
+fn biasprobe(args: &[String], out: &mut impl Write) {
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::{hce, Limits};
+    let text = std::fs::read_to_string(&args[0]).expect("positions");
+    let short: u64 = args[1].parse().expect("short nodes");
+    let deep: u64 = args[2].parse().expect("deep nodes");
+    let search = |s: &kairos::core::state::State, nodes: u64| -> i32 {
+        let mut e = AlphaBeta::new();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut last = String::new();
+        e.find_best_move(s, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |m| last = m);
+        let mut w = last.split_whitespace().skip_while(|w| *w != "score").skip(1);
+        match (w.next(), w.next().and_then(|v| v.parse::<i32>().ok())) {
+            (Some("cp"), Some(v)) => kairos::engine::internal_cp(v),
+            (Some("mate"), Some(v)) if v > 0 => 100_000,
+            _ => -100_000,
+        }
+    };
+    writeln!(out, "idx stm_lead rich_exposed lines static nnue hce short deep").unwrap();
+    for (idx, line) in text.lines().filter(|l| l.starts_with("G ")).enumerate() {
+        let s = parse_g_line(line).unwrap();
+        let stm = s.get_present().1 as usize;
+        let sd = hce::sides(&s);
+        let lead = nominal_material(&sd, stm) - nominal_material(&sd, 1 - stm);
+        let exposed = bias_class(&s).map_or(-1, |c| c.2 as i32);
+        let mut e = AlphaBeta::new();
+        if let Ok(p) = std::env::var("BIAS_EVALFILE") {
+            assert!(e.set_option("EvalFile", &kairos::engine::OptionValue::Str(p)), "BIAS_EVALFILE");
+        }
+        let stat = e.eval_of(&s);
+        let (h, n) = e.eval_parts(&s);
+        let (a, b) = (search(&s, short), search(&s, deep));
+        writeln!(out, "{} {} {} {} {} {} {} {} {}", idx, lead, exposed, sd.active, stat, n.unwrap_or(0), h, a, b).unwrap();
+        out.flush().unwrap();
+    }
+}
+
 /// `exposedmine <out.g> <max> <games.jsonl>...`: opening book of exposed-king positions for
 /// teacher games (docs/design/teacher_games_plan.md). A position an engine played from qualifies
 /// when the enemy's latest L0 board shows its king opened (its f-pawn gone, or its king off
@@ -2380,6 +2600,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
         dense: [i16; nnue::ND],
         boards: Vec<(u8, i32, Vec<u16>)>,
         rel: Vec<u16>,
+        /// Per board: threat features from the side to move's view, then the other's (NNUE_THREATS).
+        thr: Vec<(Vec<u16>, Vec<u16>)>,
     }
     let base = &args[0];
     let mut lines: Vec<String> = Vec::new();
@@ -2391,6 +2613,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     let no_check = std::env::var_os("NETDATA_NO_CHECK").is_some();
     let keep_teacher = std::env::var_os("NNUE_LABELS_KEEP").is_some();
     let quiet = std::env::var_os("NNUE_QUIET").is_some();
+    let threats = std::env::var_os("NNUE_THREATS").is_some();
     // Some(true): NEW is the teacher; Some(false): BASE is.
     let teacher_new: Option<bool> = std::env::var("NNUE_TEACHER_SIDE").ok().map(|v| match v.as_str() {
         "new" => true,
@@ -2414,6 +2637,10 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     });
     let open = |ext: &str| BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{}.{}", base, ext)).expect("create output"));
     let (mut rec, mut idx, mut brd, mut ftr, mut relf) = (open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"));
+    // Threat files (NNUE_THREATS): per board (in .brd order) u64 offset into .thr, u16 count from
+    // the side to move's view, u16 from the other's; .thr holds the u16 features.
+    let (mut tix, mut thrf) = if threats { (Some(open("tix")), Some(open("thr"))) } else { (None, None) };
+    let mut n_thr = 0u64;
     let (mut n_rec, mut n_brd, mut n_ftr, mut n_rel) = (0u64, 0u64, 0u64, 0u64);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Sample>>(256);
     std::thread::scope(|sc| {
@@ -2463,7 +2690,19 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                             .collect();
                         let mut rel = Vec::new();
                         nnue::relation_features(s, &mut rel);
-                        samples.push((Sample { head, dense, boards, rel }, stm));
+                        let thr = if threats {
+                            nnue::boards(s)
+                                .map(|bi| {
+                                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                                    nnue::threat_features(bi.board, h, stm, &mut a);
+                                    nnue::threat_features(bi.board, h, !stm, &mut b);
+                                    (a, b)
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        samples.push((Sample { head, dense, boards, rel, thr }, stm));
                     }) else {
                         continue;
                     };
@@ -2505,6 +2744,17 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     relf.write_all(&f.to_le_bytes()).unwrap();
                 }
                 n_rel += x.rel.len() as u64;
+                if let (Some(ti), Some(tf)) = (tix.as_mut(), thrf.as_mut()) {
+                    for (a, b) in &x.thr {
+                        ti.write_all(&n_thr.to_le_bytes()).unwrap();
+                        ti.write_all(&(a.len() as u16).to_le_bytes()).unwrap();
+                        ti.write_all(&(b.len() as u16).to_le_bytes()).unwrap();
+                        for f in a.iter().chain(b) {
+                            tf.write_all(&f.to_le_bytes()).unwrap();
+                        }
+                        n_thr += (a.len() + b.len()) as u64;
+                    }
+                }
                 for (role, h, own) in &x.boards {
                     brd.write_all(&(n_rec as u32).to_le_bytes()).unwrap();
                     brd.write_all(&(*role as u16 | (*h as u16) << 8).to_le_bytes()).unwrap();
@@ -2520,7 +2770,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
             }
         }
     });
-    for w in [&mut rec, &mut idx, &mut brd, &mut ftr, &mut relf] {
+    for w in [&mut rec, &mut idx, &mut brd, &mut ftr, &mut relf].into_iter().chain(tix.as_mut()).chain(thrf.as_mut()) {
         w.flush().expect("write records");
     }
     writeln!(out, "{} records, {} boards, {} board features, {} relation features ({} dense inputs) from {} games -> {}.*", n_rec, n_brd, n_ftr, n_rel, nnue::ND, lines.len(), base).unwrap();
