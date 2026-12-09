@@ -2764,9 +2764,9 @@ impl AlphaBeta {
     /// Whether a quiet physical move of `act` newly attacks the zone of an exposed enemy royal
     /// (its square and the squares next to it) on its board: one with at most one pawn of its
     /// own next to it.
-    fn king_pressure(s: &State, act: &MoveSeq) -> Vec<FullMove> {
+    fn king_pressure(s: &State, act: &MoveSeq) -> bool {
         let c = s.get_present().1;
-        act.iter().copied().filter(|m| {
+        act.iter().any(|m| {
             if m.from.tl() != m.to.tl() {
                 return false;
             }
@@ -2795,7 +2795,6 @@ impl AlphaBeta {
             };
             att(t, occ_after) & zone != 0 && att(f, occ) & zone == 0
         })
-        .collect()
     }
 
     /// Play an action generated as legal for `s`; undo with `s.unmake(mark)`.
@@ -3465,7 +3464,6 @@ impl AlphaBeta {
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
-        let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -3561,17 +3559,7 @@ impl AlphaBeta {
                     // A quiet move that newly attacks an exposed enemy royal's zone is not reduced: attacks on
                     // an exposed king are won by such moves, found only deep (site losses op7pTy,
                     // qayxss: Qh3, Bb8).
-                    let ppart = if quiet { Self::king_pressure(s, &act) } else { Vec::new() };
-                    let pressure = !ppart.is_empty();
-                    // The same pressing moves again with other moves on the other boards: reduced
-                    // like a quiet move (the first was searched in full), still never skipped.
-                    let pressure_variant = pressure && {
-                        let seen = pressure_seen.contains(&ppart);
-                        if !seen {
-                            pressure_seen.push(ppart);
-                        }
-                        seen
-                    };
+                    let pressure = quiet && Self::king_pressure(s, &act);
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -3586,7 +3574,7 @@ impl AlphaBeta {
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
                             }
-                            if pressure && !pressure_variant {
+                            if pressure {
                                 r = 0;
                             }
                             r = r.clamp(0, depth - 2);
