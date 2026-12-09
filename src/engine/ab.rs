@@ -692,6 +692,8 @@ pub struct AlphaBeta {
     board_cuts: Vec<(u64, FullMove)>,
     /// Per ply: the last evasion that failed high in quiescence (tried before building).
     qkillers: Vec<Option<MoveSeq>>,
+    /// The quiescence killer before `qkillers`' one (another action), per ply.
+    qkillers2: Vec<Option<MoveSeq>>,
     nodes: u64,
     deadline: Option<Instant>,
     node_limit: Option<u64>,
@@ -1089,6 +1091,7 @@ impl AlphaBeta {
             killers: vec![[None, None]; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
+            qkillers2: vec![None; MAX_PLY + 1],
             nodes: 0,
             deadline: None,
             node_limit: None,
@@ -3050,9 +3053,9 @@ impl AlphaBeta {
                     }
                 }
             }
-        // Then the board reply (`board_reply`): each evading board's last cutting move.
-        let mut qreply = if ply <= MAX_PLY { self.board_reply(s, ply) } else { None };
-        if let Some(r) = qreply.take()
+        // Then the earlier quiescence killer.
+        let mut qkiller2 = if ply <= MAX_PLY { self.qkillers2[ply].clone() } else { None };
+        if let Some(r) = qkiller2.take()
             && !qkiller.as_ref().is_some_and(|k| same_moves(k, &r))
             && let Some(mark) = Self::make_checked(s, &r) {
                 let v = -self.qsearch(s, ply + 1, -beta, -alpha, qd - 1, None);
@@ -3070,8 +3073,36 @@ impl AlphaBeta {
                 if v > alpha {
                     alpha = v;
                     if v >= beta {
+                        self.set_qkiller(ply, &r);
+                        return v;
+                    }
+                    self.pv_update(ply, &r);
+                }
+                qkiller2 = Some(r);
+            }
+        // Then the board reply (`board_reply`): each evading board's last cutting move.
+        let mut qreply = if ply <= MAX_PLY { self.board_reply(s, ply) } else { None };
+        if let Some(r) = qreply.take()
+            && !qkiller.as_ref().is_some_and(|k| same_moves(k, &r))
+            && !qkiller2.as_ref().is_some_and(|k| same_moves(k, &r))
+            && let Some(mark) = Self::make_checked(s, &r) {
+                let v = -self.qsearch(s, ply + 1, -beta, -alpha, qd - 1, None);
+                s.unmake(mark);
+                if self.aborted {
+                    return 0;
+                }
+                any = true;
+                tried += 1;
+                all_proven &= self.proven;
+                if v > best {
+                    best = v;
+                    best_proven = self.proven;
+                }
+                if v > alpha {
+                    alpha = v;
+                    if v >= beta {
                         if ply <= MAX_PLY {
-                            self.qkillers[ply] = Some(r.clone());
+                            self.set_qkiller(ply, &r);
                         }
                         return v;
                     }
@@ -3128,6 +3159,10 @@ impl AlphaBeta {
                     qreply = None;
                     continue;
                 }
+                if qkiller2.as_ref().is_some_and(|r| same_moves(r, &act)) {
+                    qkiller2 = None;
+                    continue;
+                }
                 any = true;
                 tried += 1;
                 let mark = Self::make(s, &act);
@@ -3144,7 +3179,7 @@ impl AlphaBeta {
                         alpha = v;
                         if v >= beta {
                             if ply <= MAX_PLY {
-                                self.qkillers[ply] = Some(act.clone());
+                                self.set_qkiller(ply, &act);
                             }
                             self.remember_boards(s, &act);
                             break;
@@ -3851,6 +3886,14 @@ impl AlphaBeta {
         }
     }
 
+    /// `act` cut at an in-check quiescence node at `ply`: the killer there, the old one second.
+    fn set_qkiller(&mut self, ply: usize, act: &MoveSeq) {
+        if ply > MAX_PLY || self.qkillers[ply].as_ref().is_some_and(|k| same_moves(k, act)) {
+            return;
+        }
+        self.qkillers2[ply] = self.qkillers[ply].replace(act.clone());
+    }
+
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         self.remember_boards(s, act);
         if Self::is_tactical(s, act) {
@@ -4303,6 +4346,7 @@ impl AlphaBeta {
             *k = [None, None];
         }
         self.qkillers.iter_mut().for_each(|k| *k = None);
+        self.qkillers2.iter_mut().for_each(|k| *k = None);
     }
 
     /// Search `root` and return the action to play. With `Threads` above 1 this is Lazy SMP:
