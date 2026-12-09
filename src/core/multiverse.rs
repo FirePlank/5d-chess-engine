@@ -389,6 +389,22 @@ impl Multiverse {
     pub fn hash(&self) -> u64 {
         self.hash
     }
+    /// XOR of the keys of the boards after half-turn `pv` (the present's): the boards ahead
+    /// of the present, which nobody has to play yet. 0 when there are none.
+    pub fn future_keys(&self, pv: i32) -> u64 {
+        let mut h = 0;
+        for tl in &self.lines {
+            let n = tl.keys.len() as i32;
+            if n == 0 || tl.start + n - 1 <= pv {
+                continue;
+            }
+            let from = (pv + 1 - tl.start).max(0) as usize;
+            for k in &tl.keys[from..] {
+                h ^= k;
+            }
+        }
+        h
+    }
     /// XOR of the `board_key` of every timeline's last board and of where each timeline starts
     /// (so variants that begin with different numbers of boards stay apart): the boards in
     /// play, whatever move order (earlier boards) led to them.
