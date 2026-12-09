@@ -69,7 +69,6 @@ const SING_MARGIN: i32 = 100;
 const SING_LINE_CAP: u8 = 3;
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
-const LMR_MIN_INDEX_MULTI: usize = 2;
 /// Board-rank pruning (`board_ranks`): from this many actions searched, a quiet action that
 /// plays two or more boards and gives no check is skipped at non-PV nodes when the ranks of
 /// its moves in their boards' orders sum to this much per board or more. (Measured at
@@ -3479,9 +3478,6 @@ impl AlphaBeta {
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
-        // With several boards to move, reductions start earlier: such nodes have many times the
-        // actions, and the best comes first (80% of multi-board cutoffs on the first action).
-        let lmr_index = if s.get_timeline_status().mandatory.len() >= 2 { LMR_MIN_INDEX_MULTI } else { LMR_MIN_INDEX };
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
         let outcome: Option<i32> = 'search: {
             while !exhausted {
@@ -3594,7 +3590,7 @@ impl AlphaBeta {
                     let mut child_check = None;
                     // Checking actions are not reduced: mating lines run through them. Nor is any
                     // action at a mate threat (see `threat`).
-                    if !threat && depth >= LMR_MIN_DEPTH && searched >= lmr_index && reducible {
+                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && reducible {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
                         if !ic || check_variant {
