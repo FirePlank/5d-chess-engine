@@ -3050,35 +3050,6 @@ impl AlphaBeta {
                     }
                 }
             }
-        // Then the board reply (`board_reply`): each evading board's last cutting move.
-        let mut qreply = if ply <= MAX_PLY { self.board_reply(s, ply) } else { None };
-        if let Some(r) = qreply.take()
-            && !qkiller.as_ref().is_some_and(|k| same_moves(k, &r))
-            && let Some(mark) = Self::make_checked(s, &r) {
-                let v = -self.qsearch(s, ply + 1, -beta, -alpha, qd - 1, None);
-                s.unmake(mark);
-                if self.aborted {
-                    return 0;
-                }
-                any = true;
-                tried += 1;
-                all_proven &= self.proven;
-                if v > best {
-                    best = v;
-                    best_proven = self.proven;
-                }
-                if v > alpha {
-                    alpha = v;
-                    if v >= beta {
-                        if ply <= MAX_PLY {
-                            self.qkillers[ply] = Some(r.clone());
-                        }
-                        return v;
-                    }
-                    self.pv_update(ply, &r);
-                }
-                qreply = Some(r);
-            }
         // Search the evasions.
         let mut nb = self.bufs.pop().unwrap_or_default();
         {
@@ -3124,10 +3095,6 @@ impl AlphaBeta {
                     qkiller = None;
                     continue;
                 }
-                if qreply.as_ref().is_some_and(|r| same_moves(r, &act)) {
-                    qreply = None;
-                    continue;
-                }
                 any = true;
                 tried += 1;
                 let mark = Self::make(s, &act);
@@ -3146,7 +3113,6 @@ impl AlphaBeta {
                             if ply <= MAX_PLY {
                                 self.qkillers[ply] = Some(act.clone());
                             }
-                            self.remember_boards(s, &act);
                             break;
                         }
                         self.pv_update(ply, &act);
@@ -3840,8 +3806,7 @@ impl AlphaBeta {
         true
     }
 
-    /// Each semimove of `act` as the reply on the board it leaves (`board_cuts`).
-    fn remember_boards(&mut self, s: &State, act: &MoveSeq) {
+    fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         let player = s.get_present().1;
         for m in act {
             if let Some(b) = s.get_board_ptr(m.from.l(), m.from.t(), player) {
@@ -3849,10 +3814,6 @@ impl AlphaBeta {
                 self.board_cuts[k as usize & (BOARD_CUTS - 1)] = (k, *m);
             }
         }
-    }
-
-    fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
-        self.remember_boards(s, act);
         if Self::is_tactical(s, act) {
             return;
         }
