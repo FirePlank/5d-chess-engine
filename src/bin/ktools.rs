@@ -1178,6 +1178,7 @@ fn main() {
         "biasmine" => biasmine(&args[2..], &mut out),
         "biasprobe" => biasprobe(&args[2..], &mut out),
         "branchgen" => branchgen(&args[2..], &mut out),
+        "sacgen" => sacgen(&args[2..], &mut out),
         "tactics" => tactics(
             args.get(2).map(|s| s.as_str()).unwrap_or("data/tactics.g"),
             args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2000),
@@ -2306,6 +2307,112 @@ fn branchgen(args: &[String], out: &mut impl Write) {
         }
     });
     writeln!(out, "{} records from {} games -> {}", count.into_inner(), lines.len(), args[0]).unwrap();
+}
+
+/// `sacgen <out.jsonl> <plies> <nodes> <per_game> <games.jsonl>...`: positions around king-side
+/// travel sacrifices, for deep relabelling (`labelrun`). In every position of each game where
+/// the side to move has an exposure travel (`sac::exposure_travels`, any turn: a queen or bishop
+/// travelling onto a square next to an enemy royal on a past board, capturing or checking) that
+/// is a legal action on its own, up to `per_game` of them (spread by a per-game seed) are
+/// played, followed by `plies` engine actions of `nodes` nodes (+-30%). Each is written as a
+/// `labelpick` record: the game's actions up to there as opening, the sacrifice and the engine
+/// actions as the record's actions (no scores), and `label_plies` = the position before the
+/// sacrifice and every position from the reply on (the static evaluation misjudges these by
+/// pawns; a deep search does not).
+fn sacgen(args: &[String], out: &mut impl Write) {
+    use kairos::core::action::ExtMove;
+    use kairos::core::variants::{apply_uci_moves, position_from_uci};
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::Limits;
+    let (plies, nodes, per_game): (usize, u64, usize) = (args[1].parse().expect("plies"), args[2].parse().expect("nodes"), args[3].parse().expect("per_game"));
+    let mut lines: Vec<String> = Vec::new();
+    for f in &args[4..] {
+        lines.extend(std::fs::read_to_string(f).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from));
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let sink = std::sync::Mutex::new(std::fs::File::create(&args[0]).expect("create output"));
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            let (lines, next, sink, count) = (&lines, &next, &sink, &count);
+            std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn_scoped(sc, move || loop {
+                    let g = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(line) = lines.get(g) else { break };
+                    let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+                    let Ok(mut s) = position_from_uci(pos) else { continue };
+                    let acts: Vec<&str> = moves.split(" submit").map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+                    let mut z = (g as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+                    let mut rnd = move || {
+                        z ^= z << 13;
+                        z ^= z >> 7;
+                        z ^= z << 17;
+                        z
+                    };
+                    // (random key, actions played before, the position, the sacrifice's text, the position after it)
+                    let mut cands: Vec<(u64, usize, String, State)> = Vec::new();
+                    for (i, a) in acts.iter().enumerate() {
+                        for fm in kairos::engine::sac::exposure_travels(&s, i32::MAX) {
+                            let mut b = s.clone();
+                            let Some(em) = b.normalize_promotion(ExtMove::new(fm, kairos::core::piece::NO_PIECE)) else { continue };
+                            let text = em.lan(&b);
+                            if b.apply_ext::<false>(em) && b.submit::<false>() && !b.royal_capturable(b.get_present().1) {
+                                cands.push((rnd(), i, text, b));
+                            }
+                        }
+                        if apply_uci_moves(&mut s, &format!("{} submit", a)).is_err() {
+                            break;
+                        }
+                    }
+                    cands.sort_by_key(|c| c.0);
+                    let mut recs: Vec<String> = Vec::new();
+                    let mut e = AlphaBeta::new();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    for (_, i, sac, mut b) in cands.into_iter().take(per_game) {
+                        let prefix: String = acts[..i].iter().map(|x| format!("{} submit ", x)).collect();
+                        let mut bm = format!("{} submit ", sac);
+                        let mut n_act = 1;
+                        for _ in 0..plies {
+                            let n = nodes * (70 + rnd() % 61) / 100;
+                            e.new_game();
+                            let Some(act) = e.find_best_move(&b, &Limits { nodes: Some(n), ..Default::default() }, &stop, &mut |_| {}) else { break };
+                            let mut text = String::new();
+                            let mut ok = true;
+                            for em in act.moves() {
+                                text += &em.lan(&b);
+                                text.push(' ');
+                                let Some(nm) = b.normalize_promotion(*em) else { ok = false; break };
+                                b.apply_ext::<false>(nm);
+                            }
+                            if !ok || !b.submit::<false>() {
+                                break;
+                            }
+                            bm += &format!("{}submit ", text);
+                            n_act += 1;
+                        }
+                        // Position 2 (the reply to the sacrifice) is in check more often than not.
+                        if n_act < 3 {
+                            continue;
+                        }
+                        let label: Vec<String> = std::iter::once(1).chain(3..=n_act).map(|p| p.to_string()).collect();
+                        recs.push(format!(
+                            "{{\"game\": \"{}s{}\", \"new_first\": true, \"score\": 0.5, \"reason\": \"action limit\", \"actions\": {}, \"evals\": [{}], \"position\": \"{}\", \"moves\": \"{}{}\",\"label_plies\":[{}]}}",
+                            g, i, n_act, vec!["null"; n_act].join(","), esc(pos), prefix, bm.trim_end(), label.join(",")
+                        ));
+                    }
+                    let mut f = sink.lock().unwrap();
+                    for r in &recs {
+                        writeln!(f, "{}", r).unwrap();
+                    }
+                    count.fetch_add(recs.len(), std::sync::atomic::Ordering::Relaxed);
+                })
+                .unwrap();
+        }
+    });
+    writeln!(out, "{} sacrifice lines from {} games -> {}", count.into_inner(), lines.len(), args[0]).unwrap();
 }
 
 /// `biasprobe <file.g> <short nodes> <deep nodes>`: per G line, from the side to move's view:
