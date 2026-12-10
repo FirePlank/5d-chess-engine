@@ -3650,9 +3650,8 @@ impl AlphaBeta {
                             if self.cutoff_cnt[ply + 1] > 2 {
                                 r += 1;
                             }
-                            // (One ply where earlier actions keep being refuted.)
                             if pressure && !pressure_variant {
-                                r = refuted as i32;
+                                r = 0;
                             }
                             r = r.clamp(0, depth - 2);
                         }
