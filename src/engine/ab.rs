@@ -3645,7 +3645,9 @@ impl AlphaBeta {
                     // refuted (see `cutoff_cnt`): at 2+ boards these are the largest class of
                     // late actions searched at full depth.
                     let refuted = self.cutoff_cnt[ply + 1] > 2;
-                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || refuted) {
+                    // (Or the capture comes very late: past twice the LMR index.)
+                    let late_tactic = refuted || searched >= 2 * LMR_MIN_INDEX;
+                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || late_tactic) {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
                         if !reducible {
