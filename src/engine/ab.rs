@@ -772,8 +772,6 @@ pub struct AlphaBeta {
     pv_lens: Vec<usize>,
     /// Per ply of the line being searched: 1 where that node was extended for a mate threat.
     threat_ext: Vec<u8>,
-    /// Fail highs at each ply since the parent's move loop began (Stockfish's `cutoffCnt`).
-    cutoff_cnt: Vec<u32>,
 }
 
 // The raw stop and node-count pointers are only dereferenced during a search, while what
@@ -1133,7 +1131,6 @@ impl AlphaBeta {
             pv_rows: vec![Vec::new(); MAX_PLY + 2],
             pv_lens: vec![0; MAX_PLY + 2],
             threat_ext: vec![0; MAX_PLY + 2],
-            cutoff_cnt: vec![0; MAX_PLY + 3],
         }
     }
 
@@ -3289,7 +3286,6 @@ impl AlphaBeta {
         // along a line): the defence has to be found here, not an iteration later.
         let mut threat = false;
         self.threat_ext[ply] = 0;
-        self.cutoff_cnt[ply + 1] = 0;
         if !pv && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
@@ -3637,11 +3633,6 @@ impl AlphaBeta {
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
                             }
-                            // Earlier actions here were mostly refuted (their replies cut):
-                            // a late one likely is too.
-                            if self.cutoff_cnt[ply + 1] > 2 {
-                                r += 1;
-                            }
                             if pressure && !pressure_variant {
                                 r = 0;
                             }
@@ -3861,7 +3852,6 @@ impl AlphaBeta {
     }
 
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
-        self.cutoff_cnt[ply] += 1;
         self.remember_boards(s, act);
         if Self::is_tactical(s, act) {
             return;
