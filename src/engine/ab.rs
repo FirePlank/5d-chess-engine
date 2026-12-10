@@ -4583,9 +4583,6 @@ impl AlphaBeta {
         // History carries over between searches at half weight: the last move's statistics
         // still order this one, but this search's own cutoffs soon outweigh them.
         self.history.iter_mut().for_each(|h| *h /= 2);
-        // The boards' remembered cutting moves are this game's last positions': cleared, since
-        // the present has moved on and a stale reply is tried first on boards that recur.
-        self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         self.cap_history.iter_mut().for_each(|h| *h /= 2);
         self.cont_history.iter_mut().for_each(|h| *h /= 2);
     }
