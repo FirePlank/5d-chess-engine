@@ -3338,7 +3338,8 @@ impl AlphaBeta {
         let (mut best_proven, mut all_proven) = (false, true);
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
-            if pv { base * PV_CAP_MULT } else { base }
+            // (A node on a PV once, `tt_pv`: half the PV node's widening.)
+            if pv { base * PV_CAP_MULT } else if tt_pv { base * PV_CAP_MULT / 2 } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
         // a mated score made of the actions the cap let in claims mates the side to move
