@@ -3265,13 +3265,27 @@ impl AlphaBeta {
                     Bound::Empty => false,
                 };
                 if cut {
-                    return Ok((sc, e.proven));
+                    // A fail high's action, credited below as a searched cutoff would be.
+                    let credit = (sc >= beta && !e.action.is_empty()).then(|| e.action.clone());
+                    return Ok((sc, e.proven, credit));
                 }
             }
             Err(if e.action.is_empty() { None } else { Some(e.action.clone()) })
         });
         match probe {
-            Some(Ok((sc, proven))) => {
+            Some(Ok((sc, proven, credit))) => {
+                // (Stockfish updates the quiet stats of a TT move that cuts.) Only a legal
+                // action here: the entry may be another position's with the same key.
+                if let Some(a) = credit
+                    && ply <= MAX_PLY
+                    && let Some(mark) = Self::make_checked(s, &a)
+                {
+                    s.unmake(mark);
+                    // (Not a refutation found by search: `cutoff_cnt` counts only those.)
+                    let cnt = self.cutoff_cnt[ply];
+                    self.on_cutoff(s, &a, depth, ply);
+                    self.cutoff_cnt[ply] = cnt;
+                }
                 self.proven = proven;
                 return sc;
             }
