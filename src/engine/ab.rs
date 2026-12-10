@@ -57,6 +57,8 @@ const QCAP: usize = 4;
 /// travel): actions looked at in node order, and searched.
 const QT_GEN: usize = 8;
 const QT_CAP: usize = 2;
+/// Mean butterfly history per move below which a late quiet action is reduced a ply more.
+const HIST_BAD: i32 = -4000;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -3813,6 +3815,10 @@ impl AlphaBeta {
                         }
                         seen
                     };
+                    // Its moves' mean butterfly history (read before the action is made): a quiet
+                    // action whose moves keep failing elsewhere is reduced a ply more (Stockfish's
+                    // statScore, bad side only).
+                    let bad_history = quiet && !pv && act.iter().map(|m| self.history[history_index(s, m)]).sum::<i32>() < HIST_BAD * act.len() as i32;
                     self.prev_keys[ply] = action_key(s, &act);
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -3839,6 +3845,9 @@ impl AlphaBeta {
                             // Earlier actions here were mostly refuted (their replies cut):
                             // a late one likely is too.
                             if self.cutoff_cnt[ply + 1] > 2 {
+                                r += 1;
+                            }
+                            if bad_history {
                                 r += 1;
                             }
                             if pressure && !pressure_variant {
