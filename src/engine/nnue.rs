@@ -3,10 +3,8 @@
 //! Every timeline's latest board is encoded alone by a shared network: its pieces as sparse
 //! features (kind x own/enemy x square, from one colour's view) summed into an accumulator, seen
 //! from both colours, then compressed to a small board embedding. The embeddings are summed per
-//! board role (must play, may play, opponent's, inactive), and with `pool_max` also maximized
-//! elementwise per role (a mate on any one board loses, and a sum dilutes that board among the
-//! rest); a small head reads those, the role counts and dense "bridge" inputs: the handcrafted
-//! evaluation's per-side counts
+//! board role (must play, may play, opponent's, inactive) and a small head reads those sums, the
+//! role counts and dense "bridge" inputs: the handcrafted evaluation's per-side counts
 //! (`hce::Sides`, unweighted), which carry what history does to travel and royal danger until a
 //! learned relation channel replaces them. The HCE score itself is not an input.
 //!
@@ -16,11 +14,6 @@
 //! weights after the first layer i8 at scale 64. Boards are cached by contents with both views'
 //! accumulators; a board missing from the cache is updated from its predecessor on the same
 //! timeline (a move changes a few squares) when that one is cached.
-//!
-//! Optional extra first-layer rows (`KNNUE005`), summed into the same accumulators: king-zone
-//! features (`zone_features`) and threat features (`threat_features`), both relative to each
-//! view's own royals. An update recomputes them only when a changed square lies near a royal
-//! (within reach of its zone), and then applies only the rows that differ.
 
 use super::hce::{self, Sides};
 use crate::core::bitboard::*;
@@ -59,7 +52,7 @@ const MAX_ACC: usize = 512;
 const MAX_EMB: usize = 64;
 const MAX_HIDDEN: usize = 64;
 const MAX_RACC: usize = 128;
-const MAX_INPUTS: usize = 2 * ROLES * MAX_EMB + ROLES + MAX_RACC + ND;
+const MAX_INPUTS: usize = ROLES * MAX_EMB + ROLES + MAX_RACC + ND;
 /// Activation of 1.0, and the weight scale after the first layer (a shift of `SHIFT`).
 pub const ONE: i32 = 127;
 pub const SHIFT: u32 = 6;
@@ -275,124 +268,7 @@ pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
     }
 }
 
-/// King-zone features of a board from colour `view`'s side (`scripts/nnue/train.py --zone`,
-/// docs/design/king_aware_nnue.md option A): for each of the view's own royals (king, royal
-/// queen) and each in-board square within 2 files and 2 ranks of it, (kind, own/enemy, offset,
-/// royal rank class) for a piece there or (offset, rank class) for no piece; a board without an
-/// own royal has the one "kingless" feature instead. Offsets and ranks in the view's orientation.
-pub const NZ: usize = KINDS.len() * 2 * 25 * 3 + 25 * 3 + 1;
-const NZ_EMPTY: usize = KINDS.len() * 2 * 25 * 3;
-
-/// (kind * 2 + own/enemy) of the piece on `sq` from `view`'s side, as its board feature has it.
-#[inline]
-fn piece_code(b: &Board, view: bool, sq: i32) -> Option<usize> {
-    let z = pmask(sq);
-    if (b.white() | b.black()) & !b.wall() & z == 0 {
-        return None;
-    }
-    let k = kind_index(b.kind(sq))?;
-    Some(k * 2 + ((b.white() & z == 0) != view) as usize)
-}
-
-/// The king-zone features (see `NZ`) of board `b` (height `h`) for `view`, appended to `out`.
-pub fn zone_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
-    let own = b.friendly(view) & !b.wall();
-    let mut any = false;
-    for r in marked_pos(b.royal() & own) {
-        let k = b.kind(r);
-        if k != KING_W && k != ROYAL_QUEEN_W {
-            continue;
-        }
-        any = true;
-        let (vr, c) = (if view { h - 1 - (r >> 3) } else { r >> 3 }, r & 7);
-        let rc = vr.min(2) as usize;
-        for dy in -2..=2 {
-            let rr = vr + dy;
-            if rr < 0 || rr >= h {
-                continue;
-            }
-            let row = 8 * if view { h - 1 - rr } else { rr };
-            for dx in -2..=2 {
-                let cc = c + dx;
-                if !(0..8).contains(&cc) {
-                    continue;
-                }
-                let off = ((dy + 2) * 5 + dx + 2) as usize;
-                out.push(match piece_code(b, view, row + cc) {
-                    Some(code) => (code * 25 + off) * 3 + rc,
-                    None => NZ_EMPTY + off * 3 + rc,
-                } as u16);
-            }
-        }
-    }
-    if !any {
-        out.push((NZ - 1) as u16);
-    }
-}
-
-/// The king-zone features of a board of height `h` from its board features `feats` (one view):
-/// `zone_features` as the trainer derives them from an export.
-pub fn zone_from_features(feats: &[u16], h: i32, out: &mut Vec<u16>) {
-    let mut grid = [u8::MAX; 64];
-    for &f in feats {
-        if (f as usize) < KINDS.len() * 128 {
-            grid[(f & 63) as usize] = (f >> 6) as u8;
-        }
-    }
-    let mut any = false;
-    for &f in feats {
-        let (code, sq) = ((f >> 6) as usize, (f & 63) as i32);
-        if (f as usize) >= KINDS.len() * 128 || code & 1 != 0 || (code >> 1 != 0 && code >> 1 != 10) {
-            continue;
-        }
-        any = true;
-        let (r, c) = (sq >> 3, sq & 7);
-        let rc = r.min(2) as usize;
-        for off in 0..25 {
-            let (rr, cc) = (r + off / 5 - 2, c + off % 5 - 2);
-            if rr < 0 || rr >= h || !(0..8).contains(&cc) {
-                continue;
-            }
-            let off = off as usize;
-            let g = grid[(rr * 8 + cc) as usize];
-            out.push(if g != u8::MAX { (g as usize * 25 + off) * 3 + rc } else { NZ_EMPTY + off * 3 + rc } as u16);
-        }
-    }
-    if !any {
-        out.push((NZ - 1) as u16);
-    }
-}
-
-/// For each square, the squares whose contents can change the king-zone features of a royal
-/// there (within 2 files and ranks), and those that can change its threat features: anything
-/// that attacks its square or a neighbour on an empty board, the squares between included.
-fn reach() -> &'static [[Bitboard; 64]; 2] {
-    static R: std::sync::OnceLock<[[Bitboard; 64]; 2]> = std::sync::OnceLock::new();
-    R.get_or_init(|| {
-        let mut r = [[0; 64]; 2];
-        for sq in 0..64i32 {
-            for d in 0..64i32 {
-                let (fx, fy) = (((d & 7) - (sq & 7)).abs(), ((d >> 3) - (sq >> 3)).abs());
-                if fx <= 2 && fy <= 2 {
-                    r[0][sq as usize] |= pmask(d);
-                }
-                if fx <= 1 && fy <= 1 {
-                    r[1][sq as usize] |= pmask(d) | king_attack(d) | knight_attack(d) | rook_attack(d, 0) | bishop_attack(d, 0);
-                }
-            }
-        }
-        r
-    })
-}
-
 const MAGIC: &[u8; 8] = b"KNNUE003";
-/// The same layout, the head also reading each role's maxima (`pool_max`).
-const MAGIC_MAX: &[u8; 8] = b"KNNUE004";
-/// A flags word after the header (`FLAG_*`), and the extra first-layer rows after `ft_b`.
-const MAGIC_EXT: &[u8; 8] = b"KNNUE005";
-const FLAG_POOL_MAX: u32 = 1;
-const FLAG_ZONE: u32 = 2;
-const FLAG_THREATS: u32 = 4;
 
 static EMBEDDED: std::sync::OnceLock<Option<std::sync::Arc<Model>>> = std::sync::OnceLock::new();
 
@@ -411,19 +287,9 @@ pub struct Model {
     pub racc: usize,
     /// Whether the head reads the dense bridge inputs (else they are 0 and never computed).
     pub use_dense: bool,
-    /// Whether the head also reads each role's elementwise max of its boards' embeddings, after
-    /// their sums.
-    pub pool_max: bool,
-    /// Whether the first layer has king-zone rows (`zone_features`) and threat rows
-    /// (`threat_features`).
-    pub zone: bool,
-    pub threats: bool,
     /// [NB][acc] at scale `ONE`, and its bias.
     ft_w: Vec<i16>,
     ft_b: Vec<i16>,
-    /// The extra rows at scale `ONE`: [NZ] zone rows when `zone`, then [NT] threat rows when
-    /// `threats` (an extra feature indexes this table: threat f is row `NZ` + f after zone rows).
-    ext_w: Vec<i16>,
     /// [2 * acc][emb] (input-major) at scale 64; bias at `ONE` * 64.
     l2_w: Vec<i8>,
     l2_b: Vec<i32>,
@@ -453,48 +319,24 @@ fn shr_round(x: i64, bits: u32) -> i64 {
 }
 
 impl Model {
-    /// Head inputs: pooled embeddings per role (sums, then maxima with `pool_max`), role counts,
-    /// relation activations, dense inputs.
+    /// Head inputs: pooled embeddings per role, role counts, relation activations, dense inputs.
     pub fn head_inputs(&self) -> usize {
-        Self::inputs(self.emb, self.racc, self.pool_max)
-    }
-
-    fn inputs(emb: usize, racc: usize, pool_max: bool) -> usize {
-        ROLES * emb * (1 + pool_max as usize) + ROLES + racc + ND
-    }
-
-    /// Rows of the extra table (`ext_w`).
-    fn ext_rows(zone: bool, threats: bool) -> usize {
-        zone as usize * NZ + threats as usize * NT
-    }
-
-    fn flags(&self) -> u32 {
-        (if self.pool_max { FLAG_POOL_MAX } else { 0 }) | (if self.zone { FLAG_ZONE } else { 0 }) | (if self.threats { FLAG_THREATS } else { 0 })
+        ROLES * self.emb + ROLES + self.racc + ND
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
-        let magic = bytes.get(..8);
-        if bytes.len() < 44 || (magic != Some(MAGIC) && magic != Some(MAGIC_MAX) && magic != Some(MAGIC_EXT)) {
-            return Err("not a kairos NNUE file (KNNUE003-005)".into());
+        if bytes.len() < 44 || &bytes[..8] != MAGIC {
+            return Err("not a kairos NNUE file (KNNUE003)".into());
         }
         let u = |i: usize| u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
         let (nb, acc, emb, roles, nd, hidden, nr, racc, use_dense) = (u(0), u(1), u(2), u(3), u(4), u(5), u(6), u(7), u(8) != 0);
-        let (flags, header) = match magic {
-            Some(m) if m == MAGIC_EXT => (bytes.get(44..48).map(|b| u32::from_le_bytes(b.try_into().unwrap())).ok_or("truncated NNUE file")?, 48),
-            Some(m) if m == MAGIC_MAX => (FLAG_POOL_MAX, 44),
-            _ => (0, 44),
-        };
-        if flags & !(FLAG_POOL_MAX | FLAG_ZONE | FLAG_THREATS) != 0 {
-            return Err(format!("unknown NNUE flags {:#x}", flags));
-        }
-        let (pool_max, zone, threats) = (flags & FLAG_POOL_MAX != 0, flags & FLAG_ZONE != 0, flags & FLAG_THREATS != 0);
         if nb != NB || roles != ROLES || nd != ND || nr != NR {
             return Err(format!("feature layout {}x{}x{}x{} differs from the engine's {}x{}x{}x{}", nb, roles, nd, nr, NB, ROLES, ND, NR));
         }
         if acc > MAX_ACC || emb > MAX_EMB || hidden > MAX_HIDDEN || racc > MAX_RACC || acc % 2 != 0 || emb % 8 != 0 || hidden % 8 != 0 || racc % 2 != 0 || acc * emb * hidden == 0 {
             return Err(format!("layers {}x{}x{}x{}: need even, multiples of 8, at most {}x{}x{}x{}", acc, emb, hidden, racc, MAX_ACC, MAX_EMB, MAX_HIDDEN, MAX_RACC));
         }
-        let mut at = header;
+        let mut at = 44;
         let mut take = |n: usize| -> Result<&[u8], String> {
             let r = bytes.get(at..at + n).ok_or("truncated NNUE file")?;
             at += n;
@@ -503,10 +345,9 @@ impl Model {
         let i16s = |b: &[u8]| b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
         let i32s = |b: &[u8]| b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
         let i8s = |b: &[u8]| b.iter().map(|&x| x as i8).collect::<Vec<_>>();
-        let inputs = Self::inputs(emb, racc, pool_max);
+        let inputs = ROLES * emb + ROLES + racc + ND;
         let ft_w = i16s(take(2 * NB * acc)?);
         let ft_b = i16s(take(2 * acc)?);
-        let ext_w = i16s(take(2 * Self::ext_rows(zone, threats) * acc)?);
         let l2_w = i8s(take(2 * acc * emb)?);
         let l2_b = i32s(take(4 * emb)?);
         let rel_w = i16s(take(2 * NR * racc)?);
@@ -519,9 +360,7 @@ impl Model {
         if at != bytes.len() {
             return Err("trailing data in NNUE file".into());
         }
-        // No accumulator can leave i16: the bias plus the largest weights of a full board. (The
-        // extra rows are not bounded here: their sums wrap, so such a net is exact only while
-        // its totals fit, which the trainer's reference `train.py --parity` asserts.)
+        // No accumulator can leave i16: the bias plus the largest weights of a full board.
         for j in 0..acc {
             let mut col: Vec<i32> = (0..NB).map(|f| (ft_w[f * acc + j] as i32).abs()).collect();
             col.sort_unstable_by(|a, b| b.cmp(a));
@@ -530,19 +369,15 @@ impl Model {
                 return Err(format!("accumulator {} can reach {}, past i16", j, bound));
             }
         }
-        Ok(Model { acc, emb, hidden, racc, use_dense, pool_max, zone, threats, ft_w, ft_b, ext_w, l2_w, l2_b, rel_w, rel_b, dense_m, head_w, head_b, out_w, out_b: tail[0], out_q: tail[1], l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
+        Ok(Model { acc, emb, hidden, racc, use_dense, ft_w, ft_b, l2_w, l2_b, rel_w, rel_b, dense_m, head_w, head_b, out_w, out_b: tail[0], out_q: tail[1], l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let flags = self.flags();
-        let mut b = if flags == 0 { MAGIC } else { MAGIC_EXT }.to_vec();
+        let mut b = MAGIC.to_vec();
         for v in [NB, self.acc, self.emb, ROLES, ND, self.hidden, NR, self.racc, self.use_dense as usize] {
             b.extend_from_slice(&(v as u32).to_le_bytes());
         }
-        if flags != 0 {
-            b.extend_from_slice(&flags.to_le_bytes());
-        }
-        self.ft_w.iter().chain(&self.ft_b).chain(&self.ext_w).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
+        self.ft_w.iter().chain(&self.ft_b).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.l2_w.iter().for_each(|x| b.push(*x as u8));
         self.l2_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.rel_w.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
@@ -554,12 +389,6 @@ impl Model {
 
     /// A model with pseudo-random weights (tests and the speed-cost measurement).
     pub fn random(acc: usize, emb: usize, hidden: usize, racc: usize, use_dense: bool, seed: u64) -> Model {
-        Self::random_with(acc, emb, hidden, racc, use_dense, 0, seed)
-    }
-
-    /// The same with `FLAG_*` `flags` (1: max pooling, 2: zone rows, 4: threat rows).
-    pub fn random_with(acc: usize, emb: usize, hidden: usize, racc: usize, use_dense: bool, flags: u32, seed: u64) -> Model {
-        let (pool_max, zone, threats) = (flags & FLAG_POOL_MAX != 0, flags & FLAG_ZONE != 0, flags & FLAG_THREATS != 0);
         let mut z = seed;
         let mut r = move |lo: i32, hi: i32| -> i32 {
             z = z.wrapping_add(0x9e3779b97f4a7c15);
@@ -568,19 +397,15 @@ impl Model {
             x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
             lo + ((x >> 33) % (hi - lo + 1) as u64) as i32
         };
-        let inputs = Self::inputs(emb, racc, pool_max);
+        let inputs = ROLES * emb + ROLES + racc + ND;
         Model {
             acc,
             emb,
             hidden,
             racc,
             use_dense,
-            pool_max,
-            zone,
-            threats,
             ft_w: (0..NB * acc).map(|_| r(-24, 24) as i16).collect(),
             ft_b: (0..acc).map(|_| r(-40, 80) as i16).collect(),
-            ext_w: (0..Self::ext_rows(zone, threats) * acc).map(|_| r(-24, 24) as i16).collect(),
             l2_w: (0..2 * acc * emb).map(|_| r(-40, 40) as i8).collect(),
             l2_b: (0..emb).map(|_| r(-2000, 4000)).collect(),
             rel_w: (0..NR * racc).map(|_| r(-60, 60) as i16).collect(),
@@ -615,68 +440,11 @@ impl Model {
         self
     }
 
-    /// `acc` from scratch: the bias plus the rows of `feats` and the extra rows of `ext`.
-    fn refresh(&self, feats: &[u16], ext: &[u16], acc: &mut [i16]) {
+    /// `acc` from scratch: the bias plus the rows of `feats`.
+    fn refresh(&self, feats: &[u16], acc: &mut [i16]) {
         acc.copy_from_slice(&self.ft_b);
         for &f in feats {
             self.add_row(f, acc);
-        }
-        for &f in ext {
-            Self::add(&self.ext_w[f as usize * self.acc..(f as usize + 1) * self.acc], acc);
-        }
-    }
-
-    #[inline]
-    fn add(row: &[i16], acc: &mut [i16]) {
-        for (a, w) in acc.iter_mut().zip(row) {
-            *a = a.wrapping_add(*w);
-        }
-    }
-
-    #[inline]
-    fn sub(row: &[i16], acc: &mut [i16]) {
-        for (a, w) in acc.iter_mut().zip(row) {
-            *a = a.wrapping_sub(*w);
-        }
-    }
-
-    /// Whether the model has extra first-layer rows.
-    #[inline]
-    fn has_ext(&self) -> bool {
-        self.zone || self.threats
-    }
-
-    /// The extra features (rows of `ext_w`) of board `b` (height `h`) for `view`, appended to
-    /// `out`: zone features when `zone`, threat features when `threats`.
-    pub fn ext_features(&self, b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
-        self.ext_part(b, h, view, true, out);
-        self.ext_part(b, h, view, false, out);
-    }
-
-    /// The zone part (`zone_part`) or the threat part of `ext_features`.
-    fn ext_part(&self, b: &Board, h: i32, view: bool, zone_part: bool, out: &mut Vec<u16>) {
-        if zone_part {
-            if self.zone {
-                zone_features(b, h, view, out);
-            }
-        } else if self.threats {
-            let at = out.len();
-            threat_features(b, h, view, out);
-            if self.zone {
-                out[at..].iter_mut().for_each(|f| *f += NZ as u16);
-            }
-        }
-    }
-
-    /// Extra features as exported (zone features `zone`, threat features `thr`, each from 0) as
-    /// rows of `ext_w`, appended to `out`.
-    pub fn ext_rows_of(&self, zone: &[u16], thr: &[u16], out: &mut Vec<u16>) {
-        if self.zone {
-            out.extend_from_slice(zone);
-        }
-        if self.threats {
-            let o = if self.zone { NZ as u16 } else { 0 };
-            out.extend(thr.iter().map(|&f| f + o));
         }
     }
 
@@ -697,21 +465,17 @@ impl Model {
     }
 
     /// Both views' accumulators of `b` (white's view, then black's) from scratch.
-    fn refresh_board(&self, b: &Board, h: i32, acc: &mut [i16], scratch: &mut Scratch) {
+    fn refresh_board(&self, b: &Board, h: i32, acc: &mut [i16]) {
         let mut f = [0u16; MAX_BOARD_FEATURES];
         for v in 0..2 {
             let n = board_features(b, h, v == 1, &mut f);
-            scratch.new.clear();
-            if self.has_ext() {
-                self.ext_features(b, h, v == 1, &mut scratch.new);
-            }
-            self.refresh(&f[..n], &scratch.new, &mut acc[v * self.acc..(v + 1) * self.acc]);
+            self.refresh(&f[..n], &mut acc[v * self.acc..(v + 1) * self.acc]);
         }
     }
 
     /// `acc`, both views' accumulators of `prev`, turned into those of `b`: the squares whose
     /// contents differ lose their old features and gain the new ones.
-    fn update_board(&self, prev: &Board, b: &Board, h: i32, acc: &mut [i16], scratch: &mut Scratch) {
+    fn update_board(&self, prev: &Board, b: &Board, h: i32, acc: &mut [i16]) {
         let (pa, ba) = (prev.raw_bbs(), b.raw_bbs());
         let changed = pa.iter().zip(&ba).fold(0, |m, (x, y)| m | (x ^ y));
         let mut f = [0u16; 2];
@@ -725,53 +489,6 @@ impl Model {
                 let n = square_features(b, h, v == 1, sq, &mut f);
                 for &x in &f[..n] {
                     self.add_row(x, a);
-                }
-            }
-        }
-        if self.has_ext() && changed != 0 {
-            self.update_ext(prev, b, h, changed, acc, scratch);
-        }
-    }
-
-    /// The extra rows' part of `update_board`: a part (zone, threats) is recomputed only if a
-    /// changed square is within its reach of a royal of either board, and then only the rows
-    /// that differ are applied.
-    fn update_ext(&self, prev: &Board, b: &Board, h: i32, changed: Bitboard, acc: &mut [i16], scratch: &mut Scratch) {
-        let reach = reach();
-        let (mut zone_near, mut thr_near) = (0, 0);
-        for r in marked_pos(prev.royal() | b.royal()) {
-            zone_near |= reach[0][r as usize];
-            thr_near |= reach[1][r as usize];
-        }
-        for (part, near, on) in [(true, zone_near, self.zone), (false, thr_near, self.threats)] {
-            if !on || changed & near == 0 {
-                continue;
-            }
-            for v in 0..2 {
-                let (old, new) = (&mut scratch.old, &mut scratch.new);
-                old.clear();
-                new.clear();
-                self.ext_part(prev, h, v == 1, part, old);
-                self.ext_part(b, h, v == 1, part, new);
-                if old == new {
-                    continue;
-                }
-                old.sort_unstable();
-                new.sort_unstable();
-                let a = &mut acc[v * self.acc..(v + 1) * self.acc];
-                let row = |f: u16| &self.ext_w[f as usize * self.acc..(f as usize + 1) * self.acc];
-                let (mut i, mut j) = (0, 0);
-                while i < old.len() || j < new.len() {
-                    if j == new.len() || (i < old.len() && old[i] < new[j]) {
-                        Self::sub(row(old[i]), a);
-                        i += 1;
-                    } else if i == old.len() || new[j] < old[i] {
-                        Self::add(row(new[j]), a);
-                        j += 1;
-                    } else {
-                        i += 1;
-                        j += 1;
-                    }
                 }
             }
         }
@@ -796,22 +513,16 @@ impl Model {
         }
     }
 
-    /// The score from the pooled embeddings `pooled` (sums per role), their maxima `maxed` (read
-    /// with `pool_max`), the role counts and the dense inputs.
-    fn head(&self, pooled: &[i32], maxed: &[u8], counts: &[i32; ROLES], rel: &[u16], d: &[i16; ND]) -> i32 {
+    /// The score from the pooled embeddings `pooled` (per role), the role counts and the dense
+    /// inputs.
+    fn head(&self, pooled: &[i32], counts: &[i32; ROLES], rel: &[u16], d: &[i16; ND]) -> i32 {
         let _prof = crate::misc::prof::scope(22);
         let mut x = [0i16; MAX_INPUTS];
         let x = &mut x[..self.head_inputs()];
         for (o, &p) in x.iter_mut().zip(pooled) {
             *o = p.min(i16::MAX as i32) as i16;
         }
-        let mut base = ROLES * self.emb;
-        if self.pool_max {
-            for (o, &m) in x[base..2 * base].iter_mut().zip(maxed) {
-                *o = m as i16;
-            }
-            base *= 2;
-        }
+        let base = ROLES * self.emb;
         for (r, &n) in counts.iter().enumerate() {
             x[base + r] = (n * ONE).min(i16::MAX as i32) as i16;
         }
@@ -856,8 +567,6 @@ impl Model {
         let h = s.get_board_size().1;
         let mut pooled = [0i32; ROLES * MAX_EMB];
         let pooled = &mut pooled[..ROLES * self.emb];
-        let mut maxed = [0u8; ROLES * MAX_EMB];
-        let maxed = &mut maxed[..ROLES * self.emb];
         let mut counts = [0i32; ROLES];
         {
             let _prof = crate::misc::prof::scope(20);
@@ -866,11 +575,6 @@ impl Model {
                 let r = bi.role as usize;
                 for (p, &x) in pooled[r * self.emb..(r + 1) * self.emb].iter_mut().zip(e) {
                     *p += x as i32;
-                }
-                if self.pool_max {
-                    for (m, &x) in maxed[r * self.emb..(r + 1) * self.emb].iter_mut().zip(e) {
-                        *m = (*m).max(x);
-                    }
                 }
                 counts[r] += 1;
             }
@@ -886,81 +590,32 @@ impl Model {
             let _prof = crate::misc::prof::scope(23);
             relation_features(s, &mut rel);
         }
-        let v = self.head(pooled, maxed, &counts, &rel, &d);
+        let v = self.head(pooled, &counts, &rel, &d);
         cache.rel = rel;
         v
     }
 
-    /// The evaluation of `s` the slow way, as the trainer computes it: every board from its
-    /// features, no cache, zone features derived from the board features (`zone_from_features`).
-    /// `evaluate` must equal it.
-    pub fn evaluate_reference(&self, s: &State, sd: &Sides) -> i32 {
-        let m = self;
-        let h = s.get_board_size().1;
-        let stm = s.get_present().1;
-        let feats: Vec<[Vec<u16>; 4]> = boards(s)
-            .map(|bi| {
-                let (mut own, mut other) = ([0u16; MAX_BOARD_FEATURES], [0u16; MAX_BOARD_FEATURES]);
-                let n = board_features(bi.board, h, stm, &mut own);
-                let k = board_features(bi.board, h, !stm, &mut other);
-                let ext = |f: &[u16], view: bool| {
-                    let (mut z, mut t, mut out) = (Vec::new(), Vec::new(), Vec::new());
-                    zone_from_features(f, h, &mut z);
-                    threat_features(bi.board, h, view, &mut t);
-                    m.ext_rows_of(&z, &t, &mut out);
-                    out
-                };
-                [own[..n].to_vec(), other[..k].to_vec(), ext(&own[..n], stm), ext(&other[..k], !stm)]
-            })
-            .collect();
-        let refs: Vec<FeatureBoard> = boards(s).zip(&feats).map(|(bi, f)| FeatureBoard { role: bi.role, own: &f[0], other: &f[1], own_ext: &f[2], other_ext: &f[3] }).collect();
-        let mut rel = Vec::new();
-        relation_features(s, &mut rel);
-        m.evaluate_features(&refs, &rel, &dense(sd, s))
-    }
-
-    /// The evaluation from exported features (`ktools nnuedata`): each board's role, features
-    /// from the side to move's view and the other's, and the extra features (`ext_features`) of
-    /// both views; the relation features and the dense inputs.
-    pub fn evaluate_features(&self, boards: &[FeatureBoard], rel: &[u16], d: &[i16; ND]) -> i32 {
+    /// The evaluation from exported features (`ktools nnuedata`): each latest board's role and
+    /// features from the side to move's view and the other's, and the dense inputs.
+    pub fn evaluate_features(&self, boards: &[(u8, &[u16], &[u16])], rel: &[u16], d: &[i16; ND]) -> i32 {
         let d = if self.use_dense { *d } else { [0; ND] };
         let mut pooled = vec![0i32; ROLES * self.emb];
-        let mut maxed = vec![0u8; ROLES * self.emb];
         let mut counts = [0i32; ROLES];
         let mut acc = vec![0i16; 2 * self.acc];
         let mut e = vec![0u8; self.emb];
-        for fb in boards {
+        for &(role, own, other) in boards {
             // As stored for a white side to move: its view first.
-            self.refresh(fb.own, fb.own_ext, &mut acc[..self.acc]);
-            self.refresh(fb.other, fb.other_ext, &mut acc[self.acc..]);
+            self.refresh(own, &mut acc[..self.acc]);
+            self.refresh(other, &mut acc[self.acc..]);
             self.embed(&acc, false, &mut e);
-            let r = fb.role as usize;
+            let r = role as usize;
             for (p, &x) in pooled[r * self.emb..(r + 1) * self.emb].iter_mut().zip(&e) {
                 *p += x as i32;
             }
-            for (m, &x) in maxed[r * self.emb..(r + 1) * self.emb].iter_mut().zip(&e) {
-                *m = (*m).max(x);
-            }
             counts[r] += 1;
         }
-        self.head(&pooled, &maxed, &counts, rel, &d)
+        self.head(&pooled, &counts, rel, &d)
     }
-}
-
-/// One board's features for `Model::evaluate_features`.
-pub struct FeatureBoard<'a> {
-    pub role: u8,
-    pub own: &'a [u16],
-    pub other: &'a [u16],
-    pub own_ext: &'a [u16],
-    pub other_ext: &'a [u16],
-}
-
-/// Scratch lists for the extra features of an update.
-#[derive(Default)]
-struct Scratch {
-    old: Vec<u16>,
-    new: Vec<u16>,
 }
 
 /// Boards by contents (direct-mapped; a hit is an exact match): both views' accumulators and,
@@ -975,15 +630,13 @@ pub struct Cache {
     embs: Vec<u8>,
     /// Scratch for a position's relation features.
     rel: Vec<u16>,
-    /// Scratch for extra features.
-    scratch: Scratch,
 }
 
 impl Cache {
     const BITS: u32 = 13;
 
     pub fn new() -> Cache {
-        Cache { acc: 0, emb: 0, keys: Vec::new(), flags: Vec::new(), accs: Vec::new(), embs: Vec::new(), rel: Vec::with_capacity(MAX_RELATIONS), scratch: Scratch::default() }
+        Cache { acc: 0, emb: 0, keys: Vec::new(), flags: Vec::new(), accs: Vec::new(), embs: Vec::new(), rel: Vec::with_capacity(MAX_RELATIONS) }
     }
 
     /// Forget every entry (another model, or a new one).
@@ -1034,9 +687,9 @@ impl Cache {
                 match from {
                     Some((p, j)) => {
                         acc.copy_from_slice(&self.accs[j * 2 * m.acc..(j + 1) * 2 * m.acc]);
-                        m.update_board(p, b, h, acc, &mut self.scratch);
+                        m.update_board(p, b, h, acc);
                     }
-                    None => m.refresh_board(b, h, acc, &mut self.scratch),
+                    None => m.refresh_board(b, h, acc),
                 }
                 self.accs[i * 2 * m.acc..(i + 1) * 2 * m.acc].copy_from_slice(acc);
                 self.keys[i] = (*b, h);
@@ -1294,15 +947,11 @@ mod tests {
 
     #[test]
     fn file_round_trip() {
-        for flags in 0..8 {
-            let m = Model::random_with(16, 8, 8, 16, true, flags, 7);
-            let b = m.to_bytes();
-            assert_eq!(&b[..8], if flags == 0 { MAGIC } else { MAGIC_EXT });
-            let m2 = Model::from_bytes(&b).unwrap();
-            assert_eq!(m2.flags(), flags);
-            assert_eq!(m2.to_bytes(), b);
-            assert!(Model::from_bytes(&b[..b.len() - 4]).is_err());
-        }
+        let m = Model::random(16, 8, 8, 16, true, 7);
+        let b = m.to_bytes();
+        let m2 = Model::from_bytes(&b).unwrap();
+        assert_eq!(m2.to_bytes(), b);
+        assert!(Model::from_bytes(&b[..b.len() - 4]).is_err());
     }
 
     #[test]
@@ -1342,6 +991,24 @@ mod tests {
         assert_eq!(w, k);
     }
 
+    /// The reference: every board refreshed from its features, no cache.
+    fn reference(m: &Model, s: &State, sd: &Sides) -> i32 {
+        let h = s.get_board_size().1;
+        let stm = s.get_present().1;
+        let feats: Vec<(u8, Vec<u16>, Vec<u16>)> = boards(s)
+            .map(|bi| {
+                let (mut own, mut other) = ([0u16; MAX_BOARD_FEATURES], [0u16; MAX_BOARD_FEATURES]);
+                let n = board_features(bi.board, h, stm, &mut own);
+                let k = board_features(bi.board, h, !stm, &mut other);
+                (bi.role, own[..n].to_vec(), other[..k].to_vec())
+            })
+            .collect();
+        let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
+        let mut rel = Vec::new();
+        relation_features(s, &mut rel);
+        m.evaluate_features(&refs, &rel, &dense(sd, s))
+    }
+
     #[test]
     fn kernels_match_scalar() {
         let m = Model::random(64, 32, 32, 32, true, 11);
@@ -1366,34 +1033,7 @@ mod tests {
 
     #[test]
     fn cached_and_incremental_match_the_reference() {
-        for flags in 0..8 {
-            cached_and_incremental_match(&Model::random_with(32, 16, 8, 16, true, flags, 3));
-        }
-    }
-
-    #[test]
-    fn zone_features_match_the_trainers() {
-        let mut s = start();
-        let line = "(0T1)e2e3 (0T1)g8f6 (0T2)g1f3 (0T2)e7e6 (0T3)c2c3 (0T3)b8c6 (0T4)d1b3 (0T4)f6g4 (0T5)b3(0T1)f7 (1T1)e8f7 (1T2)g1h3 (1T2)g7g6 (1T3)e2e3 (1T3)a7a6 (1T4)h3g5 (1T4)f7e8";
-        for mv in line.split(' ') {
-            apply_uci_moves(&mut s, &format!("{} submit", mv)).unwrap();
-            let h = s.get_board_size().1;
-            for bi in boards(&s) {
-                for view in [false, true] {
-                    let mut f = [0u16; MAX_BOARD_FEATURES];
-                    let n = board_features(bi.board, h, view, &mut f);
-                    let (mut a, mut b) = (Vec::new(), Vec::new());
-                    zone_features(bi.board, h, view, &mut a);
-                    zone_from_features(&f[..n], h, &mut b);
-                    a.sort();
-                    b.sort();
-                    assert_eq!(a, b, "after {}", mv);
-                }
-            }
-        }
-    }
-
-    fn cached_and_incremental_match(m: &Model) {
+        let m = Model::random(32, 16, 8, 16, true, 3);
         let mut s = start();
         let mut cache = Cache::new();
         // Captures, a travel that creates a timeline (5.Qb3>>x(0T1)f7+) and moves on both lines.
@@ -1403,7 +1043,7 @@ mod tests {
             let sd = hce::sides(&s);
             let a = m.evaluate(&s, Some(&sd), &mut cache);
             assert_eq!(a, m.evaluate(&s, Some(&sd), &mut Cache::new()), "after {}", mv);
-            assert_eq!(a, m.evaluate_reference(&s, &sd), "after {}", mv);
+            assert_eq!(a, reference(&m, &s, &sd), "after {}", mv);
         }
     }
 }

@@ -594,7 +594,6 @@ fn main() {
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
         "nnuerecs" => nnuerecs(&args[2..], &mut out),
-        "nnuecheck" => nnuecheck(&args[2..], &mut out),
         "nnuerel" => nnuerel(&args[2..], &mut out),
         "labelpick" => labelpick(&args[2..], &mut out),
         "labelrun" => labelrun(&args[2..], &mut out),
@@ -3022,46 +3021,12 @@ fn nnueeval(args: &[String], out: &mut impl Write) {
     }
 }
 
-/// `nnuecheck model.nnue games.jsonl [positions]`: every position the engines played from in
-/// the games (at most `positions`), evaluated by the engine's cached, incremental path
-/// (`Model::evaluate`, one cache across the run) and by the trainer's way
-/// (`Model::evaluate_reference`); prints how many differ and the largest difference.
-fn nnuecheck(args: &[String], out: &mut impl Write) {
-    use kairos::engine::{hce, nnue};
-    let m = nnue::Model::from_bytes(&std::fs::read(&args[0]).expect("model")).expect("model");
-    let text = std::fs::read_to_string(&args[1]).expect("games");
-    let limit: usize = args.get(2).and_then(|x| x.parse().ok()).unwrap_or(usize::MAX);
-    let mut cache = nnue::Cache::new();
-    let (mut n, mut bad, mut worst) = (0usize, 0usize, 0i64);
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        if n >= limit {
-            break;
-        }
-        replay_game(line, |s, _, _| {
-            if n >= limit {
-                return;
-            }
-            let sd = hce::sides(s);
-            let (a, b) = (m.evaluate(s, Some(&sd), &mut cache), m.evaluate_reference(s, &sd));
-            n += 1;
-            if a != b {
-                bad += 1;
-                worst = worst.max((a as i64 - b as i64).abs());
-            }
-        });
-    }
-    writeln!(out, "{} positions, {} differ, max |diff| {}", n, bad, worst).unwrap();
-}
-
 /// `nnuerecs model.nnue prefix [n]`: the NNUE evaluation of the first `n` records `nnuedata`
 /// wrote to `prefix.*`, one per line (the trainer's `--parity` prints its own for comparison).
-/// A model with threat rows reads the export's threat features (`.tix`/`.thr`, NNUE_THREATS);
-/// zone features come from the board features, as the trainer derives them.
 fn nnuerecs(args: &[String], out: &mut impl Write) {
-    use kairos::engine::nnue::{FeatureBoard, Model, ND};
+    use kairos::engine::nnue::{Model, ND};
     let m = Model::from_bytes(&std::fs::read(&args[0]).expect("model")).expect("model");
     let read = |ext: &str| std::fs::read(format!("{}.{}", args[1], ext)).expect("records");
-    let (tix, thr) = if m.threats { (read("tix"), read("thr")) } else { (Vec::new(), Vec::new()) };
     // One view stored (`.ft1`), or both (older exports, `.ftr`).
     let one_view = std::path::Path::new(&format!("{}.ft1", args[1])).exists();
     let (rec, idx, brd, ftr, rel) = (read("rec"), read("idx"), read("brd"), read(if one_view { "ft1" } else { "ftr" }), read("rel"));
@@ -3081,31 +3046,14 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
         let r0 = u(&idx, 16 * r + 8, 8) as usize;
         let r1 = if r + 1 < total { u(&idx, 16 * (r + 1) + 8, 8) as usize } else { rel.len() / 2 };
         let relations: Vec<u16> = (r0..r1).map(|i| u(&rel, 2 * i, 2) as u16).collect();
-        let mut feats: Vec<(u8, [Vec<u16>; 4])> = Vec::new();
+        let mut feats: Vec<(u8, Vec<u16>, Vec<u16>)> = Vec::new();
         for b in first..end {
             let (rh, k, off) = (u(&brd, 16 * b + 4, 2), u(&brd, 16 * b + 6, 2), u(&brd, 16 * b + 8, 8));
-            let h = (rh >> 8) as i32;
             let own: Vec<u16> = (0..k).map(|j| feat(off + j)).collect();
-            let other: Vec<u16> = if one_view { own.iter().map(|&f| kairos::engine::nnue::other_view(f, h)).collect() } else { (0..k).map(|j| feat(off + k + j)).collect() };
-            let (ta, tb) = if m.threats {
-                let (to, na, nb) = (u(&tix, 12 * b, 8) as usize, u(&tix, 12 * b + 8, 2) as usize, u(&tix, 12 * b + 10, 2) as usize);
-                let t = |i: usize| u(&thr, 2 * i, 2) as u16;
-                ((to..to + na).map(t).collect(), (to + na..to + na + nb).map(t).collect())
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            let ext = |f: &[u16], t: &[u16]| {
-                let (mut z, mut x) = (Vec::new(), Vec::new());
-                if m.zone {
-                    kairos::engine::nnue::zone_from_features(f, h, &mut z);
-                }
-                m.ext_rows_of(&z, t, &mut x);
-                x
-            };
-            let (own_ext, other_ext) = (ext(&own, &ta), ext(&other, &tb));
-            feats.push(((rh & 0xff) as u8, [own, other, own_ext, other_ext]));
+            let other = if one_view { own.iter().map(|&f| kairos::engine::nnue::other_view(f, (rh >> 8) as i32)).collect() } else { (0..k).map(|j| feat(off + k + j)).collect() };
+            feats.push(((rh & 0xff) as u8, own, other));
         }
-        let refs: Vec<FeatureBoard> = feats.iter().map(|(r, f)| FeatureBoard { role: *r, own: &f[0], other: &f[1], own_ext: &f[2], other_ext: &f[3] }).collect();
+        let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
         writeln!(out, "{}", m.evaluate_features(&refs, &relations, &d)).unwrap();
     }
 }
