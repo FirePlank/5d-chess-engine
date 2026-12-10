@@ -3527,6 +3527,9 @@ impl AlphaBeta {
         let mut batch_size = 1;
         // The captures and promotions searched so far (see `repeats_tactics`).
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
+        // Each mandatory board's remembered cutting move (`board_cuts`): an action playing it
+        // there is ordered earlier within its batch, by BOARD_MOVE_BONUS per such board.
+        let board_moves = self.board_moves(s);
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
@@ -3594,7 +3597,8 @@ impl AlphaBeta {
                             let weak = !pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
-                            batch.push((self.action_score(s, &act, ply), act, weak, in_star, off, cpart));
+                            let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
+                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart));
                         }
                     }
                 }
@@ -3912,6 +3916,22 @@ impl AlphaBeta {
     /// of the last action that cut on that exact board (`board_cuts`), else the killers' move
     /// from it. With several boards a whole killer is rarely legal again (a filler move on one
     /// board changes it), while each board recurs all over the tree with the same refutation.
+    /// The remembered cutting move (`board_cuts`) of each mandatory board that has one.
+    fn board_moves(&self, s: &State) -> Vec<FullMove> {
+        let player = s.get_present().1;
+        let mut out = Vec::new();
+        for &l in &s.get_timeline_status().mandatory {
+            let (t, _) = s.get_timeline_end(l);
+            let Some(b) = s.get_board_ptr(l, t, player) else { continue };
+            let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
+            let e = self.board_cuts[k as usize & (BOARD_CUTS - 1)];
+            if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
+                out.push(e.1);
+            }
+        }
+        out
+    }
+
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
         let player = s.get_present().1;
         let status = s.get_timeline_status();
@@ -5552,6 +5572,8 @@ mod tests {
     }
 }
 
+/// Ordering bonus per board on which an action plays that board's remembered cutting move.
+const BOARD_MOVE_BONUS: i32 = 3000;
 /// Entries of `AlphaBeta::board_cuts` (a power of two).
 const BOARD_CUTS: usize = 1 << 16;
 
