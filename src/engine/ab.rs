@@ -4040,7 +4040,7 @@ impl AlphaBeta {
         // Stockfish: every reply failed low, so the quiet action that led here was good for
         // the side that played it: its moves get a cutoff's bonus in the butterfly history.
         if bound == Bound::Upper && ply > 0 && !excl_node {
-            let bonus = (300 * depth - 180).clamp(0, 3200);
+            let bonus = (150 * depth - 90).clamp(0, 1600);
             let slots = std::mem::take(&mut self.prior_quiet[ply - 1]);
             for &i in &slots {
                 let h = &mut self.history[i];
@@ -4097,8 +4097,8 @@ impl AlphaBeta {
             // Capture history (Stockfish, Apeiron, Peras): the cutting action's captures get a
             // bonus, the tactical actions searched before it here a larger malus, with gravity
             // (the quiet history's linear shape).
-            let bonus = (300 * depth - 180).clamp(0, 3200);
-            let malus = (bonus * 1168 / 795).min(4800);
+            let bonus = (150 * depth - 90).clamp(0, 1600);
+            let malus = (bonus * 1168 / 795).min(2400);
             let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
             let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| history_index(s, m)).collect::<Vec<_>>();
             for i in captures(s, act) {
@@ -4124,8 +4124,8 @@ impl AlphaBeta {
         // `HISTORY_MAX` and move less the closer they are to it.
         // Stockfish's shape: linear in depth, and the quiet actions that failed to cut lose more
         // than the cutting one gains (1168/795).
-        let bonus = (300 * depth - 180).clamp(0, 3200);
-        let malus = (bonus * 1168 / 795).min(4800);
+        let bonus = (150 * depth - 90).clamp(0, 1600);
+        let malus = (bonus * 1168 / 795).min(2400);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
             gravity(&mut self.history[history_index(s, m)], bonus);
@@ -4170,7 +4170,7 @@ impl AlphaBeta {
     /// A transposition-table cutoff by quiet action `act`: `on_cutoff`'s bonus to its semimoves
     /// in the butterfly and continuation histories.
     fn tt_cut_reward(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
-        let bonus = (300 * depth - 180).clamp(0, 3200);
+        let bonus = (150 * depth - 90).clamp(0, 1600);
         for m in act {
             let h = &mut self.history[history_index(s, m)];
             *h += bonus - *h * bonus / HISTORY_MAX;
