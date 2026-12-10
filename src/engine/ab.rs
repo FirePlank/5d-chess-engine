@@ -893,26 +893,13 @@ fn exchange_loss(b: &Board, to: i32, player: bool, mover_value: i32) -> i32 {
     (mover_value - least).max(0)
 }
 
-const HISTORY_MASK: usize = (1 << 19) - 1;
-
 #[inline]
 /// History slot of a move by `black` (or white) of piece kind `mover` (colour-normalized).
 fn history_index_of(mover: Piece, m: &FullMove, black: bool) -> usize {
     let pc = mover as usize;
     let d = m.to - m.from;
-    // Backward travels of different distances have their own buckets.
-    let tb = match d.t() {
-        i32::MIN..=-5 => 0,
-        -4 | -3 => 1,
-        -2 => 2,
-        -1 => 3,
-        0 => 4,
-        1 => 5,
-        2 => 6,
-        _ => 7,
-    };
-    let k = (pc * 64 + m.to.xy() as usize) * 32 + (tb * 4 + d.l().signum() + 1) as usize;
-    (k & HISTORY_MASK) | (black as usize) << 19
+    let k = (pc * 64 + m.to.xy() as usize) * 16 + (((d.t() + 2).clamp(0, 3)) * 4 + (d.l().signum() + 1)) as usize;
+    (k & 0xffff) | (black as usize) << 16
 }
 
 fn history_index(s: &State, m: &FullMove) -> usize {
@@ -1110,7 +1097,7 @@ impl AlphaBeta {
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             hce,
             tt,
-            history: vec![0; 2 << 19],
+            history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
@@ -1125,7 +1112,7 @@ impl AlphaBeta {
             excl_key: 0,
             null_child: usize::MAX,
             quiets: vec![Vec::new(); MAX_PLY + 1],
-            cap_history: vec![0; 2 << 19],
+            cap_history: vec![0; 2 << 16],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
