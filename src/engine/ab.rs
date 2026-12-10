@@ -3428,25 +3428,15 @@ impl AlphaBeta {
                     Bound::Empty => false,
                 };
                 if cut {
-                    // A fail high's remembered action (rewarded below as a cutoff's would be).
-                    let cutter = (sc >= beta && !e.action.is_empty()).then(|| e.action.clone());
-                    return Ok((sc, e.proven, cutter));
+                    return Ok((sc, e.proven));
                 }
             }
             Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv))
         });
         let mut tt_was_pv = false;
         match probe {
-            Some(Ok((sc, proven, cutter))) => {
+            Some(Ok((sc, proven))) => {
                 self.proven = proven;
-                // Stockfish: a TT cutoff by a quiet action rewards it in the quiet histories,
-                // as a searched cutoff would (no malus: nothing else was searched here).
-                if let Some(a) = cutter
-                    && ply <= MAX_PLY
-                    && !Self::is_tactical(s, &a)
-                {
-                    self.tt_cut_reward(s, &a, depth, ply);
-                }
                 return sc;
             }
             Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
@@ -4131,22 +4121,6 @@ impl AlphaBeta {
         if ply <= MAX_PLY && self.killers[ply][0].as_ref() != Some(act) {
             self.killers[ply][1] = self.killers[ply][0].take();
             self.killers[ply][0] = Some(act.clone());
-        }
-    }
-
-    /// A transposition-table cutoff by quiet action `act`: `on_cutoff`'s bonus to its semimoves
-    /// in the butterfly and continuation histories.
-    fn tt_cut_reward(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
-        let bonus = (150 * depth - 90).clamp(0, 1600);
-        for m in act {
-            let h = &mut self.history[history_index(s, m)];
-            *h += bonus - *h * bonus / HISTORY_MAX;
-        }
-        let cont = self.cont_rows(s, ply);
-        if cont != NO_CONT {
-            for m in act {
-                self.cont_update(cont, follow_key(mover_victim(s, m).0, m), bonus);
-            }
         }
     }
 
