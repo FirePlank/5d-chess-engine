@@ -4334,6 +4334,9 @@ impl AlphaBeta {
             *k = [None, None];
         }
         self.qkillers.iter_mut().for_each(|k| *k = None);
+        // History carries over between searches at half weight: the last move's statistics
+        // still order this one, but this search's own cutoffs soon outweigh them.
+        self.history.iter_mut().for_each(|h| *h /= 2);
     }
 
     /// Search `root` and return the action to play. With `Threads` above 1 this is Lazy SMP:
