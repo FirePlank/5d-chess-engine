@@ -713,10 +713,6 @@ pub struct AlphaBeta {
     null_child: usize,
     /// Quiet actions searched at each ply's node so far (penalized when another one cuts).
     quiets: Vec<Vec<MoveSeq>>,
-    /// Capture history (indexed as `history`): how often a capture cut, for ordering captures.
-    cap_history: Vec<i32>,
-    /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
-    tacticals: Vec<Vec<MoveSeq>>,
     /// Per-node buffers, reused down the recursion.
     #[allow(clippy::vec_box)] // popped and pushed per node: moving a pointer, not the buffers
     bufs: Vec<Box<NodeBufs>>,
@@ -1112,8 +1108,6 @@ impl AlphaBeta {
             excl_key: 0,
             null_child: usize::MAX,
             quiets: vec![Vec::new(); MAX_PLY + 1],
-            cap_history: vec![0; 2 << 16],
-            tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
             phys_static: std::cell::RefCell::new(Vec::new()),
@@ -1284,7 +1278,7 @@ impl AlphaBeta {
                 // piece sink on their board, so best-first combinations avoid them.
                 let mut sc = -10 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
-                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1)] / 4;
+                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
                 } else {
                     sc += history.unwrap_or_else(|| self.history[history_index_of(mover, m, s.get_present().1)]) / 3;
                 }
@@ -1395,8 +1389,6 @@ impl AlphaBeta {
                         let mut sc = p.base;
                         if !p.capture {
                             sc += self.history[p.history as usize] / 3;
-                        } else {
-                            sc += self.cap_history[p.history as usize] / 4;
                         }
                         let check = detector.as_mut().is_some_and(|d| p.physical_check || d.reach_check(n, i));
                         if check {
@@ -3282,7 +3274,6 @@ impl AlphaBeta {
             return if known_check.unwrap_or_else(|| self.in_check(s)) { 0 } else { self.static_eval(s) };
         }
         self.quiets[ply].clear();
-        self.tacticals[ply].clear();
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
         let beta = beta.min(MATE - ply as i32 - 1);
@@ -3748,8 +3739,6 @@ impl AlphaBeta {
                     }
                     if quiet {
                         self.quiets[ply].push(act.clone());
-                    } else {
-                        self.tacticals[ply].push(act.clone());
                     }
                     searched += 1;
                     all_proven &= self.proven;
@@ -3943,21 +3932,6 @@ impl AlphaBeta {
         self.cutoff_cnt[ply] += 1;
         self.remember_boards(s, act);
         if Self::is_tactical(s, act) {
-            // Capture history (Stockfish, Apeiron, Peras): the cutting action's captures get a
-            // bonus, the tactical actions searched before it here a malus, with gravity.
-            let bonus = (8 * depth * depth).min(4000);
-            let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
-            let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| history_index(s, m)).collect::<Vec<_>>();
-            for i in captures(s, act) {
-                gravity(&mut self.cap_history[i], bonus);
-            }
-            let tried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
-            for q in tried.iter().filter(|q| *q != act) {
-                for i in captures(s, q) {
-                    gravity(&mut self.cap_history[i], -bonus);
-                }
-            }
-            self.tacticals[ply.min(MAX_PLY)] = tried;
             return;
         }
         // Gravity updates (Stockfish, Apeiron, Peras): a bonus to the cutting action's moves and
@@ -4272,7 +4246,6 @@ impl AlphaBeta {
         for h in self.history.iter_mut() {
             *h = 0;
         }
-        self.cap_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
@@ -4428,7 +4401,6 @@ impl AlphaBeta {
         // History carries over between searches at half weight: the last move's statistics
         // still order this one, but this search's own cutoffs soon outweigh them.
         self.history.iter_mut().for_each(|h| *h /= 2);
-        self.cap_history.iter_mut().for_each(|h| *h /= 2);
     }
 
     /// Search `root` and return the action to play. With `Threads` above 1 this is Lazy SMP:
