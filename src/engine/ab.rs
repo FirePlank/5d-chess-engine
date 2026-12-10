@@ -3338,8 +3338,7 @@ impl AlphaBeta {
         let (mut best_proven, mut all_proven) = (false, true);
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
-            // (A node on a PV once, `tt_pv`: half the PV node's widening.)
-            if pv { base * PV_CAP_MULT } else if tt_pv { base * PV_CAP_MULT / 2 } else { base }
+            if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
         // a mated score made of the actions the cap let in claims mates the side to move
@@ -3587,7 +3586,7 @@ impl AlphaBeta {
                             }
                             // The rank that counts as weak grows with the depth left, so a deeper
                             // search reaches every action (no depth at which one is out of sight).
-                            let weak = !tt_pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
+                            let weak = !pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
                             batch.push((self.action_score(s, &act, ply), act, weak, in_star, off, cpart));
