@@ -92,7 +92,9 @@ run_status() { GH_RETRY_S=120 ghr gh api "repos/$REPO/actions/runs/$ID" -q .stat
 # download that follows works either way.
 cancel_and_wait() {
   local end=$(( $(date +%s) + 300 )) st
-  ghr gh api -X POST "repos/$REPO/actions/runs/$ID/cancel" > /dev/null 2>&1 || true
+  # Sent once, not through ghr: GitHub refuses to cancel a run that already finished, and ghr
+  # would retry that refusal for GH_RETRY_S (30 min) before the shards were downloaded.
+  timeout -k 10 60 gh api -X POST "repos/$REPO/actions/runs/$ID/cancel" > /dev/null 2>&1 || true
   until st=$(run_status); [ "$st" = completed ] || [ "$(date +%s)" -ge "$end" ]; do sleep 10; done
 }
 tick=0
