@@ -9,6 +9,11 @@ view) and is trained so that sigmoid(z / K) matches lam * sigmoid(teacher / K) +
 result, or just the result where a record has no teacher score. Validation holds out whole
 games (every `--val-mod`th game number). `--parity prefix` loads `--init` and prints its
 evaluation of the first records of `prefix`, for comparison with `ktools nnuerecs`.
+
+`--zone`, `--threats` and `--pool-max` add king-zone rows, threat rows (exports made with
+NNUE_THREATS=1) and the head's per-role maxima to the network, zero-weighted, so an `--init`
+net's evaluation is unchanged until they train. Such a net is written as KNNUE005, which the
+engine evaluates (src/engine/nnue.rs); a net without them stays KNNUE003, byte for byte.
 """
 import argparse
 import math
@@ -27,13 +32,17 @@ ROLES = int(__import__('os').environ.get('NNUE_ROLES', 6))
 ND = int(__import__('os').environ.get('NNUE_ND', 2 * 54 + 2 * 30 + 4))
 NR = 2 * 12 * 9 * 5 * 2 * 2 + 2 * 12 * 12 * 5 * 2  # relation features (nnue::NR)
 MAGIC = b'KNNUE003'
+# A network with extra parts (max pooling, zone rows, threat rows): a flags word after the header
+# and the extra first-layer rows after the bias (nnue::MAGIC_EXT).
+MAGIC_EXT = b'KNNUE005'
+FLAG_POOL_MAX, FLAG_ZONE, FLAG_THREATS = 1, 2, 4
 REC = np.dtype([('h', '<f4', 4), ('d', '<i2', ND)])
 BRD = np.dtype([('rec', '<u4'), ('role', '<u2'), ('n', '<u2'), ('off', '<u8')])
 
 
 IDX = np.dtype([('b', '<u8'), ('r', '<u8')])
 
-# King-zone features (trainer-only experiment, docs/design/king_aware_nnue.md option A): per board
+# King-zone features (docs/design/king_aware_nnue.md option A; nnue::zone_features): per board
 # and view, what stands within 2 squares of each of that view's own royals: (kind, own/enemy,
 # offset, royal rank class), empty in-board squares as (offset, rank class), and a flag for a
 # board without an own royal. NNUE_ZONE=1 (or --zone) computes them in every batch.
@@ -205,15 +214,18 @@ def ranges(starts, counts):
 
 
 class Net(torch.nn.Module):
-    def __init__(self, acc, emb, hidden, racc, use_dense, dense_mul, out_scale):
+    def __init__(self, acc, emb, hidden, racc, use_dense, dense_mul, out_scale, pool_max=False):
         super().__init__()
         self.acc, self.emb, self.hidden, self.racc, self.use_dense = acc, emb, hidden, racc, use_dense
+        # Each role's boards pooled by sum, and with `pool_max` by elementwise max as well: a
+        # sum dilutes the one board that decides (a mate on any board loses) among the rest.
+        self.pool_max = pool_max
         self.rel = torch.nn.EmbeddingBag(NR, max(racc, 1), mode='sum')  # unused when racc is 0
         self.rb = torch.nn.Parameter(torch.full((max(racc, 1),), 0.1))
         self.ft = torch.nn.EmbeddingBag(NB, acc, mode='sum')
         self.b1 = torch.nn.Parameter(torch.zeros(acc))
         self.l2 = torch.nn.Linear(2 * acc, emb)
-        self.lh = torch.nn.Linear(ROLES * emb + ROLES + racc + ND, hidden)
+        self.lh = torch.nn.Linear(ROLES * emb * (2 if pool_max else 1) + ROLES + racc + ND, hidden)
         self.lo = torch.nn.Linear(hidden, 1)
         self.register_buffer('dense_mul', torch.as_tensor(dense_mul, dtype=torch.float32))
         self.out_scale = out_scale
@@ -234,6 +246,21 @@ class Net(torch.nn.Module):
         with torch.no_grad():
             self.thr.weight.zero_()
 
+    def add_pool_max(self):
+        """The head's inputs for each role's maxima, zero-weighted (inserted after the sums): the
+        network's output is unchanged until they train."""
+        if self.pool_max:
+            return
+        old = self.lh
+        k = ROLES * self.emb
+        self.lh = torch.nn.Linear(old.in_features + k, old.out_features).to(old.weight.device)
+        with torch.no_grad():
+            self.lh.weight.zero_()
+            self.lh.weight[:, :k] = old.weight[:, :k]
+            self.lh.weight[:, 2 * k:] = old.weight[:, k:]
+            self.lh.bias.copy_(old.bias)
+        self.pool_max = True
+
     def forward(self, b):
         s_own, s_other = self.ft(b['own'], b['offsets']), self.ft(b['other'], b['offsets'])
         if hasattr(self, 'thr'):
@@ -251,7 +278,12 @@ class Net(torch.nn.Module):
         counts = torch.zeros(n * ROLES, device=e.device).index_add_(0, slot, torch.ones_like(slot, dtype=torch.float32))
         r = torch.clamp(self.rel(b['rel'], b['rel_offsets']) + self.rb, 0, 1)[:, :self.racc]
         d = b['dense'] * self.dense_mul if self.use_dense else torch.zeros_like(b['dense'])
-        x = torch.cat([pooled.view(n, ROLES * self.emb), counts.view(n, ROLES), r, d], 1)
+        parts = [pooled.view(n, ROLES * self.emb)]
+        if self.pool_max:
+            # (Embeddings are >= 0, so a role without boards keeps the zeros it starts from.)
+            mx = torch.zeros(n * ROLES, self.emb, device=e.device).scatter_reduce(0, slot.unsqueeze(1).expand(-1, self.emb), e, reduce='amax', include_self=True)
+            parts.append(mx.view(n, ROLES * self.emb))
+        x = torch.cat(parts + [counts.view(n, ROLES), r, d], 1)
         h = torch.clamp(self.lh(x), 0, 1)
         return self.lo(h).squeeze(1) * self.out_scale
 
@@ -269,7 +301,7 @@ class Net(torch.nn.Module):
                 w.clamp_(-127 / 64, 127 / 64)
 
     def quantize(self):
-        """The engine's integer model (src/engine/nnue.rs, KNNUE002), as numpy arrays."""
+        """The engine's integer model (src/engine/nnue.rs, KNNUE003/005), as numpy arrays."""
         g = lambda t: t.detach().cpu().double().numpy()
         r = lambda a: np.floor(a + 0.5).astype(np.int64)
         q = {
@@ -286,7 +318,10 @@ class Net(torch.nn.Module):
             'out_b': int(r(g(self.lo.bias) * ONE * 64)[0]),
             'out_q': int(r(np.array(self.out_scale / (ONE * 64) * (1 << FIX)))),
         }
-        q.update(acc=self.acc, emb=self.emb, hidden=self.hidden, racc=self.racc, use_dense=self.use_dense)
+        q.update(acc=self.acc, emb=self.emb, hidden=self.hidden, racc=self.racc, use_dense=self.use_dense, pool_max=self.pool_max)
+        for m in ('zone', 'thr'):
+            if hasattr(self, m):
+                q[m + '_w'] = r(g(getattr(self, m).weight) * ONE).astype(np.int16)
         return q
 
     def to_bytes(self):
@@ -300,10 +335,19 @@ FIX = 16           # nnue::FIX
 MAX_FEATURES = 128  # nnue::MAX_BOARD_FEATURES
 
 
+def qflags(q):
+    return (FLAG_POOL_MAX if q.get('pool_max') else 0) | (FLAG_ZONE if 'zone_w' in q else 0) | (FLAG_THREATS if 'thr_w' in q else 0)
+
+
 def qbytes(q):
-    out = bytearray(MAGIC)
+    flags = qflags(q)
+    out = bytearray(MAGIC_EXT if flags else MAGIC)
     out += struct.pack('<9I', NB, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']))
-    for k in ('ft_w', 'ft_b', 'l2_w', 'l2_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w'):
+    if flags:
+        out += struct.pack('<I', flags)
+    for k in ('ft_w', 'ft_b', 'zone_w', 'thr_w', 'l2_w', 'l2_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w'):
+        if k not in q:
+            continue
         out += np.ascontiguousarray(q[k]).astype(q[k].dtype.newbyteorder('<')).tobytes()
     out += struct.pack('<2i', q['out_b'], q['out_q'])
     return bytes(out)
@@ -320,11 +364,21 @@ def qforward(q, b):
     own, other, offsets = b['own'].numpy(), b['other'].numpy(), b['offsets'].numpy()
     nb = len(offsets)
     bounds = np.append(offsets, len(own))
+    # The extra rows of each view's features (zone, threats), per board.
+    extra = []
+    for key, w in (('z', 'zone_w'), ('t', 'thr_w')):
+        if w in q:
+            for view in ('own', 'other'):
+                f, o = b[key + view].numpy(), b[key + view + '_off'].numpy()
+                extra.append((view, q[w].reshape(-1, acc).astype(np.int64), f, np.append(o, len(f))))
     out_e = np.zeros((nb, emb), dtype=np.int64)
     for k in range(nb):
         a = []
-        for feats in (own[bounds[k]:bounds[k + 1]], other[bounds[k]:bounds[k + 1]]):
+        for view, feats in (('own', own[bounds[k]:bounds[k + 1]]), ('other', other[bounds[k]:bounds[k + 1]])):
             s = q['ft_b'].astype(np.int64) + ftw[feats].sum(0)
+            for v, w, f, o in extra:
+                if v == view:
+                    s = s + w[f[o[k]:o[k + 1]]].sum(0)
             assert np.all(np.abs(s) <= 32767), 'accumulator past i16'
             a.append(np.clip(s, 0, ONE))
         a = np.concatenate(a)
@@ -336,6 +390,11 @@ def qforward(q, b):
     counts = np.zeros((n, ROLES), dtype=np.int64)
     np.add.at(pooled, (rec, role), out_e)
     np.add.at(counts, (rec, role), 1)
+    parts = [np.minimum(pooled.reshape(n, ROLES * emb), 32767)]
+    if q.get('pool_max'):
+        maxed = np.zeros((n, ROLES, emb), dtype=np.int64)
+        np.maximum.at(maxed, (rec, role), out_e)
+        parts.append(maxed.reshape(n, ROLES * emb))
     racc = q['racc']
     relw = q['rel_w'].reshape(NR, racc).astype(np.int64)
     rel, ro = b['rel'].numpy(), np.append(b['rel_offsets'].numpy(), len(b['rel']))
@@ -344,7 +403,7 @@ def qforward(q, b):
     if not q['use_dense']:
         d = np.zeros_like(d)
     dq = np.where(d != 0, np.clip(shr_round(d * q['dense_m'].astype(np.int64), FIX), -32767, 32767), 0)
-    x = np.concatenate([np.minimum(pooled.reshape(n, ROLES * emb), 32767), np.minimum(counts * ONE, 32767), ract, dq], 1)
+    x = np.concatenate(parts + [np.minimum(counts * ONE, 32767), ract, dq], 1)
     s = q['head_b'].astype(np.int64) + x @ q['head_w'].reshape(-1, hid).astype(np.int64)
     h = np.clip(s >> SHIFT, 0, ONE)
     o = q['out_b'] + h @ q['out_w'].astype(np.int64)
@@ -352,17 +411,15 @@ def qforward(q, b):
 
 
 def save(net, out):
-    """The engine's file, and the float checkpoint (`out`.pt) to resume or check from. A net with
-    king-zone rows has no engine format yet: only the checkpoint."""
-    if not hasattr(net, 'zone') and not hasattr(net, 'thr'):
-        open(out, 'wb').write(net.to_bytes())
-    torch.save({'zone': hasattr(net, 'zone'), 'thr': hasattr(net, 'thr'), 'acc': net.acc, 'emb': net.emb, 'hidden': net.hidden, 'racc': net.racc, 'use_dense': net.use_dense, 'out_scale': net.out_scale,
+    """The engine's file, and the float checkpoint (`out`.pt) to resume or check from."""
+    open(out, 'wb').write(net.to_bytes())
+    torch.save({'zone': hasattr(net, 'zone'), 'thr': hasattr(net, 'thr'), 'pool_max': net.pool_max, 'acc': net.acc, 'emb': net.emb, 'hidden': net.hidden, 'racc': net.racc, 'use_dense': net.use_dense, 'out_scale': net.out_scale,
                 'state': net.state_dict()}, out + '.pt')
 
 
 def load(path):
     c = torch.load(path, map_location='cpu')
-    net = Net(c['acc'], c['emb'], c['hidden'], c['racc'], c['use_dense'], np.zeros(ND), c['out_scale'])
+    net = Net(c['acc'], c['emb'], c['hidden'], c['racc'], c['use_dense'], np.zeros(ND), c['out_scale'], c.get('pool_max', False))
     if c.get('zone'):
         net.add_zone()
     if c.get('thr'):
@@ -469,6 +526,8 @@ def main():
     ap.add_argument('--hidden', type=int, default=32)
     ap.add_argument('--racc', type=int, default=64, help='relation accumulator width')
     ap.add_argument('--no-dense', action='store_true', help='without the handcrafted counts (a pure NNUE)')
+    ap.add_argument('--pool-max', action='store_true',
+                    help="the head also reads each role's elementwise max of the board embeddings (zero-weighted when added to an --init net)")
     ap.add_argument('--k', type=float, default=4350.0, help='internal units per logistic unit')
     ap.add_argument('--lam', type=float, default=0.9, help='teacher share of the target')
     ap.add_argument('--epochs', type=int, default=10)
@@ -485,8 +544,8 @@ def main():
     ap.add_argument('--resume', action='store_true',
                     help='continue the unfinished run saved in <out>.resume (same arguments): weights, optimizer, schedule and shuffle as if never stopped')
     ap.add_argument('--stop-after', type=int, help='stop after this epoch, the run left resumable')
-    ap.add_argument('--zone', action='store_true', help='add king-zone rows (zero) and train them (trainer-only)')
-    ap.add_argument('--threats', action='store_true', help='add threat rows (zero) and train them (trainer-only; NNUE_THREATS exports)')
+    ap.add_argument('--zone', action='store_true', help='add king-zone rows (zero) and train them')
+    ap.add_argument('--threats', action='store_true', help='add threat rows (zero) and train them (NNUE_THREATS exports)')
     ap.add_argument('--zone-only', action='store_true', help='train the added rows (zone, threats) alone, the rest frozen (a probe)')
     ap.add_argument('--zone-lr-mul', type=float, default=10.0, help='learning rate of the zone rows, x --lr')
     ap.add_argument('--save-each', action='store_true',
@@ -498,20 +557,25 @@ def main():
     dev = args.device or ('cuda' if torch.cuda.is_available() else 'cpu')
     if args.parity:
         net = load(args.init)
+        ZONE, THREATS = hasattr(net, 'zone'), hasattr(net, 'thr')
         d = Data(args.parity)
         for v in qforward(net.quantize(), d.batch(np.arange(min(args.parity_n, d.n)))):
             print(int(v))
         return
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
+    net = load(args.init) if args.init else None
+    # An --init net's own extra rows need their features in every batch, flags given or not.
+    ZONE = ZONE or (net is not None and hasattr(net, 'zone'))
+    THREATS = THREATS or (net is not None and hasattr(net, 'thr'))
     data = [Data(x, relations=args.racc > 0) for x in args.data]
     val = held_out(data, args.val_mod, args.val_limit)
     test = whole(Data(args.test, relations=args.racc > 0)) if args.test else []
     print('records', sum(d.n for d in data), 'validation', sum(len(b['head']) for b in val), 'test', sum(len(b['head']) for b in test), flush=True)
-    if args.init:
-        net = load(args.init)
-    else:
-        net = Net(args.acc, args.emb, args.hidden, args.racc, not args.no_dense, dense_scale(data), args.out_scale)
+    if net is None:
+        net = Net(args.acc, args.emb, args.hidden, args.racc, not args.no_dense, dense_scale(data), args.out_scale, args.pool_max)
+    if args.pool_max:
+        net.add_pool_max()
     if args.zone and not hasattr(net, 'zone'):
         net.add_zone()
     if args.threats and not hasattr(net, 'thr'):
