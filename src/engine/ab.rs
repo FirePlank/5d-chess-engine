@@ -195,19 +195,6 @@ const NO_ROW: u32 = u32::MAX;
 const NO_CONT: [u32; 2] = [NO_ROW; 2];
 /// No follow-up key: no previous action (the root's parent, a null move).
 const NO_KEY: u16 = u16::MAX;
-/// Correction history (Stockfish's, keyed for 5D): slots per table and side to move, the
-/// entries' limit, and each table's correction at a full entry (evaluation units) and share of
-/// an update (/128). Tables: the active lines' pawns, each side's other pieces, the timeline
-/// shape (which lines are active, who created them, how far each lags the present) and the
-/// royals' squares.
-const CORR_SLOTS: usize = 1 << 14;
-const CORR_LIMIT: i32 = 1024;
-const CORR_TABLES: usize = 5;
-const CORR_WEIGHT: [i32; CORR_TABLES] = [60, 50, 50, 80, 60];
-const CORR_SHARE: [i32; CORR_TABLES] = [128, 179, 179, 128, 144];
-/// A late action is reduced a ply less per this much correction (the static evaluation is
-/// least trusted there).
-const CORR_LMR: i32 = 150;
 
 /// How far the search for a checkmate in one goes (`MateVerify` option, `MateVerify::Auto` by
 /// default): in a game a share of the move's time, in an analysis a few seconds.
@@ -744,9 +731,6 @@ pub struct AlphaBeta {
     cont_history: Vec<i16>,
     /// Per ply: the follow-up key (`action_key`) of the action searched from that ply.
     prev_keys: Vec<u16>,
-    /// Correction history (`CORR_TABLES` tables of 2 x `CORR_SLOTS`): how far search results
-    /// lay from the static evaluation in positions sharing a key (see `corr_keys`).
-    corr: Vec<i16>,
     /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
     tacticals: Vec<Vec<MoveSeq>>,
     /// Per-node buffers, reused down the recursion.
@@ -1202,7 +1186,6 @@ impl AlphaBeta {
             cap_history: vec![0; 2 << 16],
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
-            corr: vec![0; CORR_TABLES * 2 * CORR_SLOTS],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
@@ -1244,72 +1227,6 @@ impl AlphaBeta {
     /// The static evaluation (side to move's view), for analysis tools.
     pub fn eval_of(&mut self, s: &State) -> i32 {
         self.static_eval(s)
-    }
-
-    /// The correction-history slots of `s` (see `corr`), one per table.
-    fn corr_keys(s: &State) -> [usize; CORR_TABLES] {
-        #[inline]
-        fn mix(k: u64, x: u64) -> u64 {
-            let k = (k ^ x).wrapping_mul(0xbf58476d1ce4e5b9);
-            k ^ (k >> 29)
-        }
-        let (amin, amax) = s.get_active_range();
-        let (lmin, lmax) = s.get_lines_range();
-        let (pt, pc) = s.get_present();
-        let mut k = [0x9e3779b97f4a7c15u64, 0x6a09e667f3bcc909, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1];
-        // The timeline shape: the active and created ranges (each side's lines on its side of
-        // zero), then per active line how many half-turns its last board lags the present.
-        k[3] = mix(mix(k[3], (amin as u64) << 32 | amax as u32 as u64), (lmin as u64) << 32 | lmax as u32 as u64);
-        for l in amin..=amax {
-            let (t, c) = s.get_timeline_end(l);
-            let b = s.board(l, t, c);
-            let (w, bl) = (b.white(), b.black());
-            let pawns = b.lpawn();
-            let line = l as u64;
-            k[0] = mix(mix(mix(k[0], pawns & w), pawns & bl), line);
-            for (i, own) in [(1, w), (2, bl)] {
-                let pieces = own & !pawns;
-                k[i] = mix(mix(mix(mix(k[i], pieces), pieces & b.sliding()), pieces & b.lknight()), line);
-            }
-            let lag = ((pt * 2 + pc as i32) - (t * 2 + c as i32)).clamp(-3, 3);
-            k[3] = mix(k[3], (lag + 4) as u64);
-            k[4] = mix(mix(mix(k[4], b.royal() & w), b.royal() & bl), line);
-        }
-        let side = pc as usize * CORR_SLOTS;
-        std::array::from_fn(|i| i * 2 * CORR_SLOTS + side + (k[i] as usize & (CORR_SLOTS - 1)))
-    }
-
-    /// The correction history's estimate of the static evaluation's error in `s`.
-    fn correction(&self, s: &State) -> i32 {
-        let k = Self::corr_keys(s);
-        (0..CORR_TABLES).map(|i| self.corr[k[i]] as i32 * CORR_WEIGHT[i]).sum::<i32>() / CORR_LIMIT
-    }
-
-    /// The static evaluation with the correction history's estimate added (Stockfish: used
-    /// wherever the evaluation prunes).
-    fn corrected_eval(&mut self, s: &State) -> i32 {
-        let e = self.static_eval(s);
-        (e + self.correction(s)).clamp(-EVAL_MAX, EVAL_MAX)
-    }
-
-    /// The correction history learns from a node's result `best` at `depth` (Stockfish): not
-    /// in check, its best action (if it raised alpha, `raised`) not tactical, and only when the
-    /// result lies on the side of the corrected evaluation its bound vouches for.
-    fn corr_learn(&mut self, s: &State, depth: i32, best: i32, raised: bool, best_action: &MoveSeq) {
-        if depth < 1 || best.abs() >= MATE - 1000 || (raised && Self::is_tactical(s, best_action)) || self.in_check(s) {
-            return;
-        }
-        let e = self.corrected_eval(s);
-        if (best > e) != raised {
-            return;
-        }
-        let bonus = ((best - e) * depth * if raised { 12 } else { 19 } / 128).clamp(-CORR_LIMIT / 4, CORR_LIMIT / 4);
-        let k = Self::corr_keys(s);
-        for i in 0..CORR_TABLES {
-            let b = bonus * CORR_SHARE[i] / 128;
-            let h = self.corr[k[i]] as i32;
-            self.corr[k[i]] = (h + b - h * b.abs() / CORR_LIMIT).clamp(-CORR_LIMIT, CORR_LIMIT) as i16;
-        }
     }
 
     fn static_eval(&mut self, s: &State) -> i32 {
@@ -3198,7 +3115,7 @@ impl AlphaBeta {
             return self.static_eval(s);
         }
         if !in_check {
-            let stand = self.corrected_eval(s);
+            let stand = self.static_eval(s);
             if stand >= beta {
                 return stand;
             }
@@ -3547,12 +3464,12 @@ impl AlphaBeta {
         }
         if !pv && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
-                let e = self.corrected_eval(s);
+                let e = self.static_eval(s);
                 if e - RFP_MARGIN * depth >= beta {
                     return e;
                 }
             }
-            if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.corrected_eval(s) >= beta {
+            if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
@@ -3665,9 +3582,6 @@ impl AlphaBeta {
                 self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
-                if !excl_node {
-                    self.corr_learn(s, depth, best, true, &best_action);
-                }
                 self.proven = proven;
                 return best;
             }
@@ -3740,9 +3654,6 @@ impl AlphaBeta {
                 self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
-                if !excl_node {
-                    self.corr_learn(s, depth, best, true, &best_action);
-                }
                 self.proven = proven;
                 return best;
             }
@@ -3785,8 +3696,6 @@ impl AlphaBeta {
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
-        // How far the static evaluation is off here, by the correction history (LMR, below).
-        let node_corr = if depth >= LMR_MIN_DEPTH { self.correction(s).abs() } else { 0 };
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -3912,7 +3821,7 @@ impl AlphaBeta {
                                 r = 1.min(depth - 2).max(0);
                             }
                         } else if !ic || check_variant {
-                            r = lmr(depth, searched) - tt_pv as i32 - node_corr / CORR_LMR;
+                            r = lmr(depth, searched) - tt_pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
@@ -3979,9 +3888,6 @@ impl AlphaBeta {
                         self.on_cutoff(s, &act, depth, ply);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
-                        if !excl_node {
-                            self.corr_learn(s, depth, best, true, &best_action);
-                        }
                         self.proven = proven;
                         break 'search Some(best);
                     }
@@ -4061,9 +3967,6 @@ impl AlphaBeta {
                         self.on_cutoff(s, &act, depth, ply);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
-                        if !excl_node {
-                            self.corr_learn(s, depth, best, true, &best_action);
-                        }
                         self.proven = proven;
                         break 'widen Some(best);
                     }
@@ -4121,9 +4024,6 @@ impl AlphaBeta {
         // deeper searches of this node.
         if bound != Bound::Upper || (exhausted && !skipped) {
             self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv);
-        }
-        if !excl_node {
-            self.corr_learn(s, depth, best, bound != Bound::Upper, &best_action);
         }
         self.proven = proven;
         best
@@ -4480,7 +4380,6 @@ impl Helper {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
                             e.cont_history.iter_mut().for_each(|h| *h = 0);
-                            e.corr.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
@@ -4529,7 +4428,6 @@ impl AlphaBeta {
         }
         self.cap_history.iter_mut().for_each(|h| *h = 0);
         self.cont_history.iter_mut().for_each(|h| *h = 0);
-        self.corr.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
