@@ -734,6 +734,9 @@ pub struct AlphaBeta {
     /// Per ply: the butterfly-history slots of the quiet action searched from that ply (empty
     /// for a tactical one, a null move or the root's parent), rewarded when its reply fails low.
     prior_quiet: Vec<Vec<usize>>,
+    /// Per ply: that action's semimoves' follow-up keys and the continuation rows they were
+    /// ordered under, for the same reward.
+    prior_cont: Vec<(Vec<u16>, [u32; 2])>,
     /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
     tacticals: Vec<Vec<MoveSeq>>,
     /// Per-node buffers, reused down the recursion.
@@ -1190,6 +1193,7 @@ impl AlphaBeta {
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
+            prior_cont: vec![(Vec::new(), NO_CONT); MAX_PLY + 2],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
@@ -4047,6 +4051,13 @@ impl AlphaBeta {
                 *h += bonus - *h * bonus / HISTORY_MAX;
             }
             self.prior_quiet[ply - 1] = slots;
+            let (keys, rows) = std::mem::take(&mut self.prior_cont[ply - 1]);
+            if rows != NO_CONT {
+                for &k in &keys {
+                    self.cont_update(rows, k, bonus);
+                }
+            }
+            self.prior_cont[ply - 1] = (keys, rows);
         }
         let proven = mate_proven(best, best_proven, all_proven);
         // A fail-low with actions the action cap left unsearched bounds nothing: one of those
@@ -4161,10 +4172,18 @@ impl AlphaBeta {
     fn note_prior(&mut self, s: &State, act: &MoveSeq, ply: usize, valid: bool) {
         let mut slots = std::mem::take(&mut self.prior_quiet[ply]);
         slots.clear();
+        let mut keys = std::mem::take(&mut self.prior_cont[ply].0);
+        keys.clear();
+        let mut rows = NO_CONT;
         if valid && !Self::is_tactical(s, act) {
             slots.extend(act.iter().map(|m| history_index(s, m)));
+            keys.extend(act.iter().map(|m| follow_key(mover_victim(s, m).0, m)));
+            if ply <= MAX_PLY {
+                rows = self.cont_rows(s, ply);
+            }
         }
         self.prior_quiet[ply] = slots;
+        self.prior_cont[ply] = (keys, rows);
     }
 
     /// A transposition-table cutoff by quiet action `act`: `on_cutoff`'s bonus to its semimoves
