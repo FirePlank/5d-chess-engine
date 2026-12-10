@@ -3,6 +3,9 @@
 //! Quiescence searches captures and promotions, with one quiet filler move per board.
 
 use super::hce;
+
+#[path = "mate_solver.rs"]
+pub mod mate_solver;
 use super::time::TimePlan;
 use super::{Limits, OptionValue};
 use crate::core::action::{Action, FullMove, MoveSeq};
@@ -4792,6 +4795,9 @@ impl AlphaBeta {
             self.resume = None;
             return Some(Action::from_seq(m, root));
         }
+        // A forced mate by checks (df-pn, `mate_solver`): its first action leads the roots and
+        // its line's actions are in the table; the search confirms it or not.
+        let solved_mate = if self.multipv <= 1 { self.root_mate_solve(root, plan.as_ref()).filter(|m| !self.root_excluded(m)) } else { None };
         let mut agen = BestFirstCursor::default();
         let mut first = Self::without_future(root, &hc, &ss);
         let star_hcs = first.hcs.clone();
@@ -4891,6 +4897,9 @@ impl AlphaBeta {
         // The probe's mate is a root action, searched first: every depth's line (and a
         // resumed search) has it.
         if let Some(m) = &future_mate {
+            roots.retain(|r| r.1 != *m);
+            roots.insert(0, (i32::MAX, m.clone()));
+        } else if let Some(m) = &solved_mate {
             roots.retain(|r| r.1 != *m);
             roots.insert(0, (i32::MAX, m.clone()));
         }
