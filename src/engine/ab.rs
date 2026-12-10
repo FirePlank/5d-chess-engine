@@ -3958,12 +3958,6 @@ impl AlphaBeta {
                 }
             }
             self.tacticals[ply.min(MAX_PLY)] = tried;
-            // Its quiet semimoves (the other boards' moves of a mixed multi-board action) learn
-            // in the quiet history as a quiet cutoff's would.
-            let h = s.get_board_size().1;
-            for m in act.iter().filter(|m| !Self::tactical_move(s, m, h)) {
-                gravity(&mut self.history[history_index(s, m)], bonus);
-            }
             return;
         }
         // Gravity updates (Stockfish, Apeiron, Peras): a bonus to the cutting action's moves and
