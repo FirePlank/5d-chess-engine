@@ -40,7 +40,7 @@ mkdir -p "$R/games/sprt"
 ghr() {
   local o end=$(( $(date +%s) + ${GH_RETRY_S:-1800} )) n=0
   while :; do
-    o=$(timeout 60 "$@") && { echo "$o"; return 0; }
+    o=$(timeout -k 10 60 "$@") && { echo "$o"; return 0; }
     n=$((n + 1))
     (( n == 1 || n % 10 == 0 )) && echo "$(date +%H:%M:%S) GitHub call failed ($n): $*; retrying" >&2
     [ "$(date +%s)" -ge "$end" ] && return 1
@@ -88,10 +88,10 @@ declare -A LAST_SEEN LAST_CHANGE
 # The run's status, or "unknown" after 2 min without GitHub (the loop goes on and keeps
 # checking the time cap).
 run_status() { GH_RETRY_S=120 ghr gh api "repos/$REPO/actions/runs/$ID" -q .status || echo unknown; }
-# Cancel the run (a completed run needs none) and wait up to 15 min for it to stop; the shard
+# Cancel the run (a completed run needs none) and wait up to 5 min for it to stop; the shard
 # download that follows works either way.
 cancel_and_wait() {
-  local end=$(( $(date +%s) + 900 )) st
+  local end=$(( $(date +%s) + 300 )) st
   ghr gh api -X POST "repos/$REPO/actions/runs/$ID/cancel" > /dev/null 2>&1 || true
   until st=$(run_status); [ "$st" = completed ] || [ "$(date +%s)" -ge "$end" ]; do sleep 10; done
 }
@@ -140,7 +140,7 @@ if grep -qE 'failure|timed_out|startup_failure' <<< "$SETUP"; then
 fi
 T="$R/games/sprt/.remote_${NAME}_$$"; rm -rf "$T"
 tries=0
-until timeout 600 gh run download "$ID" -p "shard-*" -D "$T"; do
+until timeout -k 10 600 gh run download "$ID" -p "shard-*" -D "$T"; do
   rm -rf "$T"; tries=$((tries + 1))
   if [ $tries -ge 60 ]; then
     echo "ERROR: no shard artifacts for run $ID after $tries attempts" >&2
