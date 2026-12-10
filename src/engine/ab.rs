@@ -3365,11 +3365,6 @@ impl AlphaBeta {
                         }
                         if v < sb {
                             tt_ext = 1;
-                        } else if sc >= beta && !pv {
-                            // Not singular, and its bound already beats beta: other actions
-                            // hold too, so it is searched a ply shallower (Stockfish's
-                            // negative extension).
-                            tt_ext = -1;
                         }
                     }
             }
@@ -3394,7 +3389,7 @@ impl AlphaBeta {
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             // The TT action keeps the node's PV status; killers after it are null-window.
             let v = if k == 0 && tt_action.is_some() && !(excl_node && self.excluded.as_ref() == tt_action.as_ref()) {
-                self.sing_exts[ply + 1] += tt_ext.max(0) as u8;
+                self.sing_exts[ply + 1] += tt_ext as u8;
                 let v = -self.negamax(s, child_depth - 1 + tt_ext, ply + 1, -beta, -alpha, pv);
                 s.unmake(mark);
                 v
