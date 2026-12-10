@@ -3662,8 +3662,11 @@ impl AlphaBeta {
                     } else {
                         v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false);
                         if !self.aborted && v > alpha && r > 0 {
+                            // Far above the best so far: the re-search goes a ply deeper
+                            // (Stockfish's doDeeper), since this action may take over the node.
+                            let deeper = (v.abs() < MATE - 1000 && v > best + RFP_MARGIN) as i32;
                             self.known_check = child_check;
-                            v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
+                            v = -self.negamax(s, child_depth - 1 + deeper, ply + 1, -alpha - 1, -alpha, false);
                         }
                         if !self.aborted && v > alpha && v < beta && pv {
                             self.known_check = child_check;
