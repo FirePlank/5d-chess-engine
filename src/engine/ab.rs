@@ -3453,7 +3453,7 @@ impl AlphaBeta {
                 }
             }
             if alpha >= beta {
-                self.on_cutoff(s, &act, depth, ply);
+                self.on_cutoff(s, &act, depth + (best > beta + RFP_MARGIN) as i32, ply);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -3523,7 +3523,7 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.bufs.push(nb);
-                self.on_cutoff(s, &act, depth, ply);
+                self.on_cutoff(s, &act, depth + (best > beta + RFP_MARGIN) as i32, ply);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -3754,7 +3754,7 @@ impl AlphaBeta {
                         }
                     }
                     if alpha >= beta {
-                        self.on_cutoff(s, &act, depth, ply);
+                        self.on_cutoff(s, &act, depth + (best > beta + RFP_MARGIN) as i32, ply);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -3832,7 +3832,7 @@ impl AlphaBeta {
                         }
                     }
                     if alpha >= beta {
-                        self.on_cutoff(s, &act, depth, ply);
+                        self.on_cutoff(s, &act, depth + (best > beta + RFP_MARGIN) as i32, ply);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -3934,6 +3934,7 @@ impl AlphaBeta {
         if Self::is_tactical(s, act) {
             return;
         }
+        // (`depth` is a ply more for a cut far above beta: Stockfish's bigger bonus then.)
         // Gravity updates (Stockfish, Apeiron, Peras): a bonus to the cutting action's moves and
         // the same malus to the quiet actions searched before it here; entries stay within
         // `HISTORY_MAX` and move less the closer they are to it.
