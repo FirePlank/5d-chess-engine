@@ -3639,7 +3639,7 @@ impl AlphaBeta {
                             }
                             // Earlier actions here were mostly refuted (their replies cut):
                             // a late one likely is too.
-                            if self.cutoff_cnt[ply + 1] > 2 {
+                            if self.cutoff_cnt[ply + 1] > 1 {
                                 r += 1;
                             }
                             if pressure && !pressure_variant {
