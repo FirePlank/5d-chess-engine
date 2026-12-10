@@ -3298,6 +3298,11 @@ impl AlphaBeta {
         let mut threat = false;
         self.threat_ext[ply] = 0;
         self.cutoff_cnt[ply + 1] = 0;
+        // The killers two plies down are this subtree's own from here (Stockfish): a cousin
+        // subtree's are rarely legal or good in it.
+        if let Some(k) = self.killers.get_mut(ply + 2) {
+            *k = Default::default();
+        }
         if !pv && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
