@@ -347,8 +347,6 @@ struct TtEntry {
     generation: u8,
     /// Written by a helper thread (see `AlphaBeta::negamax`'s probe).
     helper: bool,
-    /// The position was searched as a PV node, or its entry said so (Stockfish's ttPv).
-    was_pv: bool,
     score: i32,
     action: MoveSeq,
 }
@@ -462,7 +460,7 @@ impl TtTable {
         None
     }
 
-    fn store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, helper: bool, was_pv: bool) {
+    fn store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, helper: bool) {
         let generation = self.generation.load(Ordering::Relaxed);
         let bucket = self.bucket(key);
         // The slot holding the position if any, else the least valuable: empty first, then the
@@ -504,7 +502,6 @@ impl TtTable {
         let proof_kept = same && e.key == key && e.proven && e.score.abs() >= MATE - 1000 && !proven;
         if proof_kept {
         } else if keep {
-            e.was_pv |= was_pv;
             e.action.assign_seq(action);
             if e.action.spilled() && !self.spilled.load(Ordering::Relaxed) {
                 self.spilled.store(true, Ordering::Relaxed);
@@ -519,7 +516,6 @@ impl TtTable {
             e.proven = proven;
             e.generation = generation;
             e.helper = helper;
-            e.was_pv = was_pv;
             e.score = score;
             e.action.assign_seq(action);
             if e.action.spilled() && !self.spilled.load(Ordering::Relaxed) {
@@ -1219,11 +1215,11 @@ impl AlphaBeta {
     }
 
     #[inline]
-    fn tt_store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, was_pv: bool) {
+    fn tt_store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq) {
         if key == self.excl_key && self.excluded.is_some() {
             return;
         }
-        self.tt.store(key, depth, bound, score, proven, action, self.thread_id != 0, was_pv);
+        self.tt.store(key, depth, bound, score, proven, action, self.thread_id != 0);
     }
 
     fn check_abort(&mut self) -> bool {
@@ -3272,20 +3268,16 @@ impl AlphaBeta {
                     return Ok((sc, e.proven));
                 }
             }
-            Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv))
+            Err(if e.action.is_empty() { None } else { Some(e.action.clone()) })
         });
-        let mut tt_was_pv = false;
         match probe {
             Some(Ok((sc, proven))) => {
                 self.proven = proven;
                 return sc;
             }
-            Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
+            Some(Err(a)) => tt_action = a,
             None => {}
         }
-        // On a PV now or once (Stockfish's ttPv): stored with the node's entry, and its late
-        // actions are reduced a ply less (a former PV node is where the best line may return).
-        let tt_pv = pv || tt_was_pv;
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
         let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
@@ -3415,7 +3407,7 @@ impl AlphaBeta {
             if alpha >= beta {
                 self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
-                self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                 self.proven = proven;
                 return best;
             }
@@ -3452,7 +3444,7 @@ impl AlphaBeta {
                 if pv {
                     self.pv_update(ply, &act);
                 }
-                self.tt_store(key, depth, Bound::Exact, mate_to_tt(v, ply), true, &act, tt_pv);
+                self.tt_store(key, depth, Bound::Exact, mate_to_tt(v, ply), true, &act);
                 self.proven = true;
                 return v;
             }
@@ -3485,7 +3477,7 @@ impl AlphaBeta {
                 self.bufs.push(nb);
                 self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
-                self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                 self.proven = proven;
                 return best;
             }
@@ -3648,7 +3640,7 @@ impl AlphaBeta {
                                 r = 1.min(depth - 2).max(0);
                             }
                         } else if !ic || check_variant {
-                            r = lmr(depth, searched) - tt_pv as i32;
+                            r = lmr(depth, searched) - pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
@@ -3712,7 +3704,7 @@ impl AlphaBeta {
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
                         let proven = mate_proven(best, best_proven, false);
-                        self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                        self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                         self.proven = proven;
                         break 'search Some(best);
                     }
@@ -3790,7 +3782,7 @@ impl AlphaBeta {
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
                         let proven = mate_proven(best, best_proven, false);
-                        self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                        self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                         self.proven = proven;
                         break 'widen Some(best);
                     }
@@ -3847,7 +3839,7 @@ impl AlphaBeta {
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
         // deeper searches of this node.
         if bound != Bound::Upper || (exhausted && !skipped) {
-            self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+            self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action);
         }
         self.proven = proven;
         best
