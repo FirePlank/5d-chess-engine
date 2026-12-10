@@ -3640,7 +3640,7 @@ impl AlphaBeta {
                             // Earlier actions here were mostly refuted (their replies cut):
                             // a late one likely is too.
                             if self.cutoff_cnt[ply + 1] > 2 {
-                                r += 1;
+                                r += 1 + (self.cutoff_cnt[ply + 1] > 5) as i32;
                             }
                             if pressure && !pressure_variant {
                                 r = 0;
