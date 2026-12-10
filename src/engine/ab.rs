@@ -3635,12 +3635,11 @@ impl AlphaBeta {
                     if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || refuted) {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
-                        if !reducible || (ic && !check_variant) {
-                            // (A new check too, where earlier actions keep being refuted.)
-                            if refuted && !pv {
+                        if !reducible {
+                            if !ic && !pv {
                                 r = 1.min(depth - 2).max(0);
                             }
-                        } else {
+                        } else if !ic || check_variant {
                             r = lmr(depth, searched) - pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
