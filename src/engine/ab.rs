@@ -3628,10 +3628,18 @@ impl AlphaBeta {
                     let mut child_check = None;
                     // Checking actions are not reduced: mating lines run through them. Nor is any
                     // action at a mate threat (see `threat`).
-                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && reducible {
+                    // A new capture set is reduced one ply where earlier actions here keep being
+                    // refuted (see `cutoff_cnt`): at 2+ boards these are the largest class of
+                    // late actions searched at full depth.
+                    let refuted = self.cutoff_cnt[ply + 1] > 2;
+                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || refuted) {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
-                        if !ic || check_variant {
+                        if !reducible {
+                            if !ic && !pv {
+                                r = 1.min(depth - 2).max(0);
+                            }
+                        } else if !ic || check_variant {
                             r = lmr(depth, searched) - pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
