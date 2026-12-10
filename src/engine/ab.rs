@@ -734,6 +734,8 @@ pub struct AlphaBeta {
     /// Per ply: the butterfly-history slots of the quiet action searched from that ply (empty
     /// for a tactical one, a null move or the root's parent), rewarded when its reply fails low.
     prior_quiet: Vec<Vec<usize>>,
+    /// Per ply: whether that quiet action was the first searched there.
+    prior_first: Vec<bool>,
     /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
     tacticals: Vec<Vec<MoveSeq>>,
     /// Per-node buffers, reused down the recursion.
@@ -1190,6 +1192,7 @@ impl AlphaBeta {
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
+            prior_first: vec![false; MAX_PLY + 2],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
@@ -3566,7 +3569,7 @@ impl AlphaBeta {
         }
         for (k, act) in remembered.into_iter().enumerate() {
             self.prev_keys[ply] = remembered_key(s, &act);
-            self.note_prior(s, &act, ply, self.prev_keys[ply] != NO_KEY);
+            self.note_prior(s, &act, ply, self.prev_keys[ply] != NO_KEY, searched == 0);
             let Some(mark) = Self::make_checked(s, &act) else { continue };
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             // The TT action keeps the node's PV status; killers after it are null-window.
@@ -3645,7 +3648,7 @@ impl AlphaBeta {
                 continue;
             }
             self.prev_keys[ply] = action_key(s, &act);
-            self.note_prior(s, &act, ply, true);
+            self.note_prior(s, &act, ply, true, searched == 0);
             let mark = Self::make(s, &act);
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             let v = self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv);
@@ -3821,7 +3824,7 @@ impl AlphaBeta {
                         seen
                     };
                     self.prev_keys[ply] = action_key(s, &act);
-                    self.note_prior(s, &act, ply, true);
+                    self.note_prior(s, &act, ply, true, searched == 0);
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -3961,7 +3964,7 @@ impl AlphaBeta {
                         break 'widen None;
                     }
                     self.prev_keys[ply] = action_key(s, &act);
-                    self.note_prior(s, &act, ply, true);
+                    self.note_prior(s, &act, ply, true, searched == 0);
                     let mark = Self::make(s, &act);
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
@@ -4092,6 +4095,17 @@ impl AlphaBeta {
 
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         self.cutoff_cnt[ply] += 1;
+        // Stockfish: the quiet action searched first at the parent (its best guess) is refuted
+        // here: its moves lose the bonus a cutoff would give.
+        if ply > 0 && self.prior_first[ply - 1] {
+            let malus = (150 * depth - 90).clamp(0, 1600);
+            let slots = std::mem::take(&mut self.prior_quiet[ply - 1]);
+            for &i in &slots {
+                let h = &mut self.history[i];
+                *h -= malus + *h * malus / HISTORY_MAX;
+            }
+            self.prior_quiet[ply - 1] = slots;
+        }
         self.remember_boards(s, act);
         if Self::is_tactical(s, act) {
             // Capture history (Stockfish, Apeiron, Peras): the cutting action's captures get a
@@ -4158,7 +4172,8 @@ impl AlphaBeta {
 
     /// Notes the butterfly-history slots of `act`, searched from `ply`, if it is quiet (`valid`:
     /// its boards exist, false for a remembered action that failed that check).
-    fn note_prior(&mut self, s: &State, act: &MoveSeq, ply: usize, valid: bool) {
+    fn note_prior(&mut self, s: &State, act: &MoveSeq, ply: usize, valid: bool, first: bool) {
+        self.prior_first[ply] = first;
         let mut slots = std::mem::take(&mut self.prior_quiet[ply]);
         slots.clear();
         if valid && !Self::is_tactical(s, act) {
