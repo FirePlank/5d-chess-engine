@@ -184,17 +184,6 @@ const DEFAULT_HASH_MB: usize = 64;
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
 const HISTORY_MAX: i32 = 16384;
-/// Continuation history: weights (/1024) of the 1-ply (opponent's last action) and 2-ply (own
-/// previous action) follow-ups, and the divisor that brings them to butterfly-history units.
-const CONT_WEIGHTS: [i32; 2] = [1024, 712];
-const CONT_DIV: i32 = 8;
-/// Follow-up keys: 16 piece slots x 64 board-local squares.
-const KEY_BITS: usize = 10;
-/// No continuation-history row.
-const NO_ROW: u32 = u32::MAX;
-const NO_CONT: [u32; 2] = [NO_ROW; 2];
-/// No follow-up key: no previous action (the root's parent, a null move).
-const NO_KEY: u16 = u16::MAX;
 
 /// How far the search for a checkmate in one goes (`MateVerify` option, `MateVerify::Auto` by
 /// default): in a game a share of the move's time, in an analysis a few seconds.
@@ -726,11 +715,6 @@ pub struct AlphaBeta {
     quiets: Vec<Vec<MoveSeq>>,
     /// Capture history (indexed as `history`): how often a capture cut, for ordering captures.
     cap_history: Vec<i32>,
-    /// Continuation history: by follow-up (1 or 2 plies back), side to move, the follow-up
-    /// key of that earlier action and the follow-up key of a quiet semimove.
-    cont_history: Vec<i16>,
-    /// Per ply: the follow-up key (`action_key`) of the action searched from that ply.
-    prev_keys: Vec<u16>,
     /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
     tacticals: Vec<Vec<MoveSeq>>,
     /// Per-node buffers, reused down the recursion.
@@ -922,57 +906,6 @@ fn history_index(s: &State, m: &FullMove) -> usize {
     history_index_of(mover_victim(s, m).0, m, s.get_present().1)
 }
 
-/// Piece slot (1..=12; 0 for none) for the follow-up keys.
-#[inline]
-fn piece_slot(pc: Piece) -> usize {
-    match pc {
-        PAWN_W => 1,
-        BRAWN_W => 2,
-        KNIGHT_W => 3,
-        BISHOP_W => 4,
-        ROOK_W => 5,
-        QUEEN_W => 6,
-        PRINCESS_W => 7,
-        UNICORN_W => 8,
-        DRAGON_W => 9,
-        COMMON_KING_W => 10,
-        KING_W => 11,
-        ROYAL_QUEEN_W => 12,
-        _ => 0,
-    }
-}
-
-/// Follow-up key of a semimove: the moved piece and its board-local destination (the board
-/// itself is left out, so the key stays meaningful as the present moves on).
-#[inline]
-fn follow_key(mover: Piece, m: &FullMove) -> u16 {
-    ((piece_slot(mover) << 6) | m.to.xy() as usize) as u16
-}
-
-/// Follow-up key of an action of `s`: its main semimove's (its most valuable capture, else
-/// its first travel, else its first semimove).
-fn action_key(s: &State, act: &MoveSeq) -> u16 {
-    let mut best: Option<(i32, u16)> = None;
-    for m in act {
-        let (mover, victim) = mover_victim(s, m);
-        let rank = if victim != NO_PIECE { 2 + piece_value(victim) } else { (m.from.tl() != m.to.tl()) as i32 };
-        if best.is_none_or(|b| rank > b.0) {
-            best = Some((rank, follow_key(mover, m)));
-        }
-    }
-    best.map_or(NO_KEY, |b| b.1)
-}
-
-/// `action_key` of a remembered action, which may not be legal in `s` (`NO_KEY` when `s`
-/// lacks its boards).
-fn remembered_key(s: &State, act: &MoveSeq) -> u16 {
-    let player = s.get_present().1;
-    if act.iter().any(|m| s.get_board_ptr(m.from.l(), m.from.t(), player).is_none() || s.get_board_ptr(m.to.l(), m.to.t(), player).is_none()) {
-        return NO_KEY;
-    }
-    action_key(s, act)
-}
-
 /// Whether a semimove gives check: anything on its result board attacking an enemy royal
 /// physically, or the moved piece itself attacking one across time or timelines (discovered
 /// superphysical checks are not looked for).
@@ -1099,8 +1032,6 @@ struct PhysStatic {
     /// Score without the history value and the check bonus.
     base: i32,
     history: u32,
-    /// `follow_key` of the move.
-    follow: u16,
     capture: bool,
     /// Gives check on its own board.
     physical_check: bool,
@@ -1125,8 +1056,6 @@ struct OrderScratch {
     /// History values of the branch coordinates, by coordinate, as they were when the
     /// node was ordered (the branch axes may be scored later).
     branch_history: Vec<i32>,
-    /// The node's continuation-history rows (`NO_CONT`: none).
-    cont: [u32; 2],
     /// Existing axes `start_actions` left unscored: every hypercuboid it started on holds a
     /// single coordinate there (boards the side to move need not play, at interior nodes).
     /// `order_skipped` scores them once a wider space needs them.
@@ -1184,8 +1113,6 @@ impl AlphaBeta {
             null_child: usize::MAX,
             quiets: vec![Vec::new(); MAX_PLY + 1],
             cap_history: vec![0; 2 << 16],
-            cont_history: vec![0; 4 << (2 * KEY_BITS)],
-            prev_keys: vec![NO_KEY; MAX_PLY + 2],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
@@ -1344,46 +1271,10 @@ impl AlphaBeta {
         if mover == KING_W || mover == COMMON_KING_W {
             base -= 200;
         }
-        PhysStatic { base, history: history_index_of(mover, m, s.get_present().1) as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
+        PhysStatic { base, history: history_index_of(mover, m, s.get_present().1) as u32, capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
     }
 
-    /// Quiet ordering value of a quiet semimove: its butterfly history plus its continuation
-    /// history under the node's rows `cont`.
-    #[inline]
-    fn quiet_value(&self, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
-        self.history[history_index_of(mover, m, black)] + self.cont_score(cont, follow_key(mover, m))
-    }
-
-    /// Weighted continuation history of the semimove with follow-up key `key`.
-    #[inline]
-    fn cont_score(&self, cont: [u32; 2], key: u16) -> i32 {
-        let mut sc = 0;
-        for (k, &row) in cont.iter().enumerate() {
-            if row != NO_ROW {
-                sc += self.cont_history[row as usize | key as usize] as i32 * CONT_WEIGHTS[k];
-            }
-        }
-        sc / (1024 * CONT_DIV)
-    }
-
-    /// Continuation-history rows of a node at `ply` of `s`: the follow-ups of the actions 1
-    /// and 2 plies back.
-    fn cont_rows(&self, s: &State, ply: usize) -> [u32; 2] {
-        let side = s.get_present().1 as usize;
-        let mut rows = NO_CONT;
-        for (k, row) in rows.iter_mut().enumerate() {
-            if let Some(p) = ply.checked_sub(k + 1) {
-                let key = self.prev_keys[p];
-                if key != NO_KEY {
-                    *row = ((((k << 1 | side) << KEY_BITS) | key as usize) << KEY_BITS) as u32;
-                }
-            }
-        }
-        rows
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn coord_score(&self, s: &State, info: &HcInfo, n: usize, i: Index, checks: &mut Option<CheckDetector>, history: Option<i32>, cont: [u32; 2]) -> i32 {
+    fn coord_score(&self, s: &State, info: &HcInfo, n: usize, i: Index, checks: &mut Option<CheckDetector>, history: Option<i32>) -> i32 {
         match info.entry(n, i) {
             Entry::Null => -5,
             Entry::Departing { .. } => 0,
@@ -1395,7 +1286,7 @@ impl AlphaBeta {
                 if victim != NO_PIECE {
                     sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1)] / 4;
                 } else {
-                    sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
+                    sc += history.unwrap_or_else(|| self.history[history_index_of(mover, m, s.get_present().1)]) / 3;
                 }
                 if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(s.get_board_size().1, s.get_present().1) {
                     sc += 9000;
@@ -1444,7 +1335,6 @@ impl AlphaBeta {
         if scores.len() < dim {
             scores.resize_with(dim, Vec::new);
         }
-        let cont = scratch.cont;
         let mut detector = if checks { Some(CheckDetector::new(info, s, scratch)) } else { None };
         // A move on a board an action creating a timeline activates is mostly filler beside the
         // timeline's creation: its score only breaks ties, so the action ranks by its travel.
@@ -1469,10 +1359,10 @@ impl AlphaBeta {
                 hist.resize(u[n].max().map(|i| i as usize + 1).unwrap_or(0), 0);
                 for i in u[n].iter() {
                     if let Some((m, mover)) = info.branch_arrival(i) {
-                        hist[i as usize] = self.quiet_value(mover, &m, s.get_present().1, cont);
+                        hist[i as usize] = self.history[history_index_of(mover, &m, s.get_present().1)];
                     }
                 }
-                sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont));
+                sc.push(self.coord_score(s, info, n, 0, &mut detector, None));
                 continue;
             }
             sc.resize(u[n].max().map(|i| i as usize + 1).unwrap_or(0), 0);
@@ -1504,7 +1394,7 @@ impl AlphaBeta {
                         let p = st[i as usize - 1];
                         let mut sc = p.base;
                         if !p.capture {
-                            sc += (self.history[p.history as usize] + self.cont_score(cont, p.follow)) / 3;
+                            sc += self.history[p.history as usize] / 3;
                         } else {
                             sc += self.cap_history[p.history as usize] / 4;
                         }
@@ -1514,7 +1404,7 @@ impl AlphaBeta {
                         }
                         (sc & !1) | check as i32
                     }
-                    _ => self.coord_score(s, info, n, i, &mut detector, recorded, cont),
+                    _ => self.coord_score(s, info, n, i, &mut detector, recorded),
                 };
                 let score = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
                 sc[i as usize] = score;
@@ -1838,7 +1728,6 @@ impl AlphaBeta {
     /// answered by the evasion search. The best score when one beats `alpha`, else None.
     fn q_sac_travels(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32) -> Option<i32> {
         let mut nb = self.bufs.pop().unwrap_or_default();
-        nb.order.cont = NO_CONT;
         let ss = nb.info.rebuild(s, true);
         let first = Self::without_future(s, &nb.info, &ss);
         {
@@ -2029,7 +1918,6 @@ impl AlphaBeta {
     /// is remembered for `replay_escape`.
     fn evasion(&mut self, s: &State, steps: u32, deadline: Option<Instant>) -> (Evasion, u32) {
         let mut nb = self.bufs.pop().unwrap_or_default();
-        nb.order.cont = NO_CONT;
         let r = {
             let NodeBufs { info, evasions, .. } = &mut *nb;
             evasions.ss = info.rebuild(s, false);
@@ -2709,14 +2597,13 @@ impl AlphaBeta {
     fn action_score(&self, s: &State, act: &MoveSeq, ply: usize) -> i32 {
         let mut sc = 0;
         let activated = Self::activated_lines(s);
-        let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
         for m in act {
             let (mover, victim) = mover_victim(s, m);
             let mut v = 0;
             if victim != NO_PIECE {
                 v += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
             } else {
-                v += self.quiet_value(mover, m, s.get_present().1, cont) / 3 / 4;
+                v += self.history[history_index_of(mover, m, s.get_present().1)] / 3 / 4;
             }
             if m.from.tl() != m.to.tl() && victim == NO_PIECE {
                 v -= 300;
@@ -2987,7 +2874,6 @@ impl AlphaBeta {
         let mut s = s.clone();
         s.enable_undo();
         let mut nb = self.bufs.pop().unwrap_or_default();
-        nb.order.cont = NO_CONT;
         let ss = nb.info.rebuild(&s, true);
         let t = Instant::now();
         let mut tchecks: Vec<MoveSeq> = Vec::new();
@@ -3241,7 +3127,6 @@ impl AlphaBeta {
             }
         // Search the evasions.
         let mut nb = self.bufs.pop().unwrap_or_default();
-        nb.order.cont = NO_CONT;
         {
             let NodeBufs { info, evasions, order, evasion_scores, .. } = &mut *nb;
             evasions.ss = info.rebuild(s, true);
@@ -3472,7 +3357,6 @@ impl AlphaBeta {
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
-                self.prev_keys[ply] = NO_KEY;
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
                 let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
@@ -3550,7 +3434,6 @@ impl AlphaBeta {
             remembered.extend(self.killers[ply].iter().flatten().filter(|k| tt_action.as_ref() != Some(*k)).cloned());
         }
         for (k, act) in remembered.into_iter().enumerate() {
-            self.prev_keys[ply] = remembered_key(s, &act);
             let Some(mark) = Self::make_checked(s, &act) else { continue };
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             // The TT action keeps the node's PV status; killers after it are null-window.
@@ -3589,7 +3472,6 @@ impl AlphaBeta {
         }
 
         let mut nb = self.bufs.pop().unwrap_or_default();
-        nb.order.cont = self.cont_rows(s, ply);
         let ss = nb.info.rebuild(s, true);
         // At ply 1, search travel_mate's checking travels right after the remembered actions;
         // otherwise they fall past the action cap and their mates go unseen.
@@ -3628,7 +3510,6 @@ impl AlphaBeta {
             if pre_tried.contains(&act) {
                 continue;
             }
-            self.prev_keys[ply] = action_key(s, &act);
             let mark = Self::make(s, &act);
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             let v = self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv);
@@ -3803,7 +3684,6 @@ impl AlphaBeta {
                         }
                         seen
                     };
-                    self.prev_keys[ply] = action_key(s, &act);
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -3942,7 +3822,6 @@ impl AlphaBeta {
                     if widened >= cap {
                         break 'widen None;
                     }
-                    self.prev_keys[ply] = action_key(s, &act);
                     let mark = Self::make(s, &act);
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
@@ -4101,36 +3980,10 @@ impl AlphaBeta {
                 gravity(&mut self.history[history_index(s, m)], -bonus);
             }
         }
-        // Continuation history, the same way: the cutting action's semimoves up, those of the
-        // quiet actions searched before it down, under the node's follow-up rows.
-        let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
-        if cont != NO_CONT {
-            for m in act {
-                self.cont_update(cont, follow_key(mover_victim(s, m).0, m), bonus);
-            }
-            for q in tried.iter().filter(|q| *q != act) {
-                for m in q {
-                    self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -bonus);
-                }
-            }
-        }
         self.quiets[ply.min(MAX_PLY)] = tried;
         if ply <= MAX_PLY && self.killers[ply][0].as_ref() != Some(act) {
             self.killers[ply][1] = self.killers[ply][0].take();
             self.killers[ply][0] = Some(act.clone());
-        }
-    }
-
-    /// Gravity update (as `on_cutoff`'s) of the continuation history of follow-up key `key`
-    /// under rows `cont`, each row's share by its weight.
-    fn cont_update(&mut self, cont: [u32; 2], key: u16, b: i32) {
-        for (k, &row) in cont.iter().enumerate() {
-            if row != NO_ROW {
-                let b = b * CONT_WEIGHTS[k] / 1024;
-                let e = &mut self.cont_history[row as usize | key as usize];
-                let h = *e as i32;
-                *e = (h + b - h * b.abs() / HISTORY_MAX) as i16;
-            }
         }
     }
 
@@ -4379,7 +4232,6 @@ impl Helper {
                     match msg {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
-                            e.cont_history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
@@ -4427,7 +4279,6 @@ impl AlphaBeta {
             *h = 0;
         }
         self.cap_history.iter_mut().for_each(|h| *h = 0);
-        self.cont_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
@@ -4584,7 +4435,6 @@ impl AlphaBeta {
         // still order this one, but this search's own cutoffs soon outweigh them.
         self.history.iter_mut().for_each(|h| *h /= 2);
         self.cap_history.iter_mut().for_each(|h| *h /= 2);
-        self.cont_history.iter_mut().for_each(|h| *h /= 2);
     }
 
     /// Search `root` and return the action to play. With `Threads` above 1 this is Lazy SMP:
@@ -5025,7 +4875,6 @@ impl AlphaBeta {
                     let (iter_nodes0, mut best_nodes) = (self.nodes, 0u64);
                     for (k, (_, act)) in roots.iter().enumerate() {
                         let act_nodes0 = self.nodes;
-                        self.prev_keys[0] = action_key(&work, act);
                         let mark = Self::make(&mut work, act);
                         let child_depth = self.root_child_depth(&work, act, depth);
                         let v = if k == 0 {
@@ -5250,7 +5099,6 @@ impl AlphaBeta {
         let mut top: Vec<i32> = Vec::with_capacity(want + 1);
         for (k, (_, act)) in roots.iter().enumerate() {
             let bar = if top.len() >= want { top[want - 1] } else { -INF };
-            self.prev_keys[0] = action_key(work, act);
             let mark = Self::make(work, act);
             let child_depth = self.root_child_depth(&work, act, depth);
             let mut exact = true;
