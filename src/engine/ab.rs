@@ -734,6 +734,10 @@ pub struct AlphaBeta {
     /// Per ply: the butterfly-history slots of the quiet action searched from that ply (empty
     /// for a tactical one, a null move or the root's parent), rewarded when its reply fails low.
     prior_quiet: Vec<Vec<usize>>,
+    /// Per ply: the late-move reduction the node is being searched with (0: none).
+    hind_r: Vec<i32>,
+    /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
+    node_eval: Vec<i32>,
     /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
     tacticals: Vec<Vec<MoveSeq>>,
     /// Per-node buffers, reused down the recursion.
@@ -1190,6 +1194,8 @@ impl AlphaBeta {
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
+            hind_r: vec![0; MAX_PLY + 3],
+            node_eval: vec![i32::MIN; MAX_PLY + 3],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
@@ -3461,6 +3467,16 @@ impl AlphaBeta {
         let tt_pv = pv || tt_was_pv;
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
+        // Hindsight extension (Stockfish): the parent reduced this node by 3+ plies, yet the
+        // reduced action did not worsen the side that played it (this side's static evaluation
+        // is no better than it was at the parent): the reduction was likely wrong, a ply back.
+        let depth = if ply > 0 && !pv && self.hind_r[ply] >= 3 && self.node_eval[ply - 1] != i32::MIN && !excl_node
+            && !known_check.unwrap_or_else(|| self.in_check(s))
+            && self.static_eval(s) <= -self.node_eval[ply - 1] {
+            depth + 1
+        } else {
+            depth
+        };
         let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
@@ -3516,6 +3532,7 @@ impl AlphaBeta {
         let mut searched = 0usize;
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
+        self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
             if pv { base * PV_CAP_MULT } else { base }
@@ -3867,7 +3884,9 @@ impl AlphaBeta {
                     if searched == 0 {
                         v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
                     } else {
+                        self.hind_r[ply + 1] = r;
                         v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false);
+                        self.hind_r[ply + 1] = 0;
                         if !self.aborted && v > alpha && r > 0 {
                             self.known_check = child_check;
                             v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
