@@ -3303,10 +3303,6 @@ impl AlphaBeta {
         if let Some(k) = self.killers.get_mut(ply + 2) {
             *k = Default::default();
         }
-        // (And the quiescence evasion killer there.)
-        if let Some(k) = self.qkillers.get_mut(ply + 2) {
-            *k = None;
-        }
         if !pv && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
