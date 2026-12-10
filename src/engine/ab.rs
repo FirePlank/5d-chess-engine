@@ -3517,6 +3517,9 @@ impl AlphaBeta {
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
+        // The TT action (searched, so valid here) captures or promotes: the position's best is
+        // tactical, and a late quiet action is unlikely to match it (Stockfish's ttCapture).
+        let tt_tactical = tt_action.as_ref().is_some_and(|a| pre_tried.contains(a) && Self::is_tactical(s, a));
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -3640,6 +3643,9 @@ impl AlphaBeta {
                             // Earlier actions here were mostly refuted (their replies cut):
                             // a late one likely is too.
                             if self.cutoff_cnt[ply + 1] > 2 {
+                                r += 1;
+                            }
+                            if quiet && tt_tactical {
                                 r += 1;
                             }
                             if pressure && !pressure_variant {
