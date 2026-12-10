@@ -4075,8 +4075,10 @@ impl AlphaBeta {
         self.remember_boards(s, act);
         if Self::is_tactical(s, act) {
             // Capture history (Stockfish, Apeiron, Peras): the cutting action's captures get a
-            // bonus, the tactical actions searched before it here a malus, with gravity.
-            let bonus = (8 * depth * depth).min(4000);
+            // bonus, the tactical actions searched before it here a larger malus, with gravity
+            // (the quiet history's linear shape).
+            let bonus = (150 * depth - 90).clamp(0, 1600);
+            let malus = (bonus * 1168 / 795).min(2400);
             let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
             let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| history_index(s, m)).collect::<Vec<_>>();
             for i in captures(s, act) {
@@ -4085,7 +4087,7 @@ impl AlphaBeta {
             let tried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
             for q in tried.iter().filter(|q| *q != act) {
                 for i in captures(s, q) {
-                    gravity(&mut self.cap_history[i], -bonus);
+                    gravity(&mut self.cap_history[i], -malus);
                 }
             }
             self.tacticals[ply.min(MAX_PLY)] = tried;
