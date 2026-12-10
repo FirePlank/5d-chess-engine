@@ -4090,7 +4090,10 @@ impl AlphaBeta {
         // Gravity updates (Stockfish, Apeiron, Peras): a bonus to the cutting action's moves and
         // the same malus to the quiet actions searched before it here; entries stay within
         // `HISTORY_MAX` and move less the closer they are to it.
-        let bonus = (8 * depth * depth).min(4000);
+        // Stockfish's shape: linear in depth, and the quiet actions that failed to cut lose more
+        // than the cutting one gains (1168/795).
+        let bonus = (150 * depth - 90).clamp(0, 1600);
+        let malus = (bonus * 1168 / 795).min(2400);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
             gravity(&mut self.history[history_index(s, m)], bonus);
@@ -4098,7 +4101,7 @@ impl AlphaBeta {
         let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         for q in tried.iter().filter(|q| *q != act) {
             for m in q {
-                gravity(&mut self.history[history_index(s, m)], -bonus);
+                gravity(&mut self.history[history_index(s, m)], -malus);
             }
         }
         // Continuation history, the same way: the cutting action's semimoves up, those of the
@@ -4110,7 +4113,7 @@ impl AlphaBeta {
             }
             for q in tried.iter().filter(|q| *q != act) {
                 for m in q {
-                    self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -bonus);
+                    self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -malus);
                 }
             }
         }
