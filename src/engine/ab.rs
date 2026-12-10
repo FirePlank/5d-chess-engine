@@ -701,9 +701,6 @@ pub struct AlphaBeta {
     /// Shared with the helper threads.
     tt: Arc<TtTable>,
     history: Vec<i32>,
-    /// Pawn history (Stockfish's): quiet semimoves by side, the pawn structure of the board
-    /// they leave (`PAWN_BUCKETS` buckets), piece slot and destination square.
-    pawn_history: Vec<i16>,
     killers: Vec<[Option<MoveSeq>; 2]>,
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
@@ -922,22 +919,6 @@ fn history_index_of(mover: Piece, m: &FullMove, black: bool) -> usize {
     let d = m.to - m.from;
     let k = (pc * 64 + m.to.xy() as usize) * 16 + (((d.t() + 2).clamp(0, 3)) * 4 + (d.l().signum() + 1)) as usize;
     (k & 0xffff) | (black as usize) << 16
-}
-
-/// Pawn-structure buckets of the pawn history.
-const PAWN_BUCKETS: usize = 1024;
-
-/// Pawn history slot of quiet semimove `m` by `mover`: side, the pawn structure of the board it
-/// leaves, piece slot, destination square.
-#[inline]
-fn pawn_index(s: &State, mover: Piece, m: &FullMove) -> usize {
-    let black = s.get_present().1;
-    let key = s.get_board_ptr(m.from.l(), m.from.t(), black).map_or(0, |b| {
-        let bb = b.raw_bbs();
-        let (w, k) = (bb[5] & bb[0], bb[5] & bb[1]);
-        (w.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ k.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> 54
-    }) as usize;
-    ((black as usize * PAWN_BUCKETS + key) << 10) | piece_slot(mover) << 6 | m.to.xy() as usize & 63
 }
 
 fn history_index(s: &State, m: &FullMove) -> usize {
@@ -1191,7 +1172,6 @@ impl AlphaBeta {
             hce,
             tt,
             history: vec![0; 2 << 16],
-            pawn_history: vec![0; 2 * PAWN_BUCKETS << 10],
             killers: vec![[None, None]; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
@@ -1374,15 +1354,8 @@ impl AlphaBeta {
     /// Quiet ordering value of a quiet semimove: its butterfly history plus its continuation
     /// history under the node's rows `cont`.
     #[inline]
-    fn quiet_value(&self, s: &State, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
-        self.history[history_index_of(mover, m, black)] + self.cont_score(cont, follow_key(mover, m)) + self.pawn_history[pawn_index(s, mover, m)] as i32
-    }
-
-    /// Gravity update of the pawn history of quiet semimove `m` (by `mover`).
-    fn pawn_update(&mut self, s: &State, mover: Piece, m: &FullMove, b: i32) {
-        let e = &mut self.pawn_history[pawn_index(s, mover, m)];
-        let h = *e as i32;
-        *e = (h + b - h * b.abs() / HISTORY_MAX) as i16;
+    fn quiet_value(&self, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
+        self.history[history_index_of(mover, m, black)] + self.cont_score(cont, follow_key(mover, m))
     }
 
     /// Weighted continuation history of the semimove with follow-up key `key`.
@@ -1426,7 +1399,7 @@ impl AlphaBeta {
                 if victim != NO_PIECE {
                     sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1)] / 4;
                 } else {
-                    sc += history.unwrap_or_else(|| self.quiet_value(s, mover, m, s.get_present().1, cont)) / 3;
+                    sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
                 }
                 if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(s.get_board_size().1, s.get_present().1) {
                     sc += 9000;
@@ -1500,7 +1473,7 @@ impl AlphaBeta {
                 hist.resize(u[n].max().map(|i| i as usize + 1).unwrap_or(0), 0);
                 for i in u[n].iter() {
                     if let Some((m, mover)) = info.branch_arrival(i) {
-                        hist[i as usize] = self.quiet_value(s, mover, &m, s.get_present().1, cont);
+                        hist[i as usize] = self.quiet_value(mover, &m, s.get_present().1, cont);
                     }
                 }
                 sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont));
@@ -2747,7 +2720,7 @@ impl AlphaBeta {
             if victim != NO_PIECE {
                 v += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
             } else {
-                v += self.quiet_value(s, mover, m, s.get_present().1, cont) / 3 / 4;
+                v += self.quiet_value(mover, m, s.get_present().1, cont) / 3 / 4;
             }
             if m.from.tl() != m.to.tl() && victim == NO_PIECE {
                 v -= 300;
@@ -4156,13 +4129,11 @@ impl AlphaBeta {
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
             gravity(&mut self.history[history_index(s, m)], bonus);
-            self.pawn_update(s, mover_victim(s, m).0, m, bonus);
         }
         let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         for q in tried.iter().filter(|q| *q != act) {
             for m in q {
                 gravity(&mut self.history[history_index(s, m)], -malus);
-                self.pawn_update(s, mover_victim(s, m).0, m, -malus);
             }
         }
         // Continuation history, the same way: the cutting action's semimoves up, those of the
@@ -4470,7 +4441,6 @@ impl Helper {
                     match msg {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
-                            e.pawn_history.iter_mut().for_each(|h| *h = 0);
                             e.cont_history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
@@ -4520,7 +4490,6 @@ impl AlphaBeta {
         }
         self.cap_history.iter_mut().for_each(|h| *h = 0);
         self.cont_history.iter_mut().for_each(|h| *h = 0);
-        self.pawn_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
@@ -4676,7 +4645,6 @@ impl AlphaBeta {
         // History carries over between searches at half weight: the last move's statistics
         // still order this one, but this search's own cutoffs soon outweigh them.
         self.history.iter_mut().for_each(|h| *h /= 2);
-        self.pawn_history.iter_mut().for_each(|h| *h /= 2);
         self.cap_history.iter_mut().for_each(|h| *h /= 2);
         self.cont_history.iter_mut().for_each(|h| *h /= 2);
     }
