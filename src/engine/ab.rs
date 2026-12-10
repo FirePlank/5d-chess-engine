@@ -61,7 +61,7 @@ const QT_CAP: usize = 2;
 const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
 const SING_DEPTH: i32 = 4;
-const SING_MARGIN: i32 = 91;
+const SING_MARGIN: i32 = 100;
 /// Singular extensions a line may take. Uncapped, they chained along the single-board plies
 /// after an f7 sac (nearly half the TT actions there test singular) and carried a depth-10
 /// search to ply 16, past the point where both timelines must be played again: that depth never
@@ -79,7 +79,7 @@ const RANK_PER_BOARD: u32 = 7;
 /// A combination of moves on several boards whose every move, played alone with the best moves
 /// elsewhere (in the star, see `AlphaBeta::star`), scored this far below alpha is reduced a
 /// ply more.
-const COMBO_MARGIN: i32 = 255;
+const COMBO_MARGIN: i32 = RFP_MARGIN;
 /// Late root actions (by the previous iteration's order) are searched shallower from this
 /// index on, and re-searched at full depth if they beat alpha.
 const ROOT_LMR_MIN_INDEX: usize = 6;
@@ -148,7 +148,7 @@ const NODE_GAP_STEPS: u32 = 1 << 16;
 /// ASP_WINDOW and multiplied by ASP_FAIL_MULT on each fail; past ASP_MAX_WINDOW or
 /// ASP_MAX_TRIES tries, a full-window search.
 const ASP_MIN_DEPTH: i32 = 2;
-const ASP_WINDOW: i32 = 728;
+const ASP_WINDOW: i32 = 750;
 const ASP_FAIL_MULT: i32 = 2;
 const ASP_MAX_WINDOW: i32 = ASP_WINDOW * 1000 / 60;
 const ASP_MAX_TRIES: i32 = 4;
@@ -162,7 +162,7 @@ const BOUND_INFO_MS: u128 = 1000;
 /// Late move reduction for the `index`-th action at `depth`: 1 + ln(depth) ln(index) / 3.
 #[inline]
 fn lmr(depth: i32, index: usize) -> i32 {
-    (1.19 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 2.90) as i32
+    (1.0 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) as i32
 }
 /// Ordering bonus of a checking semimove (above every capture).
 const CHECK_BONUS: i32 = 30_000;
@@ -173,12 +173,12 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// Reverse futility pruning: at non-PV nodes up to this depth, return the static eval when
 /// it beats beta by RFP_MARGIN per ply.
 const RFP_DEPTH: i32 = 2;
-const RFP_MARGIN: i32 = 253;
+const RFP_MARGIN: i32 = 250;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
-/// eval is at least beta, search the pass with depth reduced by NMP_R + depth * 100 / NMP_DIV (hundredths).
+/// eval is at least beta, search the pass with depth reduced by NMP_R + depth / NMP_DIV.
 const NMP_MIN_DEPTH: i32 = 3;
 const NMP_R: i32 = 2;
-const NMP_DIV: i32 = 381;
+const NMP_DIV: i32 = 4;
 const DEFAULT_HASH_MB: usize = 64;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
@@ -3311,7 +3311,7 @@ impl AlphaBeta {
                 }
             }
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
-                let r = NMP_R + depth * 100 / NMP_DIV;
+                let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
@@ -3890,7 +3890,7 @@ impl AlphaBeta {
         // Gravity updates (Stockfish, Apeiron, Peras): a bonus to the cutting action's moves and
         // the same malus to the quiet actions searched before it here; entries stay within
         // `HISTORY_MAX` and move less the closer they are to it.
-        let bonus = (9 * depth * depth).min(4093);
+        let bonus = (8 * depth * depth).min(4000);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
             gravity(&mut self.history[history_index(s, m)], bonus);
