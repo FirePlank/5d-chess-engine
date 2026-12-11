@@ -740,6 +740,9 @@ pub struct AlphaBeta {
     hind_r: Vec<i32>,
     /// Per ply: the node's ttPv flag (a fail-low child inherits it).
     pv_flag: Vec<bool>,
+    /// How often the TT action turned out best at non-PV nodes (Stockfish's ttMoveHistory,
+    /// within +-8192): a reliable TT action is extended more readily as singular.
+    tt_move_hist: i32,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
     /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
@@ -1202,6 +1205,7 @@ impl AlphaBeta {
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
             hind_r: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
+            tt_move_hist: 0,
             node_eval: vec![i32::MIN; MAX_PLY + 3],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
@@ -3575,7 +3579,7 @@ impl AlphaBeta {
                 let info = self.tt.probe(key, |e| (mate_from_tt(e.score, ply), e.depth as i32, e.bound));
                 if let Some((sc, ed, bound)) = info
                     && ed >= depth - 3 && matches!(bound, Bound::Lower | Bound::Exact) && sc.abs() < MATE - 1000 {
-                        let sb = sc - SING_MARGIN * depth;
+                        let sb = sc - SING_MARGIN * depth + self.tt_move_hist / 8;
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
@@ -4101,6 +4105,11 @@ impl AlphaBeta {
         // A fail-low with actions the action cap left unsearched bounds nothing: one of those
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
         // deeper searches of this node.
+        if !pv && !excl_node && searched > 0
+            && let Some(ta) = &tt_action {
+                let b: i32 = if same_moves(ta, &best_action) { 948 } else { -786 };
+                self.tt_move_hist += b - self.tt_move_hist * b.abs() / 8192;
+            }
         if bound != Bound::Upper || (exhausted && !skipped) {
             // Stockfish: a fail-low node under a ttPv parent is remembered as one, so the next
             // iteration reduces it a ply less (the refuted parent's line may come through it).
