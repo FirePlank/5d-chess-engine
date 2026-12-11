@@ -3530,6 +3530,8 @@ impl AlphaBeta {
         let mut best = -INF;
         let mut best_action = MoveSeq::new();
         let mut searched = 0usize;
+        // The last action's LMR re-search: whether it still beat alpha at full depth.
+        let mut relmr: Option<bool> = None;
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
         self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
@@ -3890,6 +3892,7 @@ impl AlphaBeta {
                         if !self.aborted && v > alpha && r > 0 {
                             self.known_check = child_check;
                             v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
+                            relmr = Some(v > alpha);
                         }
                         if !self.aborted && v > alpha && v < beta && pv {
                             self.known_check = child_check;
@@ -3899,6 +3902,20 @@ impl AlphaBeta {
                     s.unmake(mark);
                     if self.aborted {
                         break 'search Some(0);
+                    }
+                    // Post-LMR continuation update (Stockfish): a reduced quiet action that beat
+                    // alpha was ordered too late; one that then failed at full depth, too early.
+                    if let Some(held) = relmr.take()
+                        && quiet
+                        && ply <= MAX_PLY
+                    {
+                        let cont = self.cont_rows(s, ply);
+                        if cont != NO_CONT {
+                            let b = (150 * depth - 90).clamp(0, 1600) * if held { 1 } else { -1 };
+                            for m in act.iter() {
+                                self.cont_update(cont, follow_key(mover_victim(s, m).0, m), b);
+                            }
+                        }
                     }
                     if in_star {
                         singles.extend(off.iter().map(|&c| (c, v)));
