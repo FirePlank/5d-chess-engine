@@ -5078,7 +5078,9 @@ impl AlphaBeta {
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
             let aspire = depth >= ASP_MIN_DEPTH && completed_depth > 0 && prev_score.abs() < MATE - 1000;
-            let mut window = ASP_WINDOW;
+            // Wider as the score grows (Stockfish: 5 + meanSquaredScore / 11172, scaled to our
+            // units: about 3.8x at 200 cp), where scores swing and fail high or low repeatedly.
+            let mut window = ASP_WINDOW + ((prev_score as i64 * prev_score as i64) / 44_000).min(ASP_WINDOW as i64 * 8) as i32;
             let (mut lo, mut hi) = if aspire { (prev_score - window, prev_score + window) } else { (-INF, INF) };
             let mut tries = 0;
             // The action and line of the last fail high: kept if the re-search is interrupted
