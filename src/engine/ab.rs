@@ -918,15 +918,24 @@ fn exchange_loss(b: &Board, to: i32, player: bool, mover_value: i32) -> i32 {
 
 #[inline]
 /// History slot of a move by `black` (or white) of piece kind `mover` (colour-normalized).
-fn history_index_of(mover: Piece, m: &FullMove, black: bool) -> usize {
+fn history_index_of(mover: Piece, m: &FullMove, black: bool, threat: usize) -> usize {
     let pc = mover as usize;
     let d = m.to - m.from;
     let k = (pc * 64 + m.to.xy() as usize) * 16 + (((d.t() + 2).clamp(0, 3)) * 4 + (d.l().signum() + 1)) as usize;
-    (k & 0xffff) | (black as usize) << 16
+    (k & 0xffff) | (black as usize) << 16 | threat << 17
+}
+
+/// Threat bit of a move's history slot (Ethereal, Koivisto, Stormphrax): its piece is attacked
+/// on its board (the destination's bit too cost 6% NPS).
+#[inline]
+fn threat_bits(s: &State, m: &FullMove) -> usize {
+    let black = s.get_present().1;
+    let att = |l: i32, t: i32, sq: i32| s.get_board_ptr(l, t, black).is_some_and(|b| b.is_under_attack(sq, black));
+    att(m.from.l(), m.from.t(), m.from.xy()) as usize
 }
 
 fn history_index(s: &State, m: &FullMove) -> usize {
-    history_index_of(mover_victim(s, m).0, m, s.get_present().1)
+    history_index_of(mover_victim(s, m).0, m, s.get_present().1, threat_bits(s, m))
 }
 
 /// Piece slot (1..=12; 0 for none) for the follow-up keys.
@@ -1175,7 +1184,7 @@ impl AlphaBeta {
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             hce,
             tt,
-            history: vec![0; 2 << 16],
+            history: vec![0; 8 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
@@ -1190,7 +1199,7 @@ impl AlphaBeta {
             excl_key: 0,
             null_child: usize::MAX,
             quiets: vec![Vec::new(); MAX_PLY + 1],
-            cap_history: vec![0; 2 << 16],
+            cap_history: vec![0; 8 << 16],
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
@@ -1354,14 +1363,14 @@ impl AlphaBeta {
         if mover == KING_W || mover == COMMON_KING_W {
             base -= 200;
         }
-        PhysStatic { base, history: history_index_of(mover, m, s.get_present().1) as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
+        PhysStatic { base, history: history_index_of(mover, m, s.get_present().1, threat_bits(s, m)) as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
     }
 
     /// Quiet ordering value of a quiet semimove: its butterfly history plus its continuation
     /// history under the node's rows `cont`.
     #[inline]
-    fn quiet_value(&self, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
-        self.history[history_index_of(mover, m, black)] + self.cont_score(cont, follow_key(mover, m))
+    fn quiet_value(&self, s: &State, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
+        self.history[history_index_of(mover, m, black, threat_bits(s, m))] + self.cont_score(cont, follow_key(mover, m))
     }
 
     /// Weighted continuation history of the semimove with follow-up key `key`.
@@ -1403,9 +1412,9 @@ impl AlphaBeta {
                 // piece sink on their board, so best-first combinations avoid them.
                 let mut sc = -10 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
-                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1)] / 4;
+                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1, threat_bits(s, m))] / 4;
                 } else {
-                    sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
+                    sc += history.unwrap_or_else(|| self.quiet_value(s, mover, m, s.get_present().1, cont)) / 3;
                 }
                 if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(s.get_board_size().1, s.get_present().1) {
                     sc += 9000;
@@ -1479,7 +1488,7 @@ impl AlphaBeta {
                 hist.resize(u[n].max().map(|i| i as usize + 1).unwrap_or(0), 0);
                 for i in u[n].iter() {
                     if let Some((m, mover)) = info.branch_arrival(i) {
-                        hist[i as usize] = self.quiet_value(mover, &m, s.get_present().1, cont);
+                        hist[i as usize] = self.quiet_value(s, mover, &m, s.get_present().1, cont);
                     }
                 }
                 sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont));
@@ -2726,7 +2735,7 @@ impl AlphaBeta {
             if victim != NO_PIECE {
                 v += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
             } else {
-                v += self.quiet_value(mover, m, s.get_present().1, cont) / 3 / 4;
+                v += self.quiet_value(s, mover, m, s.get_present().1, cont) / 3 / 4;
             }
             if m.from.tl() != m.to.tl() && victim == NO_PIECE {
                 v -= 300;
