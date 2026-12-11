@@ -2085,7 +2085,9 @@ impl AlphaBeta {
         nb.order.cont = NO_CONT;
         let r = {
             let NodeBufs { info, evasions, .. } = &mut *nb;
-            evasions.ss = info.rebuild(s, false);
+            // Branch entries are built only once a hypercuboid needs them: an escape is mostly
+            // found before any (building them took half of each escape search).
+            evasions.ss = info.rebuild(s, true);
             evasions.forget();
             evasions.order = HcOrdering::Natural;
             evasions.branch_pending = false;
@@ -2094,7 +2096,19 @@ impl AlphaBeta {
             let r = loop {
                 let chunk = if deadline.is_some() { left.min(MATE_CHUNK_STEPS) } else { left };
                 evasions.budget = chunk;
-                if let Some(act) = evasions.next(info, s) {
+                let next = loop {
+                    match evasions.next_with(info, s, &mut |_| {}) {
+                        Ok(a) => break a,
+                        Err(NeedBranch) => {
+                            info.materialize_branch(s);
+                            // (The hypercuboid that asked for them is taken again: its step
+                            // is not counted twice.)
+                            evasions.budget += 1;
+                            evasions.steps_left += 1;
+                        }
+                    }
+                };
+                if let Some(act) = next {
                     self.escapes.retain(|e| *e != act);
                     self.escapes.insert(0, act);
                     self.escapes.truncate(ESCAPE_MEMO);
