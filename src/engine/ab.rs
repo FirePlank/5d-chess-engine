@@ -3613,6 +3613,9 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.on_cutoff(s, &act, depth, ply);
+                // Fail-high score blended toward beta by depth (Stockfish, Ethereal): a shallow
+                // cutoff's margin above beta is mostly noise.
+                let best = if best.abs() < MATE - 1000 && beta.abs() < MATE - 1000 { (best * depth + beta) / (depth + 1) } else { best };
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -3686,6 +3689,9 @@ impl AlphaBeta {
             if alpha >= beta {
                 self.bufs.push(nb);
                 self.on_cutoff(s, &act, depth, ply);
+                // Fail-high score blended toward beta by depth (Stockfish, Ethereal): a shallow
+                // cutoff's margin above beta is mostly noise.
+                let best = if best.abs() < MATE - 1000 && beta.abs() < MATE - 1000 { (best * depth + beta) / (depth + 1) } else { best };
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -3923,6 +3929,9 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
+                        // Fail-high score blended toward beta by depth (Stockfish, Ethereal): a shallow
+                        // cutoff's margin above beta is mostly noise.
+                        let best = if best.abs() < MATE - 1000 && beta.abs() < MATE - 1000 { (best * depth + beta) / (depth + 1) } else { best };
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -4003,6 +4012,9 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
+                        // Fail-high score blended toward beta by depth (Stockfish, Ethereal): a shallow
+                        // cutoff's margin above beta is mostly noise.
+                        let best = if best.abs() < MATE - 1000 && beta.abs() < MATE - 1000 { (best * depth + beta) / (depth + 1) } else { best };
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
