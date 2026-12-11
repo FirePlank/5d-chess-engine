@@ -3691,13 +3691,8 @@ impl AlphaBeta {
             add(7, st.iter().any(|&(_, _, v)| v >= 400) as u64);
         }
         let null_esc = null_threat.clone();
-        // No threat from a null move (it ran at 0.1% of interior nodes with one): the static map
-        // orders the escapes (the reductions keep to the null move's threat).
-        if null_threat.is_empty() {
-            static_threats(s, &mut null_threat);
-        }
         // A piece worth a minor or more is threatened: quiet actions that leave it are suspect.
-        let big_threat = null_esc.iter().any(|&(_, _, v)| v >= 400);
+        let big_threat = null_threat.iter().any(|&(_, _, v)| v >= 400);
         nb.order.threat = null_threat;
         let ss = nb.info.rebuild(s, true);
         // At ply 1, search travel_mate's checking travels right after the remembered actions;
