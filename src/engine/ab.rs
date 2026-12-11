@@ -1417,9 +1417,6 @@ impl AlphaBeta {
                     // move, Lunar's threat history): the defence is on those boards.
                     if threat.contains(&(m.from.l(), m.from.xy())) {
                         sc += NULL_THREAT_ESCAPE;
-                    } else if threat.iter().any(|&(l, _)| l == m.from.l()) {
-                        // Another move on the threatened board (a defence or a block).
-                        sc += NULL_THREAT_ESCAPE / 4;
                     }
                 }
                 if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(s.get_board_size().1, s.get_present().1) {
