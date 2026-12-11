@@ -740,8 +740,6 @@ pub struct AlphaBeta {
     hind_r: Vec<i32>,
     /// Per ply: the node's ttPv flag (a fail-low child inherits it).
     pv_flag: Vec<bool>,
-    /// Per ply: the null-move threat squares the node used (see `NULL_THREAT_ESCAPE`).
-    null_threats: Vec<Vec<(i32, i32)>>,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
     /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
@@ -1204,7 +1202,6 @@ impl AlphaBeta {
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
             hind_r: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
-            null_threats: vec![Vec::new(); MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
@@ -3506,9 +3503,6 @@ impl AlphaBeta {
         // along a line): the defence has to be found here, not an iteration later.
         let mut threat = false;
         let mut null_threat: Vec<(i32, i32)> = Vec::new();
-        if ply <= MAX_PLY + 2 {
-            self.null_threats[ply].clear();
-        }
         self.threat_ext[ply] = 0;
         self.cutoff_cnt[ply + 1] = 0;
         // The killers two plies down are this subtree's own from here (Stockfish): a cousin
@@ -3653,15 +3647,6 @@ impl AlphaBeta {
 
         let mut nb = self.bufs.pop().unwrap_or_default();
         nb.order.cont = self.cont_rows(s, ply);
-        // No null move here (too shallow, in check, eval below beta): the grandparent's threat,
-        // against the same side, mostly still stands.
-        let mut null_threat = null_threat;
-        if null_threat.is_empty() && ply >= 2 && ply <= MAX_PLY + 2 {
-            null_threat.clone_from(&self.null_threats[ply - 2]);
-        }
-        if ply <= MAX_PLY + 2 {
-            self.null_threats[ply].clone_from(&null_threat);
-        }
         let null_esc = null_threat.clone();
         nb.order.threat = null_threat;
         let ss = nb.info.rebuild(s, true);
@@ -3918,7 +3903,7 @@ impl AlphaBeta {
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
-                    if weak && !pressure && !threat && !escape && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                    if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         skipped = true;
                         continue;
