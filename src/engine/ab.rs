@@ -3493,9 +3493,7 @@ impl AlphaBeta {
             *k = Default::default();
         }
         if !pv && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
-            // Not when the table remembers a quiet action here (Stockfish: RFP only without a TT
-            // move or with a capture): a known good quiet action deserves the search.
-            if depth <= RFP_DEPTH && tt_action.as_ref().is_none_or(|a| remembered_key(s, a) == NO_KEY || Self::is_tactical(s, a)) {
+            if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
                 if e - RFP_MARGIN * depth >= beta {
                     return e;
