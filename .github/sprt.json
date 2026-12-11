@@ -1,6 +1,6 @@
 {
-  "name": "data_1212b",
-  "old": "06a85c8",
+  "name": "data_1211",
+  "old": "afc9e03",
   "games": 1000000,
   "shards": 39,
   "tc": "tc 10+0.1",
@@ -10,11 +10,11 @@
   "old_args": "",
   "base": "self",
   "book": "data/books/mixed.g",
-  "max_seconds": 2640,
+  "max_seconds": 3240,
   "threads": 1,
   "selfplay": false,
   "book_plies": 10,
   "book_margin": 1200,
   "seed_base": 0,
-  "tc_new": "10+0.1"
+  "tc_new": ""
 }
