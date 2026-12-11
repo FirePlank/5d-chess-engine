@@ -58,7 +58,7 @@ const QCAP: usize = 4;
 const QT_GEN: usize = 8;
 const QT_CAP: usize = 2;
 /// Ordering bonus of a quiet move of a piece the null move's refutation captures.
-const NULL_THREAT_ESCAPE: i32 = 1000;
+const NULL_THREAT_ESCAPE: i32 = 2000;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
