@@ -393,6 +393,41 @@ def blocks_of(d):
     return [(a, min(a + BLOCK, d.n)) for a in range(0, d.n, BLOCK)]
 
 
+def epoch_batches(plan, rng, args):
+    """(block, sorted rows) of one epoch's training batches. With --mix K, K blocks are open at
+    once and each batch comes from one of them at random (by rows left), so consecutive batches
+    mix exports and games instead of running through one block at a time."""
+    load = lambda x: x[0].block(x[1], x[2])
+    if args.mix <= 1:
+        for blk in prefetched(plan, load):
+            rows = rng.permutation(np.nonzero(~is_val(blk.rec, args.val_mod))[0])
+            for j in range(0, len(rows), args.batch):
+                yield blk, np.sort(rows[j:j + args.batch])
+        return
+    src = prefetched(plan, load)
+    active = []
+
+    def refill():
+        while len(active) < args.mix:
+            blk = next(src, None)
+            if blk is None:
+                return
+            rows = rng.permutation(np.nonzero(~is_val(blk.rec, args.val_mod))[0])
+            if len(rows):
+                active.append([blk, rows, 0])
+
+    refill()
+    while active:
+        left = np.array([len(a[1]) - a[2] for a in active], dtype=np.float64)
+        i = int(rng.choice(len(active), p=left / left.sum()))
+        blk, rows, pos = active[i]
+        active[i][2] = pos + args.batch
+        yield blk, np.sort(rows[pos:pos + args.batch])
+        if active[i][2] >= len(rows):
+            active.pop(i)
+            refill()
+
+
 def is_val(rec, val_mod):
     return (rec['h'][:, 2].astype(np.int64) % val_mod) == 0
 
@@ -479,6 +514,9 @@ def main():
     ap.add_argument('--test', help='a held-out export (prefix) measured each epoch against game results')
     ap.add_argument('--out-scale', type=float, default=1000.0)
     ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--block', type=int, default=1 << 20, help='records read at once (and shuffled among)')
+    ap.add_argument('--mix', type=int, default=1, help='blocks open at once, batches drawn among them (see epoch_batches)')
+    ap.add_argument('--ema', type=float, default=0.0, help='decay per step of an average of the weights, evaluated and saved instead of them (0: off)')
     ap.add_argument('--device', help='cuda or cpu (default: cuda when available)')
     ap.add_argument('--parity', help='print the integer evaluation of --init (a .pt) of the first records of this prefix')
     ap.add_argument('--parity-n', type=int, default=20)
@@ -502,6 +540,8 @@ def main():
         for v in qforward(net.quantize(), d.batch(np.arange(min(args.parity_n, d.n)))):
             print(int(v))
         return
+    global BLOCK
+    BLOCK = args.block
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
     data = [Data(x, relations=args.racc > 0) for x in args.data]
@@ -523,6 +563,23 @@ def main():
     opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=1e-5)
     steps = args.epochs * sum(math.ceil(d.n / args.batch) for d in data)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[g['lr'] for g in groups], total_steps=max(steps, 1), pct_start=0.05)
+    # The weight average (--ema): the live tensors and their averages, floating point ones only.
+    live = [v for v in net.state_dict().values() if v.dtype.is_floating_point]
+    ema = [v.detach().clone() for v in live] if args.ema else None
+
+    class averaged:
+        """Inside, the network holds the averaged weights (when --ema)."""
+        def __enter__(self):
+            if ema:
+                self.keep = [v.detach().clone() for v in live]
+                with torch.no_grad():
+                    for v, e in zip(live, ema):
+                        v.copy_(e)
+        def __exit__(self, *a):
+            if ema:
+                with torch.no_grad():
+                    for v, k in zip(live, self.keep):
+                        v.copy_(k)
 
     def report(ep, extra=''):
         v = measure(net, val, args.k, args.lam, dev)
@@ -542,6 +599,9 @@ def main():
             diff = {k: (st['args'].get(k), v) for k, v in same.items() if st['args'].get(k) != v}
             raise SystemExit(f'{resume} was saved with other arguments (saved, given): {diff}')
         net.load_state_dict(st['net'])
+        if ema:
+            for e, v in zip(ema, st['ema']):
+                e.copy_(v)
         opt.load_state_dict(st['opt'])
         sched.load_state_dict(st['sched'])
         rng.bit_generator.state = st['rng']
@@ -550,41 +610,44 @@ def main():
     else:
         if os.path.exists(resume):
             raise SystemExit(f'{resume} holds an unfinished run: continue it with --resume, or delete it to start over')
-        best, line = report(0)
+        with averaged():
+            best, line = report(0)
+            save(net, args.out)
         print(line, flush=True)
-        save(net, args.out)
         first = 1
     for ep in range(first, args.epochs + 1):
         tot, n, t0 = 0.0, 0, time.time()
         plan = [(d, a, b) for d in data for a, b in blocks_of(d)]
         rng.shuffle(plan)
-        for blk in prefetched(plan, lambda x: x[0].block(x[1], x[2])):
-            rows = rng.permutation(np.nonzero(~is_val(blk.rec, args.val_mod))[0])
-            for j in range(0, len(rows), args.batch):
-                r = np.sort(rows[j:j + args.batch])
-                b = to(blk.batch(r), dev)
-                p = torch.sigmoid(net(b) / args.k)
-                y, ok = target(b['head'], args.k, args.lam)
-                loss = blk.weight * (((p - y) ** 2) * ok).sum() / ok.sum().clamp(min=1)
-                opt.zero_grad(set_to_none=True)
-                loss.backward()
-                opt.step()
-                net.clip()
-                if sched.last_epoch + 1 < steps:
-                    sched.step()
-                tot += float(loss.detach()) * len(r)
-                n += len(r)
+        for blk, r in epoch_batches(plan, rng, args):
+            b = to(blk.batch(r), dev)
+            p = torch.sigmoid(net(b) / args.k)
+            y, ok = target(b['head'], args.k, args.lam)
+            loss = blk.weight * (((p - y) ** 2) * ok).sum() / ok.sum().clamp(min=1)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            net.clip()
+            if ema:
+                with torch.no_grad():
+                    torch._foreach_mul_(ema, args.ema)
+                    torch._foreach_add_(ema, live, alpha=1 - args.ema)
+            if sched.last_epoch + 1 < steps:
+                sched.step()
+            tot += float(loss.detach()) * len(r)
+            n += len(r)
         rate = n / max(time.time() - t0, 1e-9)
-        v, line = report(ep, f' train {tot / max(n, 1):.6f} ({rate:.0f}/s)')
-        if v < best:
-            best = v
-            save(net, args.out)
-            line += ' saved'
-        if args.save_each:
-            save(net, f'{args.out}.e{ep}')
+        with averaged():
+            v, line = report(ep, f' train {tot / max(n, 1):.6f} ({rate:.0f}/s)')
+            if v < best:
+                best = v
+                save(net, args.out)
+                line += ' saved'
+            if args.save_each:
+                save(net, f'{args.out}.e{ep}')
         print(line, flush=True)
         if ep < args.epochs:
-            torch.save({'args': same, 'epoch': ep, 'best': best, 'net': net.state_dict(), 'opt': opt.state_dict(),
+            torch.save({'args': same, 'epoch': ep, 'best': best, 'net': net.state_dict(), 'opt': opt.state_dict(), 'ema': ema,
                         'sched': sched.state_dict(), 'rng': rng.bit_generator.state}, resume + '.tmp')
             os.replace(resume + '.tmp', resume)
             if args.stop_after and ep >= args.stop_after:
