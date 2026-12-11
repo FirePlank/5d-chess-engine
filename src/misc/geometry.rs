@@ -145,6 +145,10 @@ impl Slice {
     pub fn new() -> Self {
         Slice { fixed: Vec::new() }
     }
+    /// Room for `n` fixed axes (one allocation for a slice built axis by axis).
+    pub fn with_capacity(n: usize) -> Self {
+        Slice { fixed: Vec::with_capacity(n) }
+    }
     /// Fix axis `n` to `values` (replacing an earlier choice for it).
     pub fn fix_axis(&mut self, n: usize, values: IntegerSet) {
         match self.fixed.binary_search_by_key(&n, |e| e.0) {
@@ -162,6 +166,11 @@ impl Slice {
     pub fn contains(&self, p: &Point) -> bool {
         self.fixed.iter().all(|(n, c)| c.contains(p[*n]))
     }
+}
+
+thread_local! {
+    /// Scratch of the pieces a hypercuboid is cut into (kept between cuts).
+    pub static PIECES: std::cell::RefCell<Vec<Hc>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl Hc {
@@ -384,9 +393,12 @@ impl SearchSpace {
                 if split {
                     // Its pieces replace it: it is taken, not copied.
                     let hc = std::mem::take(&mut self.hcs[current]);
-                    let mut pieces = Vec::new();
-                    hc.into_remove_slice_with(s, |h| pieces.push(h));
-                    self.hcs.splice(current..current + 1, pieces);
+                    PIECES.with(|p| {
+                        let mut pieces = p.borrow_mut();
+                        pieces.clear();
+                        hc.into_remove_slice_with(s, |h| pieces.push(h));
+                        self.hcs.splice(current..current + 1, pieces.drain(..));
+                    });
                 }
                 intersect += 1;
             } else {

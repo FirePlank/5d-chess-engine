@@ -1,27 +1,41 @@
 //! Feature-gated wall-clock section counters (`--features prof`); free when disabled.
 
-pub const NAMES: [&str; 26] = [
+pub const NAMES: [&str; 36] = [
     "build_hc", "hc_movegen", "take_point", "jump+present", "find_checks", "space_ops",
     "ordering", "state_clone", "qsearch", "eval", "in_check", "tt_validate",
     "hc_entries", "hc_branch", "hc_finish", "hc_status", "local_captures", "null_move",
     "hc_physical", "hc_jumps", "nnue_boards", "nnue_embed", "nnue_head", "nnue_relations",
-    "nnue_ft", "nnue_l2",
+    "nnue_ft", "nnue_l2", "hce_sides", "hce_hand", "hce_resid", "ord_detector", "ord_axes", "ord_sort",
+    "ord_activated", "ord_gives_check", "spare1", "spare2",
 ];
 
 #[cfg(feature = "prof")]
-pub static COUNTERS: [std::sync::atomic::AtomicU64; 26] = [const { std::sync::atomic::AtomicU64::new(0) }; 26];
+pub static COUNTERS: [std::sync::atomic::AtomicU64; 36] = [const { std::sync::atomic::AtomicU64::new(0) }; 36];
 #[cfg(feature = "prof")]
-pub static CALLS: [std::sync::atomic::AtomicU64; 26] = [const { std::sync::atomic::AtomicU64::new(0) }; 26];
+pub static CALLS: [std::sync::atomic::AtomicU64; 36] = [const { std::sync::atomic::AtomicU64::new(0) }; 36];
 
 /// Times its section until dropped: bind it (`let _prof = scope(i);`), or it measures nothing.
 #[cfg(feature = "prof")]
-pub struct Scope(usize, std::time::Instant);
+pub struct Scope(usize, std::time::Instant, usize);
+#[cfg(feature = "prof")]
+thread_local! {
+    pub static CUR: std::cell::Cell<usize> = const { std::cell::Cell::new(63) };
+}
+#[cfg(feature = "prof")]
+pub static ALLOCS: [std::sync::atomic::AtomicU64; 64] = [const { std::sync::atomic::AtomicU64::new(0) }; 64];
+/// Count an allocation against the innermost open section (63: none).
+#[cfg(feature = "prof")]
+pub fn note_alloc() {
+    let i = CUR.try_with(|c| c.get()).unwrap_or(63);
+    ALLOCS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
 #[cfg(not(feature = "prof"))]
 pub struct Scope;
 #[cfg(feature = "prof")]
 impl Drop for Scope {
     fn drop(&mut self) {
         COUNTERS[self.0].fetch_add(self.1.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let _ = CUR.try_with(|c| c.set(self.2));
         CALLS[self.0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
@@ -29,7 +43,8 @@ impl Drop for Scope {
 #[inline(always)]
 #[must_use = "a section is timed until its guard is dropped"]
 pub fn scope(i: usize) -> Scope {
-    Scope(i, std::time::Instant::now())
+    let prev = CUR.try_with(|c| c.replace(i)).unwrap_or(63);
+    Scope(i, std::time::Instant::now(), prev)
 }
 #[cfg(not(feature = "prof"))]
 #[inline(always)]
@@ -58,6 +73,12 @@ pub fn report() -> String {
             let v = e.load(std::sync::atomic::Ordering::Relaxed);
             if v > 0 {
                 s += &format!("  event {:<2} {:>12}\n", i, v);
+            }
+        }
+        for (i, a) in ALLOCS.iter().enumerate() {
+            let v = a.load(std::sync::atomic::Ordering::Relaxed);
+            if v > 0 {
+                s += &format!("  allocs {:<14} {:>12}\n", NAMES.get(i).copied().unwrap_or("(none)"), v);
             }
         }
         for (i, n) in NAMES.iter().enumerate() {
