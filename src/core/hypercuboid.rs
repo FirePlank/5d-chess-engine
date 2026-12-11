@@ -1275,6 +1275,72 @@ impl HcInfo {
     }
 
     pub fn jump_order_consistent(&self, st: &State, p: &Point, hc: &Hc) -> Option<Slice> {
+        // (Branch axes in order: at most one entry each, on the stack.)
+        let mut jump_buf = [(Vec4(0), 0usize); 64];
+        let mut jump_len = 0usize;
+        if self.dim - self.new_axis > jump_buf.len() {
+            return self.jump_order_consistent_vec(st, p, hc);
+        }
+        let (_, c) = st.get_present();
+        for n in self.new_axis..self.dimension() {
+            let m_arr = match self.entry(n, p[n]) {
+                Entry::Null => break,
+                Entry::Arriving { m, .. } => *m,
+                _ => unreachable!(),
+            };
+            let (from, to) = (m_arr.from, m_arr.to);
+            if let Some(m) = self.line_to_axis(to.l()) {
+                let im = p[m];
+                if self.entry(m, im).is_null() && st.get_timeline_end(to.l()) == (to.t(), c) {
+                    let mut s = IntegerSet::new();
+                    for i in hc[n].iter() {
+                        if let Entry::Arriving { m: m3, .. } = self.entry(n, i)
+                            && m3.to.tl() == to.tl() {
+                                s.insert(i);
+                            }
+                    }
+                    let mut problem = Slice::with_capacity(self.dim);
+                    problem.fix_axis(n, s);
+                    problem.fix_axis(m, IntegerSet::singleton(im));
+                    debug_assert!(problem.contains(p));
+                    return Some(problem);
+                }
+            }
+            let critical = from.tl();
+            if let Some(&(_, axis_branch)) = jump_buf[..jump_len].iter().find(|j| j.0 == critical) {
+                let mut s1 = IntegerSet::new();
+                let mut s2 = IntegerSet::new();
+                for i in hc[n].iter() {
+                    if let Entry::Arriving { m: m1, .. } = self.entry(n, i)
+                        && m1.from.tl() == critical {
+                            s1.insert(i);
+                        }
+                }
+                for i in hc[axis_branch].iter() {
+                    if let Entry::Arriving { m: m2, .. } = self.entry(axis_branch, i)
+                        && m2.to.tl() == critical {
+                            s2.insert(i);
+                        }
+                }
+                let mut problem = Slice::with_capacity(self.dim);
+                problem.fix_axis(n, s1);
+                problem.fix_axis(axis_branch, s2);
+                debug_assert!(problem.contains(p));
+                return Some(problem);
+            }
+            match jump_buf[..jump_len].iter_mut().find(|j| j.0 == to.tl()) {
+                Some(j) => j.1 = n,
+                None => {
+                    jump_buf[jump_len] = (to.tl(), n);
+                    jump_len += 1;
+                }
+            }
+        }
+        None
+    }
+
+    /// `jump_order_consistent` with its map on the heap (more branch axes than its buffer).
+    fn jump_order_consistent_vec(&self, st: &State, p: &Point, hc: &Hc) -> Option<Slice> {
         let mut jump_map: Vec<(Vec4, usize)> = Vec::new();
         let (_, c) = st.get_present();
         for n in self.new_axis..self.dimension() {
@@ -1294,7 +1360,7 @@ impl HcInfo {
                                 s.insert(i);
                             }
                     }
-                    let mut problem = Slice::new();
+                    let mut problem = Slice::with_capacity(self.dim);
                     problem.fix_axis(n, s);
                     problem.fix_axis(m, IntegerSet::singleton(im));
                     debug_assert!(problem.contains(p));
@@ -1317,7 +1383,7 @@ impl HcInfo {
                             s2.insert(i);
                         }
                 }
-                let mut problem = Slice::new();
+                let mut problem = Slice::with_capacity(self.dim);
                 problem.fix_axis(n, s1);
                 problem.fix_axis(axis_branch, s2);
                 debug_assert!(problem.contains(p));
@@ -1401,7 +1467,7 @@ impl HcInfo {
         }
         // Every point below keeps the witness timeline unmoved and active and adds no active
         // timeline that ends (on the opponent's turn) before it.
-        let mut problem = Slice::new();
+        let mut problem = Slice::with_capacity(self.dim);
         let w_axis = self.line_to_axis(w_line).expect("witness axis");
         problem.fix_axis(w_axis, IntegerSet::singleton(0));
         for &(l, n) in &self.line_axes {
@@ -1511,7 +1577,7 @@ impl HcInfo {
                 landing.or_assign(&self.branch_onto[fa]);
             }
         }
-        let mut problem = Slice::new();
+        let mut problem = Slice::with_capacity(self.dim);
         problem.fix_axis(n, on_n);
         if !landing.is_empty() {
             let mut keep = IntegerSet::from_bits(&self.universe[na]);
@@ -1757,7 +1823,7 @@ impl HcInfo {
                 _ => unreachable!("wrong sliding type inferred"),
             }
         };
-        let mut problem = Slice::new();
+        let mut problem = Slice::with_capacity(self.dim);
         if let Some(n1) = self.line_to_axis(check.from.l()) {
             let mut not_taking = IntegerSet::new();
             for i in hc[n1].iter() {
@@ -2086,9 +2152,12 @@ fn remove_problem_backwards(ss: &mut SearchSpace, problem: &Problem, b0: usize) 
         current -= 1;
         if problem.intersects(&ss.hcs[current], b0) {
             let hc = std::mem::take(&mut ss.hcs[current]);
-            let mut pieces = Vec::new();
-            problem.remove_from(hc, b0, |h| pieces.push(h));
-            ss.hcs.splice(current..current + 1, pieces);
+            crate::misc::geometry::PIECES.with(|p| {
+                let mut pieces = p.borrow_mut();
+                pieces.clear();
+                problem.remove_from(hc, b0, |h| pieces.push(h));
+                ss.hcs.splice(current..current + 1, pieces.drain(..));
+            });
             intersect += 1;
         } else {
             disjoint += 1;
