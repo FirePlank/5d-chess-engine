@@ -57,8 +57,6 @@ const QCAP: usize = 4;
 /// travel): actions looked at in node order, and searched.
 const QT_GEN: usize = 8;
 const QT_CAP: usize = 2;
-/// Ordering bonus of a quiet move of a piece the null move's refutation captures.
-const NULL_THREAT_ESCAPE: i32 = 2000;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -1136,8 +1134,6 @@ struct OrderScratch {
     branch_history: Vec<i32>,
     /// The node's continuation-history rows (`NO_CONT`: none).
     cont: [u32; 2],
-    /// (line, square) of the side to move's pieces the null move's refutation captures.
-    threat: Vec<(i32, i32)>,
     /// Existing axes `start_actions` left unscored: every hypercuboid it started on holds a
     /// single coordinate there (boards the side to move need not play, at interior nodes).
     /// `order_skipped` scores them once a wider space needs them.
@@ -1397,7 +1393,7 @@ impl AlphaBeta {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn coord_score(&self, s: &State, info: &HcInfo, n: usize, i: Index, checks: &mut Option<CheckDetector>, history: Option<i32>, cont: [u32; 2], threat: &[(i32, i32)]) -> i32 {
+    fn coord_score(&self, s: &State, info: &HcInfo, n: usize, i: Index, checks: &mut Option<CheckDetector>, history: Option<i32>, cont: [u32; 2]) -> i32 {
         match info.entry(n, i) {
             Entry::Null => -5,
             Entry::Departing { .. } => 0,
@@ -1410,11 +1406,6 @@ impl AlphaBeta {
                     sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1)] / 4;
                 } else {
                     sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
-                    // Moving a piece the null move showed under attack (Stockfish's old threat
-                    // move, Lunar's threat history): the defence is on those boards.
-                    if threat.contains(&(m.from.l(), m.from.xy())) {
-                        sc += NULL_THREAT_ESCAPE;
-                    }
                 }
                 if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(s.get_board_size().1, s.get_present().1) {
                     sc += 9000;
@@ -1464,7 +1455,6 @@ impl AlphaBeta {
             scores.resize_with(dim, Vec::new);
         }
         let cont = scratch.cont;
-        let threat = std::mem::take(&mut scratch.threat);
         let mut detector = if checks { Some(CheckDetector::new(info, s, scratch)) } else { None };
         // A move on a board an action creating a timeline activates is mostly filler beside the
         // timeline's creation: its score only breaks ties, so the action ranks by its travel.
@@ -1492,7 +1482,7 @@ impl AlphaBeta {
                         hist[i as usize] = self.quiet_value(mover, &m, s.get_present().1, cont);
                     }
                 }
-                sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont, &threat));
+                sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont));
                 continue;
             }
             sc.resize(u[n].max().map(|i| i as usize + 1).unwrap_or(0), 0);
@@ -1534,7 +1524,7 @@ impl AlphaBeta {
                         }
                         (sc & !1) | check as i32
                     }
-                    _ => self.coord_score(s, info, n, i, &mut detector, recorded, cont, &threat),
+                    _ => self.coord_score(s, info, n, i, &mut detector, recorded, cont),
                 };
                 let score = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
                 sc[i as usize] = score;
@@ -1549,7 +1539,6 @@ impl AlphaBeta {
         if let Some(d) = detector {
             d.finish(scratch);
         }
-        scratch.threat = threat;
     }
 
     /// Per-axis order of a node's coordinates (diagnostics).
@@ -3496,7 +3485,6 @@ impl AlphaBeta {
         // rank anywhere. The node is also searched a ply deeper (at most `THREAT_EXT_MAX` times
         // along a line): the defence has to be found here, not an iteration later.
         let mut threat = false;
-        let mut null_threat: Vec<(i32, i32)> = Vec::new();
         self.threat_ext[ply] = 0;
         self.cutoff_cnt[ply + 1] = 0;
         // The killers two plies down are this subtree's own from here (Stockfish): a cousin
@@ -3520,12 +3508,6 @@ impl AlphaBeta {
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
                 let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
                 self.null_child = null_child;
-                // The refutation's captures: the pieces the opponent threatens (ordering below).
-                if v < beta && !self.aborted
-                    && let Some(ta) = self.tt.probe(s.hash(), |e| e.action.clone())
-                    && remembered_key(s, &ta) != NO_KEY {
-                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| (m.to.l(), m.to.xy())));
-                }
                 s.unmake(mark);
                 if self.aborted {
                     return 0;
@@ -3641,7 +3623,6 @@ impl AlphaBeta {
 
         let mut nb = self.bufs.pop().unwrap_or_default();
         nb.order.cont = self.cont_rows(s, ply);
-        nb.order.threat = null_threat;
         let ss = nb.info.rebuild(s, true);
         // At ply 1, search travel_mate's checking travels right after the remembered actions;
         // otherwise they fall past the action cap and their mates go unseen.
