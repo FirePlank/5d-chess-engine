@@ -59,6 +59,8 @@ const QT_GEN: usize = 8;
 const QT_CAP: usize = 2;
 /// Ordering bonus of a quiet move of a piece the null move's refutation captures.
 const NULL_THREAT_ESCAPE: i32 = 2000;
+/// Flag on a null-threat square: the attacker's square, not the attacked piece's.
+const NULL_THREAT_ATTACKER: i32 = 1 << 24;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 4;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -1408,6 +1410,10 @@ impl AlphaBeta {
                 let mut sc = -10 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
                     sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1)] / 4;
+                    // Capturing the piece the null move's refutation attacked with.
+                    if threat.contains(&(m.to.l(), m.to.xy() | NULL_THREAT_ATTACKER)) {
+                        sc += NULL_THREAT_ESCAPE;
+                    }
                 } else {
                     sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
                     // Moving a piece the null move showed under attack (Stockfish's old threat
@@ -3525,6 +3531,8 @@ impl AlphaBeta {
                     && let Some(ta) = self.tt.probe(s.hash(), |e| e.action.clone())
                     && remembered_key(s, &ta) != NO_KEY {
                     null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| (m.to.l(), m.to.xy())));
+                    // The attackers' squares, flagged: capturing one removes the threat.
+                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| (m.from.l(), m.from.xy() | NULL_THREAT_ATTACKER)));
                 }
                 s.unmake(mark);
                 if self.aborted {
