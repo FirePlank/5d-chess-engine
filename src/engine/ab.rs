@@ -46,6 +46,8 @@ const MAX_PLY: usize = 128;
 const LMP: [usize; 5] = [0, 20, 32, 44, 56];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 4;
+/// LMR re-search a ply deeper when the reduced result beat the best by this (+100/ply).
+const DEEPER_MARGIN: i32 = 2000;
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
 /// Actions generated (and sorted by action score) at a time at interior nodes: the first
@@ -3919,7 +3921,10 @@ impl AlphaBeta {
                         self.hind_r[ply + 1] = 0;
                         if !self.aborted && v > alpha && r > 0 {
                             self.known_check = child_check;
-                            v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
+                            // Stockfish's doDeeper: a reduced result far above the best so far
+                            // is re-searched a ply deeper (not for mate scores).
+                            let deeper = (best > -(MATE - 1000) && v < MATE - 1000 && v > best + DEEPER_MARGIN + 100 * depth) as i32;
+                            v = -self.negamax(s, child_depth - 1 + deeper, ply + 1, -alpha - 1, -alpha, false);
                         }
                         if !self.aborted && v > alpha && v < beta && pv {
                             self.known_check = child_check;
