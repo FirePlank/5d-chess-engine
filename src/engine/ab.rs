@@ -4150,16 +4150,10 @@ impl AlphaBeta {
         let bonus = (150 * depth - 90).clamp(0, 1600);
         let malus = (bonus * 1168 / 795).min(2400);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
-        let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
-        // The bonus goes to what made the difference: a semimove every earlier failed action
-        // here also played (a filler on another board) did not (all of it at a first cutoff).
-        let credited: Vec<FullMove> = {
-            let failed: Vec<&MoveSeq> = tried.iter().filter(|q| *q != act).collect();
-            act.iter().filter(|m| failed.is_empty() || !failed.iter().all(|q| q.contains(m))).copied().collect()
-        };
-        for m in &credited {
+        for m in act {
             gravity(&mut self.history[history_index(s, m)], bonus);
         }
+        let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
         // share: a filler move on another board, common to both, did not fail.
         for q in tried.iter().filter(|q| *q != act) {
@@ -4171,7 +4165,7 @@ impl AlphaBeta {
         // quiet actions searched before it down, under the node's follow-up rows.
         let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
         if cont != NO_CONT {
-            for m in &credited {
+            for m in act {
                 self.cont_update(cont, follow_key(mover_victim(s, m).0, m), bonus);
             }
             for q in tried.iter().filter(|q| *q != act) {
