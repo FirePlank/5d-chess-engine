@@ -3467,6 +3467,20 @@ impl AlphaBeta {
         let tt_pv = pv || tt_was_pv;
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
+        // Eval-difference history (Stockfish, Reckless, Stormphrax): the opponent's quiet action
+        // that led here learns from how much it changed the static evaluation, at every node
+        // whose parent kept its evaluation (not only at cutoffs).
+        if ply > 0 && !excl_node && !self.prior_quiet[ply - 1].is_empty() && self.node_eval[ply - 1] != i32::MIN
+            && !known_check.unwrap_or_else(|| self.in_check(s)) {
+            let e = self.static_eval(s);
+            let b = ((-(self.node_eval[ply - 1] + e)) * 2).clamp(-191, 177) * 10 + 600;
+            let slots = std::mem::take(&mut self.prior_quiet[ply - 1]);
+            for &i in &slots {
+                let h = &mut self.history[i];
+                *h += b - *h * b.abs() / HISTORY_MAX;
+            }
+            self.prior_quiet[ply - 1] = slots;
+        }
         // Hindsight extension (Stockfish): the parent reduced this node by 3+ plies, yet the
         // reduced action did not worsen the side that played it (this side's static evaluation
         // is no better than it was at the parent): the reduction was likely wrong, a ply back.
