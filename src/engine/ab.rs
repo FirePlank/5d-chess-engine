@@ -3641,7 +3641,6 @@ impl AlphaBeta {
 
         let mut nb = self.bufs.pop().unwrap_or_default();
         nb.order.cont = self.cont_rows(s, ply);
-        let null_esc = null_threat.clone();
         nb.order.threat = null_threat;
         let ss = nb.info.rebuild(s, true);
         // At ply 1, search travel_mate's checking travels right after the remembered actions;
@@ -3859,8 +3858,6 @@ impl AlphaBeta {
                     };
                     self.prev_keys[ply] = action_key(s, &act);
                     self.note_prior(s, &act, ply, true);
-                    // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
-                    let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.contains(&(m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -3891,8 +3888,6 @@ impl AlphaBeta {
                             if pressure && !pressure_variant {
                                 r = 0;
                             }
-                            // An escape from the null move's threat is reduced a ply less.
-                            r -= escape as i32;
                             r = r.clamp(0, depth - 2);
                         }
                     }
