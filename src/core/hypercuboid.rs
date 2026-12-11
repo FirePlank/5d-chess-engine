@@ -108,6 +108,9 @@ pub struct HcInfo {
     lone_checks: std::cell::RefCell<Vec<(bool, Vec<FullMove>)>>,
     /// The same for points moving several timelines (filled on demand, cleared by `rebuild`).
     env_checks: std::cell::RefCell<EnvChecks>,
+    /// `present_problem`'s branch coordinate sets of this context, by the witness's time
+    /// (`i32::MIN`: every arrival).
+    present_sets: std::cell::RefCell<Vec<(i32, IntegerSet)>>,
 }
 
 /// See `HcInfo::moves_may_check`.
@@ -731,7 +734,9 @@ impl HcInfo {
             lone_checks,
             env_checks,
             phys_tags,
+            present_sets,
         } = self;
+        present_sets.get_mut().clear();
         let BuildScratch {
             playable,
             departures,
@@ -1408,22 +1413,36 @@ impl HcInfo {
             }
         }
         let t_w = w_v >> 1;
+        let mut sets = self.present_sets.borrow_mut();
         for (j, n) in (self.new_axis..self.dim).enumerate() {
-            let mut s = IntegerSet::new();
-            if j < k {
+            let s = if j < k {
                 let line = if c { l_min - 1 - j as i32 } else { l_max + 1 + j as i32 };
                 let active = line >= amin && line <= amax;
-                for i in self.universe[n].iter() {
-                    if let Entry::Arriving { m, .. } = self.entry(n, i)
-                        && (!active || m.to.t() >= t_w) {
-                            s.insert(i);
+                // The branch arrivals (coordinate i is `branch_moves[i - 1]`), landing at or
+                // after the witness when the line would be active.
+                let key = if active { t_w } else { i32::MIN };
+                let pos = match sets.iter().position(|e| e.0 == key) {
+                    Some(p) => p,
+                    None => {
+                        let mut s = IntegerSet::new();
+                        for (i, b) in self.branch_moves.iter().enumerate() {
+                            if !active || b.0.to.t() >= t_w {
+                                s.insert(i as Index + 1);
+                            }
                         }
-                }
+                        sets.push((key, s));
+                        sets.len() - 1
+                    }
+                };
+                let mut s = sets[pos].1.clone();
+                s.and_assign(&self.universe[n]);
+                s
             } else {
-                s.insert(0);
-            }
+                IntegerSet::singleton(0)
+            };
             problem.fix_axis(n, s);
         }
+        drop(sets);
         debug_assert!(problem.contains(p));
         Some(problem)
     }
