@@ -3637,7 +3637,7 @@ impl AlphaBeta {
                 }
             }
             if alpha >= beta {
-                self.on_cutoff(s, &act, depth, ply, tt_action.as_ref().is_some_and(|t| same_moves(t, &act)));
+                self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -3714,7 +3714,7 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.bufs.push(nb);
-                self.on_cutoff(s, &act, depth, ply, tt_action.as_ref().is_some_and(|t| same_moves(t, &act)));
+                self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -3957,7 +3957,7 @@ impl AlphaBeta {
                         }
                     }
                     if alpha >= beta {
-                        self.on_cutoff(s, &act, depth, ply, tt_action.as_ref().is_some_and(|t| same_moves(t, &act)));
+                        self.on_cutoff(s, &act, depth, ply);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -4037,7 +4037,7 @@ impl AlphaBeta {
                         }
                     }
                     if alpha >= beta {
-                        self.on_cutoff(s, &act, depth, ply, tt_action.as_ref().is_some_and(|t| same_moves(t, &act)));
+                        self.on_cutoff(s, &act, depth, ply);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -4147,7 +4147,7 @@ impl AlphaBeta {
         self.qkillers2[ply] = self.qkillers[ply].replace(act.clone());
     }
 
-    fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize, is_tt: bool) {
+    fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         self.cutoff_cnt[ply] += 1;
         self.remember_boards(s, act);
         if Self::is_tactical(s, act) {
@@ -4187,8 +4187,6 @@ impl AlphaBeta {
         // than the cutting one gains (1168/795).
         let bonus = (150 * depth - 90).clamp(0, 1600);
         let malus = (bonus * 1168 / 795).min(2400);
-        // Stockfish: the TT action's cutoff earns more (378 on a 1379 cap, here 440 on 1600).
-        let bonus = bonus + 440 * is_tt as i32;
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
             gravity(&mut self.history[history_index(s, m)], bonus);
