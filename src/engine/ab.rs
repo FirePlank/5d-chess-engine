@@ -4147,13 +4147,16 @@ impl AlphaBeta {
         // `HISTORY_MAX` and move less the closer they are to it.
         // Stockfish's shape: linear in depth, and the quiet actions that failed to cut lose more
         // than the cutting one gains (1168/795).
-        let bonus = (150 * depth - 90).clamp(0, 1600);
-        let malus = (bonus * 1168 / 795).min(2400);
+        let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
+        // A cutoff found after many quiet actions failed says more (Stockfish: the bonus grows
+        // by 1/256 per move searched, capped here at doubling).
+        let base = (150 * depth - 90).clamp(0, 1600);
+        let bonus = base + base * (tried.len() as i32).min(256) / 256;
+        let malus = (base * 1168 / 795).min(2400);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
             gravity(&mut self.history[history_index(s, m)], bonus);
         }
-        let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
         // share: a filler move on another board, common to both, did not fail.
         for q in tried.iter().filter(|q| *q != act) {
