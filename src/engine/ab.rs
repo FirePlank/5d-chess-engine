@@ -3690,10 +3690,6 @@ impl AlphaBeta {
             add(6, null_threat.iter().any(|&(_, _, v)| v >= 400) as u64);
             add(7, st.iter().any(|&(_, _, v)| v >= 400) as u64);
         }
-        // No threat from a null move (it ran at 0.1% of interior nodes with one): the static map.
-        if null_threat.is_empty() {
-            static_threats(s, &mut null_threat);
-        }
         let null_esc = null_threat.clone();
         // A piece worth a minor or more is threatened: quiet actions that leave it are suspect.
         let big_threat = null_threat.iter().any(|&(_, _, v)| v >= 400);
