@@ -591,6 +591,7 @@ fn main() {
         "blendfit" => blendfit(&args[2..], &mut out),
         "corrbias" => corrbias(&args[2..], &mut out),
         "corrsim" => corrsim(&args[2..], &mut out),
+        "checkaudit" => checkaudit(&args[2..], &mut out),
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
         "nnuerecs" => nnuerecs(&args[2..], &mut out),
@@ -4773,6 +4774,69 @@ fn corrbias(args: &[String], out: &mut impl Write) {
 /// before it updates the tables, as in the search). An event bounds the true value (lower when
 /// the node raised alpha, upper on a fail low): the loss counts only misses on the side the
 /// bound vouches for, capped at 3000.
+/// `checkaudit <games.jsonl> [last_plies]`: the ordering's check detector against the exact test
+/// on every single-board move of every position replayed (or only the last `last_plies` of
+/// each game), by timeline count: moves, exact checks, detected, missed, false alarms, for
+/// physical moves and travels.
+fn checkaudit(args: &[String], out: &mut impl Write) {
+    let lines: Vec<String> = std::fs::read_to_string(&args[0]).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    let last: Option<usize> = args.get(1).and_then(|v| v.parse().ok()).filter(|&k| k > 0);
+    // CHECKAUDIT_MOVES: every single-board move against the one-move test, not the played actions.
+    let per_move = std::env::var_os("CHECKAUDIT_MOVES").is_some();
+    let threads = 14;
+    let totals = std::sync::Mutex::new(std::collections::BTreeMap::<usize, [u64; 10]>::new());
+    std::thread::scope(|sc| {
+        for tid in 0..threads {
+            let (lines, totals) = (&lines, &totals);
+            sc.spawn(move || {
+                let mut g = tid;
+                while g < lines.len() {
+                    let mut states = Vec::new();
+                    let _ = replay_game(&lines[g], |s, _, a| states.push((s.clone(), a.to_string())));
+                    g += threads;
+                    let from = last.map_or(0, |k| states.len().saturating_sub(k));
+                    for (s, a) in &states[from..] {
+                        let tl = s.active_timelines().min(8);
+                        if per_move {
+                            let Some(c) = kairos::engine::ab::check_audit(s) else { continue };
+                            let mut t = totals.lock().unwrap();
+                            let e = t.entry(tl).or_insert([0; 10]);
+                            for i in 0..10 {
+                                e[i] += c[i];
+                            }
+                            continue;
+                        }
+                        let Ok(moves) = a.split_whitespace().map(kairos::core::action::ExtMove::parse).collect::<Result<Vec<_>, _>>() else { continue };
+                        let Some((exact, fast, travel)) = kairos::engine::ab::check_audit_action(s, &moves) else { continue };
+                        // Played actions: [no travel: actions, checks, detected, missed, false; with travel: the same].
+                        let k = if travel { 5 } else { 0 };
+                        let mut t = totals.lock().unwrap();
+                        let e = t.entry(tl).or_insert([0; 10]);
+                        e[k] += 1;
+                        e[k + 1] += exact as u64;
+                        e[k + 2] += fast as u64;
+                        e[k + 3] += (exact && !fast) as u64;
+                        e[k + 4] += (fast && !exact) as u64;
+                    }
+                }
+            });
+        }
+    });
+    writeln!(out, "tl\tkind\tmoves\texact\tdetected\tmissed\tfalse\tmissed%").unwrap();
+    let mut all = [0u64; 10];
+    for (tl, c) in totals.into_inner().unwrap() {
+        for i in 0..10 {
+            all[i] += c[i];
+        }
+        for (k, name) in [(0, "phys"), (5, "travel")] {
+            writeln!(out, "{tl}\t{name}\t{}\t{}\t{}\t{}\t{}\t{:.1}", c[k], c[k + 1], c[k + 2], c[k + 3], c[k + 4], 100.0 * c[k + 3] as f64 / c[k + 1].max(1) as f64).unwrap();
+        }
+    }
+    for (k, name) in [(0, "phys"), (5, "travel")] {
+        writeln!(out, "all\t{name}\t{}\t{}\t{}\t{}\t{}\t{:.1}", all[k], all[k + 1], all[k + 2], all[k + 3], all[k + 4], 100.0 * all[k + 3] as f64 / all[k + 1].max(1) as f64).unwrap();
+    }
+}
+
 fn corrsim(args: &[String], out: &mut impl Write) {
     const SLOTS: usize = 1 << 14;
     #[derive(Clone, Copy)]

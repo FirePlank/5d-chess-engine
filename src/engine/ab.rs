@@ -8,7 +8,7 @@ use super::{Limits, OptionValue};
 use crate::core::action::{Action, FullMove, MoveSeq};
 use crate::core::bitboard::{marked_pos, pmask, Bitboard};
 use crate::core::board::Board;
-use crate::core::check_position::{CheckBuf, CheckPosition, SpReach};
+use crate::core::check_position::{BoardOverlay, CheckBuf, CheckKind, CheckPosition, SpReach};
 use crate::core::hypercuboid::{has_physical_check, interrupt_bounded, interrupt_mark, interrupt_off, interrupt_on, interrupted, plays_wasted_move, BestFirstCursor, Entry, HcCursor, HcInfo, NeedBranch};
 use crate::misc::geometry::{Hc, Point, Slice};
 use crate::core::multiverse::{active_range_for, next_turn};
@@ -993,6 +993,11 @@ struct CheckDetector<'a> {
     /// The same from a new line's board at a half-turn: (line, half-turn), for travels creating
     /// a timeline.
     branch_reach: Vec<((i32, i32), SpReach)>,
+    /// Travels: whether the side to move's other pieces give check from the departure's new
+    /// board, by departure (line, turn, square); and from the arrival's new board, by (arrival
+    /// line, target line, target turn).
+    dep_checks: Vec<((i32, i32, i32), bool)>,
+    arr_checks: Vec<((i32, i32, i32), bool)>,
 }
 
 impl<'a> CheckDetector<'a> {
@@ -1001,7 +1006,7 @@ impl<'a> CheckDetector<'a> {
         reach.clear();
         let mut branch_reach = std::mem::take(&mut scratch.branch_reach);
         branch_reach.clear();
-        CheckDetector { info, s, checks: None, buf: std::mem::take(&mut scratch.checks), reach, branch_reach }
+        CheckDetector { info, s, checks: None, buf: std::mem::take(&mut scratch.checks), reach, branch_reach, dep_checks: Vec::new(), arr_checks: Vec::new() }
     }
 
     /// Give the buffers back to `scratch`.
@@ -1093,7 +1098,43 @@ impl<'a> CheckDetector<'a> {
                 };
                 &self.branch_reach[i].1
             };
-            reach.attacks(mb.result, mv.to.xy())
+            if reach.attacks(mb.result, mv.to.xy()) {
+                return true;
+            }
+        }
+        // The reach sees only the moved piece. The travel's two new boards also hold the side
+        // to move's other pieces: the departure's, uncovered by the piece leaving, and the
+        // arrival's (a copy of the target board, for a branch a past one), each looking across
+        // time and lines from a new place. Scanned exactly, once per departure square and per
+        // arrival board (the moved piece left out of the arrival's scan).
+        let Some(dep) = mb.departure else { return false };
+        let dkey = (mv.from.l(), mv.from.t(), 0);
+        let d = match self.dep_checks.iter().find(|e| e.0 == dkey) {
+            Some(e) => e.1,
+            None => {
+                let dt = next_turn((mv.from.t(), player));
+                let departure = BoardOverlay { l: mv.from.l(), t: dt.0, c: dt.1, value: dep };
+                let mask = dep.raw_bbs()[player as usize];
+                let checks = self.checks.as_mut().unwrap();
+                let d = checks.gives_check_masked(CheckKind::Superphysical, departure, player, None, mask);
+                self.dep_checks.push((dkey, d));
+                d
+            }
+        };
+        if d {
+            return true;
+        }
+        let akey = (l, mv.to.l(), mv.to.t());
+        match self.arr_checks.iter().find(|e| e.0 == akey) {
+            Some(e) => e.1,
+            None => {
+                let arrival = BoardOverlay { l, t: at.0, c: at.1, value: mb.result };
+                let mask = mb.result.raw_bbs()[player as usize] & !pmask(mv.to.xy());
+                let checks = self.checks.as_mut().unwrap();
+                let a = checks.gives_check_masked(CheckKind::Superphysical, arrival, player, None, mask);
+                self.arr_checks.push((akey, a));
+                a
+            }
         }
     }
 }
@@ -5899,3 +5940,99 @@ fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
 /// past them, with none found, it scores as lost without a mate proof. Proving that nothing is
 /// legal takes millions of steps (tens of seconds) in some positions with many timelines.
 const Q_EVASION_STEPS: u32 = 1 << 16;
+
+/// Check-detection audit (ktools checkaudit): for every single-board move of `s` (each
+/// hypercuboid coordinate), the ordering's `CheckDetector::gives_check` against the exact test
+/// (the move applied alone, then whether the mover can capture an enemy royal on the next turn).
+/// Counts [physical: moves, exact checks, detected, missed, false; travels: the same]; None when
+/// the position already shows a check before any move.
+pub fn check_audit(s: &State) -> Option<[u64; 10]> {
+    let stm = s.get_present().1;
+    if CheckPosition::for_check_symbols(s).first_check(stm, true).is_some() {
+        return None;
+    }
+    let (mut hc, _ss) = HcInfo::build_hc(s);
+    hc.materialize_branch(s);
+    let mut scratch = OrderScratch::default();
+    let mut det = CheckDetector::new(&hc, s, &mut scratch);
+    let mut c = [0u64; 10];
+    for n in 0..hc.dimension() {
+        for i in 0..hc.axis_len(n) as Index {
+            // Arrivals whose departure coordinate is not built (searched through their pair).
+            if let Entry::Arriving { idx, .. } = hc.entry(n, i)
+                && *idx == Index::MAX {
+                continue;
+            }
+            let Some(mb) = hc.get_move_boards(n, i) else { continue };
+            let k = if mb.departure.is_some() { 5 } else { 0 };
+            let mut s2 = s.clone();
+            if !s2.apply_move::<false>(mb.mv) {
+                continue;
+            }
+            let exact = CheckPosition::for_check_symbols(&s2).first_check(stm, true).is_some();
+            let fast = det.gives_check(n, i);
+            c[k] += 1;
+            c[k + 1] += exact as u64;
+            c[k + 2] += fast as u64;
+            c[k + 3] += (exact && !fast) as u64;
+            c[k + 4] += (fast && !exact) as u64;
+        }
+    }
+    det.finish(&mut scratch);
+    Some(c)
+}
+
+/// Check-detection audit of a played action (ktools checkaudit): (the action gives check,
+/// exactly: the opponent is in check after it; the ordering's detector flags one of its moves;
+/// it has a travel). None when the position already shows a check or a move is not found.
+pub fn check_audit_action(s: &State, moves: &[crate::core::action::ExtMove]) -> Option<(bool, bool, bool)> {
+    let stm = s.get_present().1;
+    if CheckPosition::for_check_symbols(s).first_check(stm, true).is_some() {
+        return None;
+    }
+    let mut child = s.clone();
+    for m in moves {
+        if !child.apply_ext::<false>(*m) {
+            return None;
+        }
+    }
+    if !child.submit::<false>() {
+        return None;
+    }
+    let exact = child.has_phantom_check();
+    let (mut hc, _ss) = HcInfo::build_hc(s);
+    hc.materialize_branch(s);
+    let mut scratch = OrderScratch::default();
+    let mut det = CheckDetector::new(&hc, s, &mut scratch);
+    let (mut fast, mut travel) = (false, false);
+    for m in moves {
+        let mut found = false;
+        'axes: for n in 0..hc.dimension() {
+            for i in 0..hc.axis_len(n) as Index {
+                if let Entry::Arriving { idx, .. } = hc.entry(n, i)
+                    && *idx == Index::MAX {
+                    continue;
+                }
+                let Some(mb) = hc.get_move_boards(n, i) else { continue };
+                if mb.mv == m.fm {
+                    travel |= mb.departure.is_some();
+                    let f = det.gives_check(n, i);
+                    fast |= f;
+                    // CHECKAUDIT_SINGLE: a travel the detector passes is also tested alone, exactly.
+                    if !f && mb.departure.is_some() && std::env::var_os("CHECKAUDIT_SINGLE").is_some() {
+                        let mut s2 = s.clone();
+                        fast |= s2.apply_move::<false>(mb.mv) && CheckPosition::for_check_symbols(&s2).first_check(stm, true).is_some();
+                    }
+                    found = true;
+                    break 'axes;
+                }
+            }
+        }
+        if !found {
+            det.finish(&mut scratch);
+            return None;
+        }
+    }
+    det.finish(&mut scratch);
+    Some((exact, fast, travel))
+}
