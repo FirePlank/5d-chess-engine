@@ -1139,7 +1139,7 @@ struct OrderScratch {
     /// The node's continuation-history rows (`NO_CONT`: none).
     cont: [u32; 2],
     /// (line, square) of the side to move's pieces the null move's refutation captures.
-    threat: Vec<(i32, i32)>,
+    threat: Vec<(i32, i32, i32)>,
     /// Existing axes `start_actions` left unscored: every hypercuboid it started on holds a
     /// single coordinate there (boards the side to move need not play, at interior nodes).
     /// `order_skipped` scores them once a wider space needs them.
@@ -1400,7 +1400,7 @@ impl AlphaBeta {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn coord_score(&self, s: &State, info: &HcInfo, n: usize, i: Index, checks: &mut Option<CheckDetector>, history: Option<i32>, cont: [u32; 2], threat: &[(i32, i32)]) -> i32 {
+    fn coord_score(&self, s: &State, info: &HcInfo, n: usize, i: Index, checks: &mut Option<CheckDetector>, history: Option<i32>, cont: [u32; 2], threat: &[(i32, i32, i32)]) -> i32 {
         match info.entry(n, i) {
             Entry::Null => -5,
             Entry::Departing { .. } => 0,
@@ -1415,8 +1415,9 @@ impl AlphaBeta {
                     sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
                     // Moving a piece the null move showed under attack (Stockfish's old threat
                     // move, Lunar's threat history): the defence is on those boards.
-                    if threat.contains(&(m.from.l(), m.from.xy())) {
-                        sc += NULL_THREAT_ESCAPE;
+                    // (Scaled by the threatened piece: a queen under attack more than a pawn.)
+                    if let Some(&(_, _, v)) = threat.iter().find(|&&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())) {
+                        sc += NULL_THREAT_ESCAPE / 2 + v * NULL_THREAT_ESCAPE / 600;
                     }
                 }
                 if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(s.get_board_size().1, s.get_present().1) {
@@ -3502,7 +3503,7 @@ impl AlphaBeta {
         // rank anywhere. The node is also searched a ply deeper (at most `THREAT_EXT_MAX` times
         // along a line): the defence has to be found here, not an iteration later.
         let mut threat = false;
-        let mut null_threat: Vec<(i32, i32)> = Vec::new();
+        let mut null_threat: Vec<(i32, i32, i32)> = Vec::new();
         self.threat_ext[ply] = 0;
         self.cutoff_cnt[ply + 1] = 0;
         // The killers two plies down are this subtree's own from here (Stockfish): a cousin
@@ -3530,7 +3531,7 @@ impl AlphaBeta {
                 if v < beta && !self.aborted
                     && let Some(ta) = self.tt.probe(s.hash(), |e| e.action.clone())
                     && remembered_key(s, &ta) != NO_KEY {
-                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| (m.to.l(), m.to.xy())));
+                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| (m.to.l(), m.to.xy(), piece_value(mover_victim(s, m).1))));
                 }
                 s.unmake(mark);
                 if self.aborted {
@@ -3866,7 +3867,7 @@ impl AlphaBeta {
                     self.prev_keys[ply] = action_key(s, &act);
                     self.note_prior(s, &act, ply, true);
                     // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
-                    let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.contains(&(m.from.l(), m.from.xy())));
+                    let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
