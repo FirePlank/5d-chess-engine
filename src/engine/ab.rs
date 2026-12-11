@@ -3530,8 +3530,6 @@ impl AlphaBeta {
         let mut best = -INF;
         let mut best_action = MoveSeq::new();
         let mut searched = 0usize;
-        // Actions that raised alpha here (without a cutoff: PV nodes).
-        let mut raises = 0;
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
         self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
@@ -3608,7 +3606,6 @@ impl AlphaBeta {
                 best_action = act.clone();
                 if v > alpha {
                     alpha = v;
-                    raises += 1;
                     if pv {
                         self.pv_update(ply, &act);
                     }
@@ -3681,7 +3678,6 @@ impl AlphaBeta {
                 best_action = act.clone();
                 if v > alpha {
                     alpha = v;
-                    raises += 1;
                     if pv {
                         self.pv_update(ply, &act);
                     }
@@ -3861,8 +3857,6 @@ impl AlphaBeta {
                             }
                         } else if !ic || check_variant {
                             r = lmr(depth, searched) - tt_pv as i32;
-                            // Once an action has raised alpha, the rest matter less (Stockfish, Stormphrax).
-                            r += (raises > 0) as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
@@ -3922,7 +3916,6 @@ impl AlphaBeta {
                         best_action = act.clone();
                         if v > alpha {
                             alpha = v;
-                            raises += 1;
                             if pv {
                                 self.pv_update(ply, &act);
                             }
