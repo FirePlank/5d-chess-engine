@@ -3870,6 +3870,8 @@ impl AlphaBeta {
                     self.note_prior(s, &act, ply, true);
                     // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
+                    // ... of a piece worth a minor or more.
+                    let big_escape = escape && act.iter().any(|m| null_esc.iter().any(|&(l, xy, v)| v >= 400 && (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -3901,7 +3903,7 @@ impl AlphaBeta {
                                 r = 0;
                             }
                             // An escape from the null move's threat is reduced a ply less.
-                            r -= escape as i32;
+                            r -= escape as i32 + big_escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
                             r = r.clamp(0, depth - 2);
