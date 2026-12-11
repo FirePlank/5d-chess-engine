@@ -4124,9 +4124,13 @@ impl AlphaBeta {
                 gravity(&mut self.cap_history[i], bonus);
             }
             let tried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
+            // Only what differs from the cutting action: a capture it shares did not fail.
+            let cut_caps = captures(s, act);
             for q in tried.iter().filter(|q| *q != act) {
                 for i in captures(s, q) {
-                    gravity(&mut self.cap_history[i], -malus);
+                    if !cut_caps.contains(&i) {
+                        gravity(&mut self.cap_history[i], -malus);
+                    }
                 }
             }
             self.tacticals[ply.min(MAX_PLY)] = tried;
@@ -4150,8 +4154,10 @@ impl AlphaBeta {
             gravity(&mut self.history[history_index(s, m)], bonus);
         }
         let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
+        // The malus goes only to the failed actions' semimoves the cutting action does not
+        // share: a filler move on another board, common to both, did not fail.
         for q in tried.iter().filter(|q| *q != act) {
-            for m in q {
+            for m in q.iter().filter(|m| !act.contains(m)) {
                 gravity(&mut self.history[history_index(s, m)], -malus);
             }
         }
@@ -4163,7 +4169,7 @@ impl AlphaBeta {
                 self.cont_update(cont, follow_key(mover_victim(s, m).0, m), bonus);
             }
             for q in tried.iter().filter(|q| *q != act) {
-                for m in q {
+                for m in q.iter().filter(|m| !act.contains(m)) {
                     self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -malus);
                 }
             }
