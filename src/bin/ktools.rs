@@ -1596,6 +1596,8 @@ fn abbench(path: &str, depth: u32, out: &mut impl Write) {
     let nnue_file = std::env::var("NNUE_FILE").ok();
     let nnue_blend = std::env::var("NNUE_BLEND").ok().map(|v| v.parse::<i64>().expect("NNUE_BLEND must be an integer from 0 to 100"));
     let verbose = std::env::var_os("BENCH_VERBOSE").is_some();
+    let audit = std::env::var_os("THREAT_AUDIT").is_some();
+    kairos::engine::ab::THREAT_AUDIT.store(audit, std::sync::atomic::Ordering::Relaxed);
     let text = std::fs::read_to_string(path).expect("bench positions");
     let positions: Vec<State> = text.lines().filter(|l| l.starts_with("G ")).map(|l| parse_g_line(l).unwrap()).collect();
     assert!(!positions.is_empty(), "benchmark file has no G positions");
@@ -1636,6 +1638,12 @@ fn abbench(path: &str, depth: u32, out: &mut impl Write) {
     }
     let wall = t0.elapsed().as_secs_f64();
     let secs = search_time.as_secs_f64();
+    if audit {
+        let st: Vec<u64> = kairos::engine::ab::THREAT_STATS.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect();
+        let pct = |a: u64, b: u64| 100.0 * a as f64 / b.max(1) as f64;
+        writeln!(out, "threat audit: nodes {} | null threat {:.1}% | static threat {:.1}% | null squares in static {:.1}% of {} | static only {:.1}% | big null {:.1}% | big static {:.1}%",
+            st[0], pct(st[1], st[0]), pct(st[2], st[0]), pct(st[4], st[3]), st[3], pct(st[5], st[0]), pct(st[6], st[0]), pct(st[7], st[0])).unwrap();
+    }
     writeln!(out, "aboracle {:016x} | v2 depth {} | nodes {} in {:.6}s ({:.0} nps) | wall {:.6}s | mate counted | node-cap {}",
         h.finish(), depth, total_nodes, secs, total_nodes as f64 / secs.max(f64::MIN_POSITIVE), wall,
         node_cap.map_or_else(|| "none".into(), |n| n.to_string())).unwrap();

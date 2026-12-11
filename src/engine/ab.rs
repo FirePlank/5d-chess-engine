@@ -31,6 +31,12 @@ pub static REGION_VERIFY: AtomicBool = AtomicBool::new(false);
 /// Regions returned, actions checked, actions breaking their region's fact.
 pub static REGION_STATS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 const REGION_VERIFY_POINTS: usize = 2000;
+/// Diagnostics (`ktools abbench` with THREAT_AUDIT): the static threat map against the null
+/// move's. Counts: nodes, nodes with a null threat, nodes with a static threat, null threat
+/// squares, of those in the static map, nodes with only a static threat, nodes with a big
+/// (400+) null threat, nodes with a big static threat.
+pub static THREAT_AUDIT: AtomicBool = AtomicBool::new(false);
+pub static THREAT_STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 /// The squares on which two boards differ (any piece, color or unmoved flag).
 fn board_diff(a: &Board, b: &Board) -> Bitboard {
@@ -902,6 +908,28 @@ fn mover_victim(s: &State, m: &FullMove) -> (Piece, Piece) {
         s.board(m.to.l(), m.to.t(), player).kind(m.to.xy())
     };
     (mover, victim)
+}
+
+/// The side to move's pieces (royals aside) that stand to lose material on its playable boards,
+/// as (timeline, square, material at stake): attacked and undefended, or attacked by a cheaper
+/// piece (board-local attacks only).
+fn static_threats(s: &State, out: &mut Vec<(i32, i32, i32)>) {
+    let present = s.get_present();
+    let player = present.1;
+    let (amin, amax) = s.get_active_range();
+    for l in amin..=amax {
+        let (t, c) = s.get_timeline_end(l);
+        if (t, c) != present {
+            continue;
+        }
+        let b = s.board(l, t, c);
+        for sq in marked_pos(b.hostile(!player) & !b.royal()) {
+            let loss = exchange_loss(b, sq, player, piece_value(b.kind(sq)));
+            if loss > 0 {
+                out.push((l, sq, loss));
+            }
+        }
+    }
 }
 
 /// Material the moved piece stands to lose on its result board: all of it when attacked and
@@ -3648,6 +3676,20 @@ impl AlphaBeta {
 
         let mut nb = self.bufs.pop().unwrap_or_default();
         nb.order.cont = self.cont_rows(s, ply);
+        if THREAT_AUDIT.load(Ordering::Relaxed) && ply > 0 && !excl_node {
+            let mut st = Vec::new();
+            static_threats(s, &mut st);
+            let has = |v: &[(i32, i32, i32)], l: i32, xy: i32| v.iter().any(|&(a, b, _)| (a, b) == (l, xy));
+            let add = |i: usize, n: u64| { THREAT_STATS[i].fetch_add(n, Ordering::Relaxed); };
+            add(0, 1);
+            add(1, !null_threat.is_empty() as u64);
+            add(2, !st.is_empty() as u64);
+            add(3, null_threat.len() as u64);
+            add(4, null_threat.iter().filter(|&&(l, xy, _)| has(&st, l, xy)).count() as u64);
+            add(5, (null_threat.is_empty() && !st.is_empty()) as u64);
+            add(6, null_threat.iter().any(|&(_, _, v)| v >= 400) as u64);
+            add(7, st.iter().any(|&(_, _, v)| v >= 400) as u64);
+        }
         let null_esc = null_threat.clone();
         // A piece worth a minor or more is threatened: quiet actions that leave it are suspect.
         let big_threat = null_threat.iter().any(|&(_, _, v)| v >= 400);
@@ -3870,8 +3912,6 @@ impl AlphaBeta {
                     self.note_prior(s, &act, ply, true);
                     // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
-                    // ... of a piece worth a minor or more.
-                    let big_escape = escape && act.iter().any(|m| null_esc.iter().any(|&(l, xy, v)| v >= 400 && (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -3903,7 +3943,7 @@ impl AlphaBeta {
                                 r = 0;
                             }
                             // An escape from the null move's threat is reduced a ply less.
-                            r -= escape as i32 + big_escape as i32;
+                            r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
                             r = r.clamp(0, depth - 2);
