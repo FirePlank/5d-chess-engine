@@ -46,8 +46,6 @@ const MAX_PLY: usize = 128;
 const LMP: [usize; 5] = [0, 20, 32, 44, 56];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 4;
-/// LMR re-search a ply shallower when the reduced result beat the best by less than this.
-const SHALLOWER_MARGIN: i32 = 400;
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
 /// Actions generated (and sorted by action score) at a time at interior nodes: the first
@@ -3919,17 +3917,7 @@ impl AlphaBeta {
                         self.hind_r[ply + 1] = r;
                         v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false);
                         self.hind_r[ply + 1] = 0;
-                        if !self.aborted && v > alpha && r > 1 {
-                            self.known_check = child_check;
-                            // Stockfish's doShallower: a reduced result barely above the best so
-                            // far is re-searched a ply shallower (only when it was reduced 2+).
-                            let shallower = (v.abs() < MATE - 1000 && v < best + SHALLOWER_MARGIN) as i32;
-                            v = -self.negamax(s, child_depth - 1 - shallower, ply + 1, -alpha - 1, -alpha, false);
-                            if !self.aborted && shallower == 1 && v > alpha {
-                                self.known_check = child_check;
-                                v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
-                            }
-                        } else if !self.aborted && v > alpha && r > 0 {
+                        if !self.aborted && v > alpha && r > 0 {
                             self.known_check = child_check;
                             v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
                         }
