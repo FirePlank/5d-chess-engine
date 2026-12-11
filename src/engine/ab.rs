@@ -5065,8 +5065,6 @@ impl AlphaBeta {
         // Clock stability: decaying count of best-action changes and running average score.
         let mut changes = 0.0f64;
         let mut avg_score: Option<i32> = None;
-        // The first completed depth's score (the complexity time factor).
-        let mut first_score: Option<i32> = None;
         // Lazy SMP: odd helpers skip depth 1 and run a depth ahead, so the threads diverge
         // and fill the table at a spread of depths instead of re-walking the same iteration.
         let ahead = self.thread_id % 2 == 1;
@@ -5271,16 +5269,11 @@ impl AlphaBeta {
                 let falling = avg_score.map_or(1.0, |a| (1.0 + (a - best_score) as f64 / (150.0 * 48.0)).clamp(0.75, 1.6));
                 avg_score = Some(avg_score.map_or(best_score, |a| (a + best_score) / 2));
                 let instability = (0.8 + 0.9 * changes).min(2.0);
-                // Score complexity (PlentyChess): a score far from the first depth's, either
-                // way, gets more time (a mate attack appearing, a swing the search is resolving).
-                let first = *first_score.get_or_insert(best_score);
-                let complexity = 0.6 * ((first - best_score).abs() as f64 * 100.0 / super::REPORT_SCALE as f64) * (depth.max(1) as f64).ln();
-                let complexity = (0.77 + complexity.clamp(0.0, 200.0) / 386.0).max(1.0);
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
                 let settled = if effort > ROOT_EFFORT_HIGH && changes < 0.5 { ROOT_EFFORT_SCALE } else { 1.0 };
-                if elapsed * 1000.0 > p.target(falling, instability) * complexity * 0.65 * settled {
+                if elapsed * 1000.0 > p.target(falling, instability) * 0.65 * settled {
                     if elapsed * 1000.0 >= p.free as f64 {
                         break;
                     }
