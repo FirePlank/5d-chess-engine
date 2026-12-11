@@ -46,6 +46,8 @@ const MAX_PLY: usize = 128;
 const LMP: [usize; 5] = [0, 20, 32, 44, 56];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 4;
+/// Extra actions in the cap per earlier store of the node in this search (at most 3).
+const CAP_VISIT_STEP: usize = 8;
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
 /// Actions generated (and sorted by action score) at a time at interior nodes: the first
@@ -362,6 +364,9 @@ struct TtEntry {
     helper: bool,
     /// The position was searched as a PV node, or its entry said so (Stockfish's ttPv).
     was_pv: bool,
+    /// Times the position was stored again in this search (saturating at 3): the cap widens
+    /// with it (progressive unpruning).
+    visits: u8,
     score: i32,
     action: MoveSeq,
 }
@@ -515,6 +520,8 @@ impl TtTable {
         // A proven mate of the position stays until another proof replaces it: an unproven
         // result, however deep, may only have missed the line.
         let proof_kept = same && e.key == key && e.proven && e.score.abs() >= MATE - 1000 && !proven;
+        let visits = if same && e.key == key && e.generation == generation { (e.visits + 1).min(3) } else { 0 };
+        e.visits = visits;
         if proof_kept {
         } else if keep {
             e.was_pv |= was_pv;
@@ -3454,9 +3461,10 @@ impl AlphaBeta {
                     return Ok((sc, e.proven, cutter));
                 }
             }
-            Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv))
+            Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv, e.visits))
         });
         let mut tt_was_pv = false;
+        let mut tt_visits = 0u8;
         match probe {
             Some(Ok((sc, proven, cutter))) => {
                 self.proven = proven;
@@ -3470,7 +3478,7 @@ impl AlphaBeta {
                 }
                 return sc;
             }
-            Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
+            Some(Err((a, wp, vis))) => (tt_action, tt_was_pv, tt_visits) = (a, wp, vis),
             None => {}
         }
         // On a PV now or once (Stockfish's ttPv): stored with the node's entry, and its late
@@ -3553,6 +3561,9 @@ impl AlphaBeta {
         self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
+            // Progressive unpruning (Chaslot, Coulom): a node the search keeps returning to
+            // looks at more actions.
+            let base = base.saturating_add(CAP_VISIT_STEP * tt_visits as usize);
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
