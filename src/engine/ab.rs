@@ -176,6 +176,8 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// it beats beta by RFP_MARGIN per ply.
 const RFP_DEPTH: i32 = 2;
 const RFP_MARGIN: i32 = 250;
+/// Small ProbCut: margin above beta of a lower bound up to 4 plies shallower that cuts.
+const SMALL_PROBCUT: i32 = 7200;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
 /// eval is at least beta, search the pass with depth reduced by NMP_R + depth / NMP_DIV.
 const NMP_MIN_DEPTH: i32 = 3;
@@ -3453,6 +3455,12 @@ impl AlphaBeta {
                     let cutter = (sc >= beta && !e.action.is_empty()).then(|| e.action.clone());
                     return Ok((sc, e.proven, cutter));
                 }
+            }
+            // Small ProbCut (Stockfish): a slightly shallower lower bound far above beta cuts
+            // too (no mate scores either side).
+            if !pv && trusted && !excl_node && e.bound == Bound::Lower && e.depth as i32 >= depth - 4
+                && sc >= beta + SMALL_PROBCUT && sc.abs() < MATE - 1000 && beta.abs() < MATE - 1000 {
+                return Ok((beta + SMALL_PROBCUT, false, None));
             }
             Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv))
         });
