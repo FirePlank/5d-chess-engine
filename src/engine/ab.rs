@@ -738,6 +738,8 @@ pub struct AlphaBeta {
     prior_quiet: Vec<Vec<usize>>,
     /// Per ply: the late-move reduction the node is being searched with (0: none).
     hind_r: Vec<i32>,
+    /// Per ply: the node's ttPv flag (a fail-low child inherits it).
+    pv_flag: Vec<bool>,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
     /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
@@ -1199,6 +1201,7 @@ impl AlphaBeta {
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
             hind_r: vec![0; MAX_PLY + 3],
+            pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
             tacticals: vec![Vec::new(); MAX_PLY + 1],
             bufs: Vec::new(),
@@ -3476,6 +3479,9 @@ impl AlphaBeta {
         // On a PV now or once (Stockfish's ttPv): stored with the node's entry, and its late
         // actions are reduced a ply less (a former PV node is where the best line may return).
         let tt_pv = pv || tt_was_pv;
+        if ply <= MAX_PLY + 2 {
+            self.pv_flag[ply] = tt_pv;
+        }
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
         // Hindsight extension (Stockfish): the parent reduced this node by 3+ plies, yet the
@@ -4096,7 +4102,10 @@ impl AlphaBeta {
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
         // deeper searches of this node.
         if bound != Bound::Upper || (exhausted && !skipped) {
-            self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+            // Stockfish: a fail-low node under a ttPv parent is remembered as one, so the next
+            // iteration reduces it a ply less (the refuted parent's line may come through it).
+            let inherit = bound == Bound::Upper && ply > 0 && self.pv_flag.get(ply - 1).copied().unwrap_or(false);
+            self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv || inherit);
         }
         self.proven = proven;
         best
