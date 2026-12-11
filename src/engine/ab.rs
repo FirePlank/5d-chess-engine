@@ -3496,7 +3496,8 @@ impl AlphaBeta {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
                 if e - RFP_MARGIN * depth >= beta {
-                    return e;
+                    // Fail-firm (Obsidian, Stormphrax): halfway to beta, not the full margin.
+                    return (e + beta) / 2;
                 }
             }
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
