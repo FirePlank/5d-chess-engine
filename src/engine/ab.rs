@@ -914,16 +914,6 @@ fn mover_victim(s: &State, m: &FullMove) -> (Piece, Piece) {
 /// as (timeline, square, material at stake): attacked and undefended, or attacked by a cheaper
 /// piece (board-local attacks only).
 fn static_threats(s: &State, out: &mut Vec<(i32, i32, i32)>) {
-    threats_on_boards(s, out, false);
-}
-
-/// `static_threats`, only those the opponent's last move on the board created: the piece was
-/// not at stake on the board before (a new board, or a piece newly there, counts as new).
-fn fresh_threats(s: &State, out: &mut Vec<(i32, i32, i32)>) {
-    threats_on_boards(s, out, true);
-}
-
-fn threats_on_boards(s: &State, out: &mut Vec<(i32, i32, i32)>, fresh: bool) {
     let present = s.get_present();
     let player = present.1;
     let (amin, amax) = s.get_active_range();
@@ -933,11 +923,9 @@ fn threats_on_boards(s: &State, out: &mut Vec<(i32, i32, i32)>, fresh: bool) {
             continue;
         }
         let b = s.board(l, t, c);
-        let prev = if fresh { if c { s.get_board_ptr(l, t, false) } else { s.get_board_ptr(l, t - 1, true) } } else { None };
         for sq in marked_pos(b.hostile(!player) & !b.royal()) {
-            let kind = b.kind(sq);
-            let loss = exchange_loss(b, sq, player, piece_value(kind));
-            if loss > 0 && !prev.is_some_and(|p| p.hostile(!player) & pmask(sq) != 0 && p.kind(sq) == kind && exchange_loss(p, sq, player, piece_value(kind)) > 0) {
+            let loss = exchange_loss(b, sq, player, piece_value(b.kind(sq)));
+            if loss > 0 {
                 out.push((l, sq, loss));
             }
         }
@@ -3702,11 +3690,7 @@ impl AlphaBeta {
             add(6, null_threat.iter().any(|&(_, _, v)| v >= 400) as u64);
             add(7, st.iter().any(|&(_, _, v)| v >= 400) as u64);
         }
-        let mut null_esc = null_threat.clone();
-        // No null-move threat: the reductions take the threats the opponent's last moves made.
-        if null_esc.is_empty() {
-            fresh_threats(s, &mut null_esc);
-        }
+        let null_esc = null_threat.clone();
         // No threat from a null move (it ran at 0.1% of interior nodes with one): the static map
         // orders the escapes (the reductions keep to the null move's threat).
         if null_threat.is_empty() {
