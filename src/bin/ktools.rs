@@ -1,5 +1,16 @@
 //! Command-line utilities: perft, legal-action dumps and node-count benchmarks.
 //! Positions are read as "G <promotions> <5duci position> moves <lan|submit>*" lines.
+#[cfg(feature = "prof")]
+struct CountAlloc;
+#[cfg(feature = "prof")]
+unsafe impl std::alloc::GlobalAlloc for CountAlloc {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 { kairos::misc::prof::note_alloc(); unsafe { std::alloc::System.alloc(l) } }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) { unsafe { std::alloc::System.dealloc(p, l) } }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 { kairos::misc::prof::note_alloc(); unsafe { std::alloc::System.realloc(p, l, n) } }
+}
+#[cfg(feature = "prof")]
+#[global_allocator]
+static GA: CountAlloc = CountAlloc;
 
 use kairos::core::action::MoveSeq;
 use kairos::core::hypercuboid::HcInfo;
