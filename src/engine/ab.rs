@@ -3290,16 +3290,9 @@ impl AlphaBeta {
             alpha = alpha.max(stand);
             // Moves on different boards don't interact (barring jumps between boards), so
             // the pending captures resolve board by board and their gains add up.
-            let present = s.get_present();
-            let height = s.get_board_size().1;
-            let (amin, amax) = s.get_active_range();
-            let mut gain = 0;
-            for l in amin..=amax {
-                let (t, c) = s.get_timeline_end(l);
-                if (t, c) == present {
-                    gain += super::local::capture_gain(s.board(l, t, c), c, height, &self.local_vals);
-                }
-            }
+            // (Or one piece jumps to another timeline's latest board and captures there, using
+            // up both boards' moves: see `local::leaf_gain`.)
+            let gain = super::local::leaf_gain(s, &self.local_vals);
             // (The gains of many boards are summed: kept within the evaluation range, never a
             // mate score.)
             let resolved = (stand + gain).clamp(-EVAL_MAX, EVAL_MAX);
