@@ -3786,15 +3786,6 @@ impl AlphaBeta {
                 self.proven = proven;
                 return best;
             }
-            // A remembered action that failed learns like the others searched here (Stockfish
-            // counts its TT move among the searched moves).
-            if ply <= MAX_PLY {
-                if Self::is_tactical(s, &act) {
-                    self.tacticals[ply].push(act.clone());
-                } else {
-                    self.quiets[ply].push(act.clone());
-                }
-            }
             pre_tried.push(act);
         }
 
@@ -3888,15 +3879,6 @@ impl AlphaBeta {
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
                 return best;
-            }
-            // A remembered action that failed learns like the others searched here (Stockfish
-            // counts its TT move among the searched moves).
-            if ply <= MAX_PLY {
-                if Self::is_tactical(s, &act) {
-                    self.tacticals[ply].push(act.clone());
-                } else {
-                    self.quiets[ply].push(act.clone());
-                }
             }
             pre_tried.push(act);
         }
@@ -4407,22 +4389,6 @@ impl AlphaBeta {
             }
         }
         self.quiets[ply.min(MAX_PLY)] = tried;
-        // The tactical actions searched before a quiet cutoff failed too (Stockfish lowers the
-        // capture history whatever the best move was).
-        let ttried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
-        let mut caps: Vec<usize> = Vec::new();
-        for q in &ttried {
-            for m in q.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE) {
-                let i = history_index(s, m);
-                if !caps.contains(&i) {
-                    caps.push(i);
-                }
-            }
-        }
-        for i in caps {
-            gravity(&mut self.cap_history[i], -malus);
-        }
-        self.tacticals[ply.min(MAX_PLY)] = ttried;
         if ply <= MAX_PLY && self.killers[ply][0].as_ref() != Some(act) {
             self.killers[ply][1] = self.killers[ply][0].take();
             self.killers[ply][0] = Some(act.clone());
