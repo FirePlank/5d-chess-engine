@@ -337,19 +337,6 @@ struct TravelMemo {
 }
 
 /// Positions a travel memo holds before it starts over.
-/// (priority, departure axis, departure coordinate, arrival axis, arrival coordinate)
-type OptionalTravel = (i32, usize, Index, usize, Index);
-
-#[derive(Default)]
-struct OptionalTravelBufs {
-    optional: Vec<usize>,
-    captures: Vec<OptionalTravel>,
-    quiet: Vec<OptionalTravel>,
-    /// (hypercuboid of the search space, its optional axes that cannot pass)
-    bases: Vec<(usize, u64)>,
-    front: Vec<Hc>,
-}
-
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
 impl TravelMemo {
@@ -804,8 +791,6 @@ pub struct AlphaBeta {
     /// Escape search results by position.
     mate_memo: MateMemo,
     travel_memo: TravelMemo,
-    /// `optional_travels`' buffers (kept for their storage).
-    ot: OptionalTravelBufs,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
@@ -1267,7 +1252,6 @@ impl AlphaBeta {
             escapes: Vec::new(),
             mate_memo: MateMemo::default(),
             travel_memo: TravelMemo::default(),
-            ot: OptionalTravelBufs::default(),
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
@@ -2021,26 +2005,21 @@ impl AlphaBeta {
     /// victim first), quiet ones from an optional board inserted at its front (searched last).
     /// Returns how many capturing hypercuboids were appended.
     fn optional_travels(&mut self, s: &State, info: &HcInfo, ss: &SearchSpace, first: &mut SearchSpace) -> usize {
-        let mut b = std::mem::take(&mut self.ot);
-        let k = Self::optional_travels_with(&mut b, s, info, ss, first);
-        self.ot = b;
-        k
-    }
-
-    fn optional_travels_with(b: &mut OptionalTravelBufs, s: &State, info: &HcInfo, ss: &SearchSpace, first: &mut SearchSpace) -> usize {
         let dim = info.dimension();
         let fba = info.first_branch_axis();
         let present = s.get_present();
         let (amin, amax) = s.get_active_range();
         let (lo, hi) = s.get_lines_range();
-        let OptionalTravelBufs { optional, captures, quiet, bases, front } = b;
-        optional.clear();
-        optional.extend((lo..=hi).filter(|&l| !(l >= amin && l <= amax && s.get_timeline_end(l) == present)).filter_map(|l| info.line_to_axis(l)));
+        let optional: Vec<usize> = (lo..=hi)
+            .filter(|&l| !(l >= amin && l <= amax && s.get_timeline_end(l) == present))
+            .filter_map(|l| info.line_to_axis(l))
+            .collect();
         if optional.is_empty() || fba > 64 {
             return 0;
         }
-        captures.clear();
-        quiet.clear();
+        // (priority, departure axis, departure coordinate, arrival axis, arrival coordinate)
+        let mut captures: Vec<(i32, usize, Index, usize, Index)> = Vec::new();
+        let mut quiet: Vec<(i32, usize, Index, usize, Index)> = Vec::new();
         let u = info.get_universe();
         for n in 0..fba {
             let wanted = optional.contains(&n);
@@ -2061,24 +2040,19 @@ impl AlphaBeta {
         }
         // Per hypercuboid of `ss` with every branch axis able to pass: the optional axes that
         // cannot pass (bit per axis).
-        bases.clear();
-        bases.extend(
-            ss.hcs
-                .iter()
-                .enumerate()
-                .filter(|(_, hc)| (fba..dim).all(|b| hc[b].contains(0)))
-                .map(|(k, hc)| (k, optional.iter().filter(|&&p| !hc[p].contains(0)).fold(0u64, |m, &p| m | 1 << p))),
-        );
-        let optional = &*optional;
-        let bases = &*bases;
-        let lone = |&(_, fa, dep, n, i): &OptionalTravel, out: &mut Vec<Hc>| {
-            for &(k, stuck) in bases {
-                let hc = &ss.hcs[k];
+        let bases: Vec<(&Hc, u64)> = ss
+            .hcs
+            .iter()
+            .filter(|hc| (fba..dim).all(|b| hc[b].contains(0)))
+            .map(|hc| (hc, optional.iter().filter(|&&p| !hc[p].contains(0)).fold(0u64, |m, &p| m | 1 << p)))
+            .collect();
+        let lone = |&(_, fa, dep, n, i): &(i32, usize, Index, usize, Index), out: &mut Vec<Hc>| {
+            for &(hc, stuck) in &bases {
                 if stuck & !(1 << fa | 1 << n) != 0 || !hc[fa].contains(dep) || !hc[n].contains(i) {
                     continue;
                 }
                 let mut h: Hc = hc.clone();
-                for &p in optional {
+                for &p in &optional {
                     h[p].assign_singleton(0);
                 }
                 for b in fba..dim {
@@ -2089,15 +2063,15 @@ impl AlphaBeta {
                 out.push(h);
             }
         };
-        front.clear();
-        for t in quiet.iter() {
-            lone(t, front);
+        let mut front: Vec<Hc> = Vec::new();
+        for t in &quiet {
+            lone(t, &mut front);
         }
-        first.hcs.splice(0..0, front.drain(..));
+        first.hcs.splice(0..0, front);
         // The last hypercuboid comes first.
         captures.sort_by_key(|t| t.0);
         let k = first.hcs.len();
-        for t in captures.iter() {
+        for t in &captures {
             lone(t, &mut first.hcs);
         }
         first.hcs.len() - k

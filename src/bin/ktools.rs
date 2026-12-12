@@ -11,9 +11,6 @@ unsafe impl std::alloc::GlobalAlloc for CountAlloc {
 #[cfg(feature = "prof")]
 #[global_allocator]
 static GA: CountAlloc = CountAlloc;
-#[cfg(not(feature = "prof"))]
-#[global_allocator]
-static GA: kairos::misc::small_alloc::SmallAlloc = kairos::misc::small_alloc::SmallAlloc;
 
 use kairos::core::action::MoveSeq;
 use kairos::core::hypercuboid::HcInfo;
