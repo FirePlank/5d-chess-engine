@@ -354,7 +354,7 @@ struct OptionalTravelBufs {
 const DEFENCE_STEPS: u32 = 64;
 
 /// The clock's instability factor where most root actions are mated but not the best.
-const NARROW_TIME: f64 = 1.7;
+const NARROW_TIME: f64 = 1.5;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
@@ -5561,10 +5561,7 @@ impl AlphaBeta {
             let mate_done = if multi {
                 !lines.is_empty() && lines.iter().all(|l| l.0.abs() > MATE - 1000 && depth >= 2 * (MATE - l.0.abs()) + 2)
             } else {
-                // A mate against us that the search has not proven may be one pruning made: on
-                // the clock, the move keeps its time (an escape may turn up deeper).
-                let clock = plan.is_some_and(|p| p.clock);
-                best_score.abs() > MATE - 1000 && depth >= 2 * (MATE - best_score.abs()) + 2 && (best_score > 0 || best_proven || !clock)
+                best_score.abs() > MATE - 1000 && depth >= 2 * (MATE - best_score.abs()) + 2
             };
             if main && mate_done {
                 break;
