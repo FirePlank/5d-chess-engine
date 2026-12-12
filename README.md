@@ -15,6 +15,10 @@ A Rust engine for [5D Chess With Multiverse Time Travel](https://www.5dchesswith
 
 ## Quick Start
 
+Ready-made binaries for Windows, macOS and Linux are on the [releases page](https://github.com/FirePlank/5d-chess-engine/releases/latest). To analyse on [5D Chess Lab](https://fireplank.github.io/5d-chess-lab/) with the engine running natively, use the [5D Chess Lab Engine](https://github.com/FirePlank/5d-chess-lab-engine) app.
+
+To build it yourself:
+
 ```bash
 cargo build --release
 ./target/release/kairos
