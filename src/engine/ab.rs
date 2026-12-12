@@ -768,6 +768,9 @@ pub struct AlphaBeta {
     /// Per ply: the butterfly-history slots of the quiet action searched from that ply (empty
     /// for a tactical one, a null move or the root's parent), rewarded when its reply fails low.
     prior_quiet: Vec<Vec<usize>>,
+    /// Per ply: the action noted in `prior_quiet` came late in its node's order (index
+    /// 2 * LMR_MIN_INDEX or more): its fail-low bonus is doubled.
+    prior_late: Vec<bool>,
     /// Per ply: the late-move reduction the node is being searched with (0: none).
     hind_r: Vec<i32>,
     /// Per ply: the node's ttPv flag (a fail-low child inherits it).
@@ -1289,6 +1292,7 @@ impl AlphaBeta {
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
+            prior_late: vec![false; MAX_PLY + 2],
             hind_r: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
@@ -4064,6 +4068,7 @@ impl AlphaBeta {
                     };
                     self.prev_keys[ply] = action_key(s, &act);
                     self.note_prior(s, &act, ply, true);
+                    self.prior_late[ply] = searched >= 2 * LMR_MIN_INDEX;
                     // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
@@ -4219,6 +4224,7 @@ impl AlphaBeta {
                     }
                     self.prev_keys[ply] = action_key(s, &act);
                     self.note_prior(s, &act, ply, true);
+                    self.prior_late[ply] = searched >= 2 * LMR_MIN_INDEX;
                     let mark = Self::make(s, &act);
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
@@ -4300,7 +4306,9 @@ impl AlphaBeta {
         // Stockfish: every reply failed low, so the quiet action that led here was good for
         // the side that played it: its moves get a cutoff's bonus in the butterfly history.
         if bound == Bound::Upper && ply > 0 && !excl_node {
-            let bonus = (150 * depth - 90).clamp(0, 1600);
+            // A late action that held is the surprise worth learning (Stockfish scales this
+            // bonus with the move count).
+            let bonus = (150 * depth - 90).clamp(0, 1600) * (1 + self.prior_late[ply - 1] as i32);
             let slots = std::mem::take(&mut self.prior_quiet[ply - 1]);
             for &i in &slots {
                 let h = &mut self.history[i];
@@ -4434,6 +4442,7 @@ impl AlphaBeta {
     /// Notes the butterfly-history slots of `act`, searched from `ply`, if it is quiet (`valid`:
     /// its boards exist, false for a remembered action that failed that check).
     fn note_prior(&mut self, s: &State, act: &MoveSeq, ply: usize, valid: bool) {
+        self.prior_late[ply] = false;
         let mut slots = std::mem::take(&mut self.prior_quiet[ply]);
         slots.clear();
         if valid && !Self::is_tactical(s, act) {
