@@ -4281,12 +4281,6 @@ impl AlphaBeta {
             // iteration reduces it a ply less (the refuted parent's line may come through it).
             let inherit = bound == Bound::Upper && ply > 0 && self.pv_flag.get(ply - 1).copied().unwrap_or(false);
             self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv || inherit);
-        } else if !best_action.is_empty() && !excl_node {
-            // A capped fail-low keeps its best action under a bound that never cuts (at most a
-            // mate for the side to move, depth 0): the next visit orders it first instead of
-            // reducing the node for want of a TT action (IIR). A deeper bound of this search
-            // stays and only takes the action (see `TtTable::store`).
-            self.tt_store(key, 0, Bound::Upper, MATE, false, &best_action, tt_pv);
         }
         self.proven = proven;
         best
