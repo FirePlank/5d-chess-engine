@@ -1003,6 +1003,19 @@ fn history_index_of(mover: Piece, m: &FullMove, black: bool) -> usize {
     (k & 0xffff) | (black as usize) << 16
 }
 
+/// The capture history's index of `mover` taking `victim` with `m` (Stockfish keys it by the
+/// captured piece: the same square on another board holds another victim).
+fn cap_index_of(mover: Piece, victim: Piece, m: &FullMove, black: bool) -> usize {
+    let travel = (m.from.tl() != m.to.tl()) as usize;
+    let k = (((mover as usize * 64 + m.to.xy() as usize) * 16 + piece_slot(victim)) * 2) + travel;
+    (k & 0xffff) | (black as usize) << 16
+}
+
+fn cap_index(s: &State, m: &FullMove) -> usize {
+    let (mover, victim) = mover_victim(s, m);
+    cap_index_of(mover, victim, m, s.get_present().1)
+}
+
 fn history_index(s: &State, m: &FullMove) -> usize {
     history_index_of(mover_victim(s, m).0, m, s.get_present().1)
 }
@@ -1255,7 +1268,7 @@ impl AlphaBeta {
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             hce,
             tt,
-            history: vec![0; 4 << 16],
+            history: vec![0; 8 << 16],
             hist_chk: 0,
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
@@ -1439,7 +1452,9 @@ impl AlphaBeta {
         if mover == KING_W || mover == COMMON_KING_W {
             base -= 200;
         }
-        PhysStatic { base, history: history_index_of(mover, m, s.get_present().1) as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
+        // (A capture's slot is its capture-history index, see `cap_index_of`.)
+        let history = if victim != NO_PIECE { cap_index_of(mover, victim, m, s.get_present().1) } else { history_index_of(mover, m, s.get_present().1) };
+        PhysStatic { base, history: history as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
     }
 
     /// Quiet ordering value of a quiet semimove: its butterfly history plus its continuation
@@ -1488,7 +1503,7 @@ impl AlphaBeta {
                 // piece sink on their board, so best-first combinations avoid them.
                 let mut sc = -10 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
-                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1)] / 4;
+                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] / 4;
                 } else {
                     sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
                     // Moving a piece the null move showed under attack (Stockfish's old threat
@@ -3238,6 +3253,12 @@ impl AlphaBeta {
     /// `known_check`: whether `s` is in check, when the caller already knows.
     /// Evasions that raise alpha inside the window extend the PV table (mates end in them);
     /// in a null window none can, so only PV windows pay for it.
+    /// 1 << 18 where two or more boards must be played: the butterfly history's quarter for
+    /// such nodes (a move's worth there depends on the other boards' moves).
+    fn multi_board_bit(s: &State) -> usize {
+        ((s.mandatory_lines().nth(1).is_some()) as usize) << 18
+    }
+
     fn qsearch(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
         let saved = self.hist_chk;
         let v = self.qsearch_inner(s, ply, alpha, beta, qd, known_check);
@@ -3254,7 +3275,7 @@ impl AlphaBeta {
             return 0;
         }
         let in_check = known_check.unwrap_or_else(|| self.in_check(s));
-        self.hist_chk = (in_check as usize) << 17;
+        self.hist_chk = (in_check as usize) << 17 | Self::multi_board_bit(s);
         let leaf = qd <= 0 || ply >= MAX_PLY;
         // Royal captures are threatened: standing pat is unsound, so search evasions (the
         // static evaluation only matters at the depth limit).
@@ -3573,7 +3594,7 @@ impl AlphaBeta {
         self.quiets[ply].clear();
         self.tacticals[ply].clear();
         let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
-        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17);
+        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17) | Self::multi_board_bit(s);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
         let beta = beta.min(MATE - ply as i32 - 1);
@@ -3679,13 +3700,14 @@ impl AlphaBeta {
                 self.prior_quiet[ply].clear();
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
+                self.sac_exts[ply + 1] = self.sac_exts[ply];
                 let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
                 self.null_child = null_child;
                 // The refutation's captures: the pieces the opponent threatens (ordering below).
                 if v < beta && !self.aborted
                     && let Some(ta) = self.tt.probe(s.hash(), |e| e.action.clone())
                     && remembered_key(s, &ta) != NO_KEY {
-                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| (m.to.l(), m.to.xy(), piece_value(mover_victim(s, m).1))));
+                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE && s.get_timeline_end(m.to.l()) == (m.to.t(), s.get_present().1)).map(|m| (m.to.l(), m.to.xy(), piece_value(mover_victim(s, m).1))));
                 }
                 s.unmake(mark);
                 if self.aborted {
@@ -4348,7 +4370,7 @@ impl AlphaBeta {
             let bonus = (150 * depth - 90).clamp(0, 1600);
             let malus = (bonus * 1168 / 795).min(2400);
             let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
-            let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| history_index(s, m)).collect::<Vec<_>>();
+            let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| cap_index(s, m)).collect::<Vec<_>>();
             for i in captures(s, act) {
                 gravity(&mut self.cap_history[i], bonus);
             }
