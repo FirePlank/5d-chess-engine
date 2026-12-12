@@ -5247,6 +5247,8 @@ impl AlphaBeta {
                         self.prior_quiet[0].clear();
                         let mark = Self::make(&mut work, act);
                         let child_depth = self.root_child_depth(&work, act, depth);
+                        // A late action that beat the best at full depth with a null window.
+                        let mut nw_high = false;
                         let v = if k == 0 {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
@@ -5260,6 +5262,7 @@ impl AlphaBeta {
                                 v = -self.negamax(&mut work, child_depth - 1, 1, -alpha - 1, -alpha, false);
                             }
                             if !self.aborted && v > alpha {
+                                nw_high = true;
                                 self.known_check = child_check;
                                 v = -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true);
                             }
@@ -5267,6 +5270,12 @@ impl AlphaBeta {
                         };
                         work.unmake(mark);
                         if self.aborted {
+                            // Its full-window search ran out of time: it still beat the best at
+                            // this depth, with the best's score as its bound.
+                            if nw_high {
+                                iter_best = Some((alpha, act.clone(), false));
+                                iter_pv = vec![act.clone()];
+                            }
                             break;
                         }
                         scores.push(v);
