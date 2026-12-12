@@ -8,10 +8,17 @@ use std::ptr::null_mut;
 
 /// Size classes: multiples of `STEP` up to `MAX` bytes.
 const STEP: usize = 16;
-const MAX: usize = 512;
+const MAX: usize = 2048;
 const CLASSES: usize = MAX / STEP;
-/// Blocks a thread keeps per class (beyond them, frees go back to the system).
+/// Blocks a thread keeps per class (beyond them, frees go back to the system): up to
+/// `KEEP_BYTES` of each class, at most `KEEP` blocks (a thread holds at most ~32 MB).
 const KEEP: u32 = 4096;
+const KEEP_BYTES: usize = 256 << 10;
+
+#[inline(always)]
+fn keep(c: usize) -> u32 {
+    (KEEP_BYTES / ((c + 1) * STEP)).min(KEEP as usize) as u32
+}
 
 thread_local! {
     static HEADS: [Cell<*mut u8>; CLASSES] = const { [const { Cell::new(null_mut()) }; CLASSES] };
@@ -85,7 +92,7 @@ unsafe impl GlobalAlloc for SmallAlloc {
         let Some(c) = class(l) else { return unsafe { System.dealloc(p, l) } };
         let kept = LENS
             .try_with(|n| {
-                if n[c].get() >= KEEP {
+                if n[c].get() >= keep(c) {
                     return false;
                 }
                 n[c].set(n[c].get() + 1);
