@@ -2991,6 +2991,22 @@ impl AlphaBeta {
         part
     }
 
+    /// The sum of the last action's moves' ranks in their boards' orders, when it plays two or
+    /// more boards (else None).
+    fn board_rank_sum(cursor: &BestFirstCursor) -> Option<u32> {
+        let scores = cursor.scores();
+        let (mut ranks, mut boards) = (0u32, 0u32);
+        for (n, &c) in cursor.last_point().iter().enumerate() {
+            if c == 0 {
+                continue;
+            }
+            let v = *scores.get(n).and_then(|a| a.get(c as usize))?;
+            boards += 1;
+            ranks += scores[n].iter().filter(|&&x| x > v).count() as u32;
+        }
+        (boards >= 2).then_some(ranks)
+    }
+
     fn weak_on_boards(cursor: &BestFirstCursor, per_board: u32) -> bool {
         let scores = cursor.scores();
         let (mut ranks, mut boards) = (0u32, 0u32);
@@ -3922,7 +3938,7 @@ impl AlphaBeta {
                     break;
                 }
                 // (ordering score, action, weak on boards, from the star, moves off the best)
-                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>)> = Vec::with_capacity(BATCH);
+                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, Option<u32>)> = Vec::with_capacity(BATCH);
                 let size = batch_size;
                 batch_size = (2 * batch_size).min(BATCH);
                 while batch.len() < size {
@@ -3981,12 +3997,13 @@ impl AlphaBeta {
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
                             let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
-                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart));
+                            let rsum = Self::board_rank_sum(&nb.cursor);
+                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, rsum));
                         }
                     }
                 }
                 batch.sort_by(|a, b| b.0.cmp(&a.0));
-                for (sc, act, weak, in_star, off, cpart) in batch {
+                for (sc, act, weak, in_star, off, cpart, rsum) in batch {
                     if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         break;
@@ -4044,7 +4061,10 @@ impl AlphaBeta {
                                 r = 1.min(depth - 2).max(0);
                             }
                         } else if !ic || check_variant {
-                            r = lmr(depth, searched) - tt_pv as i32;
+                            // At a multi-board node the index grows as the product of the boards'
+                            // ranks: a combination second-best on two boards is no tenth move.
+                            let idx = rsum.map_or(searched, |r| searched.min(1 + r as usize));
+                            r = lmr(depth, idx) - tt_pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
