@@ -356,6 +356,9 @@ const DEFENCE_STEPS: u32 = 64;
 /// The clock's instability factor where most root actions are mated but not the best.
 const NARROW_TIME: f64 = 1.5;
 
+/// The clock's instability factor where the principal variation's reply gives check.
+const PV_CHECK_TIME: f64 = 1.15;
+
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
 impl TravelMemo {
@@ -5495,6 +5498,15 @@ impl AlphaBeta {
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
                 let instability = if narrow { instability * NARROW_TIME } else { instability };
+                // The expected reply checks: a check sequence (most mates) may be starting.
+                let pv_check = best_pv.len() >= 2 && {
+                    let mut w = root.clone();
+                    w.enable_undo();
+                    let _ = Self::make(&mut w, &best_pv[0]);
+                    let _ = Self::make(&mut w, &best_pv[1]);
+                    self.in_check(&w)
+                };
+                let instability = if pv_check { instability * PV_CHECK_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
