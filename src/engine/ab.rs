@@ -1063,6 +1063,19 @@ fn action_key(s: &State, act: &MoveSeq) -> u16 {
 
 /// `action_key` of a remembered action, which may not be legal in `s` (`NO_KEY` when `s`
 /// lacks its boards).
+/// The move `action_key` picks when it is a capture or a travel (the action's main move).
+fn main_move(s: &State, act: &MoveSeq) -> Option<FullMove> {
+    let mut best: Option<(i32, FullMove)> = None;
+    for m in act {
+        let victim = mover_victim(s, m).1;
+        let rank = if victim != NO_PIECE { 2 + piece_value(victim) } else { (m.from.tl() != m.to.tl()) as i32 };
+        if rank > 0 && best.is_none_or(|b| rank > b.0) {
+            best = Some((rank, *m));
+        }
+    }
+    best.map(|b| b.1)
+}
+
 fn remembered_key(s: &State, act: &MoveSeq) -> u16 {
     let player = s.get_present().1;
     if act.iter().any(|m| s.get_board_ptr(m.from.l(), m.from.t(), player).is_none() || s.get_board_ptr(m.to.l(), m.to.t(), player).is_none()) {
@@ -3770,6 +3783,10 @@ impl AlphaBeta {
         if excl_node && let Some(x) = &self.excluded {
             pre_tried.push(x.clone());
         }
+        // The singular test leaves out the TT action's main move (its capture or travel) with
+        // any moves on the other boards: those variants score as it does, so with several boards
+        // the test failed by construction.
+        let excl_main = if excl_node { self.excluded.as_ref().and_then(|x| main_move(s, x)) } else { None };
         // The mate killer (see `mate_killers`) after the TT action.
         if ply <= MAX_PLY && !excl_node
             && let Some(a) = self.mate_killers[ply].clone()
@@ -3790,6 +3807,9 @@ impl AlphaBeta {
             remembered.extend(killers);
         }
         for (k, act) in remembered.into_iter().enumerate() {
+            if excl_main.is_some_and(|x| act.contains(&x)) {
+                continue;
+            }
             self.prev_keys[ply] = remembered_key(s, &act);
             self.note_prior(s, &act, ply, self.prev_keys[ply] != NO_KEY);
             let Some(mark) = Self::make_checked(s, &act) else { continue };
@@ -4007,6 +4027,9 @@ impl AlphaBeta {
                             let travel = full.is_some() && Self::travel_class(&mut nb.cursor, travels);
                             // (The board reply's moves may come in another order.)
                             if pre_tried.contains(&act) || board_reply.as_ref().is_some_and(|a| same_moves(a, &act)) {
+                                continue;
+                            }
+                            if excl_main.is_some_and(|x| act.contains(&x)) {
                                 continue;
                             }
                             let in_star = star_class >= 0 && nb.cursor.last_class() == star_class;
