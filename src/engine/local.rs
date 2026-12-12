@@ -5,10 +5,7 @@
 use crate::core::bitboard::*;
 use crate::core::board::Board;
 use crate::core::hypercuboid::has_physical_check;
-use crate::core::multiverse::MoveList;
 use crate::core::piece::*;
-use crate::core::state::State;
-use crate::core::vec4::Vec4;
 
 /// Capture plies searched per board.
 const LOCAL_DEPTH: i32 = 6;
@@ -99,66 +96,6 @@ fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, va
                 alpha = v;
                 if v >= beta {
                     break;
-                }
-            }
-        }
-    }
-    best
-}
-
-/// Captures still pending at a quiescent leaf for the side to move: every board it must play
-/// resolves its own captures (`capture_gain`), or one piece jumps to another timeline's latest
-/// board and captures there, which uses up the moves on both boards.
-pub fn leaf_gain(s: &State, vals: &Values) -> i32 {
-    let present = s.get_present();
-    let height = s.get_board_size().1;
-    let (amin, amax) = s.get_active_range();
-    let board_gain = |l: i32| {
-        let (t, c) = s.get_timeline_end(l);
-        if l >= amin && l <= amax && (t, c) == present { capture_gain(s.board(l, t, c), c, height, vals) } else { 0 }
-    };
-    let mut gain = 0;
-    for l in amin..=amax {
-        gain += board_gain(l);
-    }
-    if let Some((from, to, v)) = best_jump_capture(s, vals) {
-        gain = gain.max(gain - board_gain(from) - board_gain(to) + v);
-    }
-    gain
-}
-
-/// The side to move's best capture by a piece jumping between two timelines' latest boards it
-/// plays (no new timeline): (from line, to line, gain), the gain being the victim's value less
-/// the mover's when the arrival square is attacked on the target board.
-pub fn best_jump_capture(s: &State, vals: &Values) -> Option<(i32, i32, i32)> {
-    let c = s.get_present().1;
-    let (lo, hi) = s.get_lines_range();
-    if (lo..=hi).filter(|&l| s.get_timeline_end(l).1 == c).count() < 2 {
-        return None;
-    }
-    let mut ml = MoveList::new();
-    let mut best: Option<(i32, i32, i32)> = None;
-    for l in lo..=hi {
-        let (t, col) = s.get_timeline_end(l);
-        if col != c {
-            continue;
-        }
-        let b = s.board(l, t, c);
-        for sq in marked_pos(b.hostile(!c) & !b.wall()) {
-            ml.clear();
-            s.multiverse().gen_superphysical_moves(Vec4::from_xy(sq, Vec4::new(0, 0, t, l)), c, &mut ml);
-            for &(q, bb) in ml.iter() {
-                if q.l() == l || s.get_timeline_end(q.l()) != (q.t(), c) {
-                    continue;
-                }
-                let tb = s.board(q.l(), q.t(), c);
-                for to in marked_pos(bb & tb.hostile(c) & !tb.royal()) {
-                    let victim = vals[tb.kind(to) as usize];
-                    let attacked = tb.attacks_to(to) & !pmask(to) & tb.hostile(c) != 0;
-                    let gain = victim - if attacked { vals[b.kind(sq) as usize] } else { 0 };
-                    if gain > best.map_or(0, |x| x.2) {
-                        best = Some((l, q.l(), gain));
-                    }
                 }
             }
         }
