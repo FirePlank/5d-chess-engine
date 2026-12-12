@@ -4363,11 +4363,19 @@ impl AlphaBeta {
         }
         let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
-        // share: a filler move on another board, common to both, did not fail.
+        // share: a filler move on another board, common to both, did not fail. Each once: a
+        // board's best move is in most failed combinations, and a malus per combination drove
+        // it to the floor in one cutoff.
+        let mut failed: Vec<FullMove> = Vec::new();
         for q in tried.iter().filter(|q| *q != act) {
             for m in q.iter().filter(|m| !act.contains(m)) {
-                gravity(&mut self.history[history_index(s, m)], -malus);
+                if !failed.contains(m) {
+                    failed.push(*m);
+                }
             }
+        }
+        for m in &failed {
+            gravity(&mut self.history[history_index(s, m)], -malus);
         }
         // Continuation history, the same way: the cutting action's semimoves up, those of the
         // quiet actions searched before it down, under the node's follow-up rows.
@@ -4376,10 +4384,8 @@ impl AlphaBeta {
             for m in act {
                 self.cont_update(cont, follow_key(mover_victim(s, m).0, m), bonus);
             }
-            for q in tried.iter().filter(|q| *q != act) {
-                for m in q.iter().filter(|m| !act.contains(m)) {
-                    self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -malus);
-                }
+            for m in &failed {
+                self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -malus);
             }
         }
         self.quiets[ply.min(MAX_PLY)] = tried;
