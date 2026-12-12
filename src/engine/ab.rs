@@ -1003,6 +1003,19 @@ fn history_index_of(mover: Piece, m: &FullMove, black: bool) -> usize {
     (k & 0xffff) | (black as usize) << 16
 }
 
+/// The capture history's index of `mover` taking `victim` with `m` (Stockfish keys it by the
+/// captured piece: the same square on another board holds another victim).
+fn cap_index_of(mover: Piece, victim: Piece, m: &FullMove, black: bool) -> usize {
+    let travel = (m.from.tl() != m.to.tl()) as usize;
+    let k = (((mover as usize * 64 + m.to.xy() as usize) * 16 + piece_slot(victim)) * 2) + travel;
+    (k & 0xffff) | (black as usize) << 16
+}
+
+fn cap_index(s: &State, m: &FullMove) -> usize {
+    let (mover, victim) = mover_victim(s, m);
+    cap_index_of(mover, victim, m, s.get_present().1)
+}
+
 fn history_index(s: &State, m: &FullMove) -> usize {
     history_index_of(mover_victim(s, m).0, m, s.get_present().1)
 }
@@ -1439,7 +1452,9 @@ impl AlphaBeta {
         if mover == KING_W || mover == COMMON_KING_W {
             base -= 200;
         }
-        PhysStatic { base, history: history_index_of(mover, m, s.get_present().1) as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
+        // (A capture's slot is its capture-history index, see `cap_index_of`.)
+        let history = if victim != NO_PIECE { cap_index_of(mover, victim, m, s.get_present().1) } else { history_index_of(mover, m, s.get_present().1) };
+        PhysStatic { base, history: history as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
     }
 
     /// Quiet ordering value of a quiet semimove: its butterfly history plus its continuation
@@ -1488,7 +1503,7 @@ impl AlphaBeta {
                 // piece sink on their board, so best-first combinations avoid them.
                 let mut sc = -10 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
-                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[history_index_of(mover, m, s.get_present().1)] / 4;
+                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] / 4;
                 } else {
                     sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
                     // Moving a piece the null move showed under attack (Stockfish's old threat
@@ -4348,7 +4363,7 @@ impl AlphaBeta {
             let bonus = (150 * depth - 90).clamp(0, 1600);
             let malus = (bonus * 1168 / 795).min(2400);
             let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
-            let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| history_index(s, m)).collect::<Vec<_>>();
+            let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| cap_index(s, m)).collect::<Vec<_>>();
             for i in captures(s, act) {
                 gravity(&mut self.cap_history[i], bonus);
             }
