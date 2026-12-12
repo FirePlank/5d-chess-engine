@@ -757,9 +757,6 @@ pub struct AlphaBeta {
     quiets: Vec<Vec<MoveSeq>>,
     /// Capture history (indexed as `history`): how often a capture cut, for ordering captures.
     cap_history: Vec<i32>,
-    /// The butterfly history's half for the node being searched: 1 << 17 in check (evasions
-    /// learn apart from ordinary moves), else 0. Set on entry, restored on return.
-    hist_chk: usize,
     /// Continuation history: by follow-up (1 or 2 plies back), side to move, the follow-up
     /// key of that earlier action and the follow-up key of a quiet semimove.
     cont_history: Vec<i16>,
@@ -1255,8 +1252,7 @@ impl AlphaBeta {
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             hce,
             tt,
-            history: vec![0; 4 << 16],
-            hist_chk: 0,
+            history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
@@ -1446,7 +1442,7 @@ impl AlphaBeta {
     /// history under the node's rows `cont`.
     #[inline]
     fn quiet_value(&self, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
-        self.history[history_index_of(mover, m, black) | self.hist_chk] + self.cont_score(cont, follow_key(mover, m))
+        self.history[history_index_of(mover, m, black)] + self.cont_score(cont, follow_key(mover, m))
     }
 
     /// Weighted continuation history of the semimove with follow-up key `key`.
@@ -1606,7 +1602,7 @@ impl AlphaBeta {
                         let p = st[i as usize - 1];
                         let mut sc = p.base;
                         if !p.capture {
-                            sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
+                            sc += (self.history[p.history as usize] + self.cont_score(cont, p.follow)) / 3;
                         } else {
                             sc += self.cap_history[p.history as usize] / 4;
                         }
@@ -3238,14 +3234,7 @@ impl AlphaBeta {
     /// `known_check`: whether `s` is in check, when the caller already knows.
     /// Evasions that raise alpha inside the window extend the PV table (mates end in them);
     /// in a null window none can, so only PV windows pay for it.
-    fn qsearch(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
-        let saved = self.hist_chk;
-        let v = self.qsearch_inner(s, ply, alpha, beta, qd, known_check);
-        self.hist_chk = saved;
-        v
-    }
-
-    fn qsearch_inner(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
+    fn qsearch(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
         self.nodes += 1;
         self.pv_clear(ply);
         // Only the in-check evasion search below can return a mate score.
@@ -3254,7 +3243,6 @@ impl AlphaBeta {
             return 0;
         }
         let in_check = known_check.unwrap_or_else(|| self.in_check(s));
-        self.hist_chk = (in_check as usize) << 17;
         let leaf = qd <= 0 || ply >= MAX_PLY;
         // Royal captures are threatened: standing pat is unsound, so search evasions (the
         // static evaluation only matters at the depth limit).
@@ -3547,14 +3535,7 @@ impl AlphaBeta {
         v
     }
 
-    fn negamax(&mut self, s: &mut State, depth: i32, ply: usize, alpha: i32, beta: i32, pv: bool) -> i32 {
-        let saved = self.hist_chk;
-        let v = self.negamax_inner(s, depth, ply, alpha, beta, pv);
-        self.hist_chk = saved;
-        v
-    }
-
-    fn negamax_inner(&mut self, s: &mut State, depth: i32, ply: usize, mut alpha: i32, beta: i32, pv: bool) -> i32 {
+    fn negamax(&mut self, s: &mut State, depth: i32, ply: usize, mut alpha: i32, beta: i32, pv: bool) -> i32 {
         let known_check = self.known_check.take();
         self.pv_clear(ply);
         if depth <= 0 {
@@ -3572,8 +3553,6 @@ impl AlphaBeta {
         }
         self.quiets[ply].clear();
         self.tacticals[ply].clear();
-        let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
-        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
         let beta = beta.min(MATE - ply as i32 - 1);
@@ -4367,7 +4346,7 @@ impl AlphaBeta {
             // in the quiet history as a quiet cutoff's would.
             let h = s.get_board_size().1;
             for m in act.iter().filter(|m| !Self::tactical_move(s, m, h)) {
-                gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
+                gravity(&mut self.history[history_index(s, m)], bonus);
             }
             return;
         }
@@ -4380,23 +4359,15 @@ impl AlphaBeta {
         let malus = (bonus * 1168 / 795).min(2400);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
-            gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
+            gravity(&mut self.history[history_index(s, m)], bonus);
         }
         let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
-        // share: a filler move on another board, common to both, did not fail. Each once: a
-        // board's best move is in most failed combinations, and a malus per combination drove
-        // it to the floor in one cutoff.
-        let mut failed: Vec<FullMove> = Vec::new();
+        // share: a filler move on another board, common to both, did not fail.
         for q in tried.iter().filter(|q| *q != act) {
             for m in q.iter().filter(|m| !act.contains(m)) {
-                if !failed.contains(m) {
-                    failed.push(*m);
-                }
+                gravity(&mut self.history[history_index(s, m)], -malus);
             }
-        }
-        for m in &failed {
-            gravity(&mut self.history[history_index(s, m) | self.hist_chk], -malus);
         }
         // Continuation history, the same way: the cutting action's semimoves up, those of the
         // quiet actions searched before it down, under the node's follow-up rows.
@@ -4405,8 +4376,10 @@ impl AlphaBeta {
             for m in act {
                 self.cont_update(cont, follow_key(mover_victim(s, m).0, m), bonus);
             }
-            for m in &failed {
-                self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -malus);
+            for q in tried.iter().filter(|q| *q != act) {
+                for m in q.iter().filter(|m| !act.contains(m)) {
+                    self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -malus);
+                }
             }
         }
         self.quiets[ply.min(MAX_PLY)] = tried;
@@ -4422,7 +4395,7 @@ impl AlphaBeta {
         let mut slots = std::mem::take(&mut self.prior_quiet[ply]);
         slots.clear();
         if valid && !Self::is_tactical(s, act) {
-            slots.extend(act.iter().map(|m| history_index(s, m) | self.hist_chk));
+            slots.extend(act.iter().map(|m| history_index(s, m)));
         }
         self.prior_quiet[ply] = slots;
     }
@@ -4432,7 +4405,7 @@ impl AlphaBeta {
     fn tt_cut_reward(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         let bonus = (150 * depth - 90).clamp(0, 1600);
         for m in act {
-            let h = &mut self.history[history_index(s, m) | self.hist_chk];
+            let h = &mut self.history[history_index(s, m)];
             *h += bonus - *h * bonus / HISTORY_MAX;
         }
         let cont = self.cont_rows(s, ply);
