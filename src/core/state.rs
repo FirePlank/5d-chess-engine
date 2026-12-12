@@ -441,14 +441,6 @@ impl State {
         self.get_timeline_status_at(self.present, self.player)
     }
 
-    /// The mandatory lines of `get_timeline_status`, without building the status.
-    pub fn mandatory_lines(&self) -> impl Iterator<Item = i32> + '_ {
-        let (l_min, l_max) = self.m.get_lines_range();
-        let (amin, amax) = self.m.get_active_range();
-        let pc = (self.present, self.player);
-        (l_min..=l_max).filter(move |&l| amin <= l && amax >= l && self.m.get_timeline_end(l) == pc)
-    }
-
     pub fn get_timeline_status_at(&self, present_t: i32, present_c: bool) -> TimelineStatus {
         let (l_min, l_max) = self.m.get_lines_range();
         let (amin, amax) = self.m.get_active_range();

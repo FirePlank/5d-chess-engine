@@ -135,7 +135,7 @@ const ROOT_FUTURE_MATE_PROBE: usize = 16;
 const ROOT_WIDEN_CAP: usize = 512;
 /// Interior nodes up to this ply (the root is 0) look for a checkmate in one by a checking
 /// travel the node would search late or never (`travel_mate`).
-const TRAVEL_MATE_PLY: usize = 1;
+const TRAVEL_MATE_PLY: usize = 2;
 /// Hypercuboids the search for an evasion of such a check may look at (proving a mate takes
 /// hundreds with many timelines; past this the check counts as no mate).
 const TRAVEL_MATE_STEPS: u32 = 1024;
@@ -1691,19 +1691,7 @@ impl AlphaBeta {
         }
         let rest: Vec<usize> = optional.iter().copied().filter(|n| !activated.contains(n)).collect();
         let mut out = SearchSpace::default();
-        let fba = info.first_branch_axis();
         for hc in &ss.hcs {
-            // (`future_parts`' lone part, without its vector: the usual case.)
-            if activated.is_empty() || !hc[fba].has_other_than(0) {
-                if optional.iter().all(|&n| hc[n].contains(0)) {
-                    let mut h = hc.clone();
-                    for &n in &optional {
-                        h[n].assign_singleton(0);
-                    }
-                    out.hcs.push(h);
-                }
-                continue;
-            }
             'part: for (mut h, opt, keep) in Self::future_parts(s, info, hc, &optional, &activated, &rest) {
                 for &n in opt {
                     if !h[n].contains(0) {
@@ -2097,9 +2085,7 @@ impl AlphaBeta {
         nb.order.cont = NO_CONT;
         let r = {
             let NodeBufs { info, evasions, .. } = &mut *nb;
-            // Branch entries are built only once a hypercuboid needs them: an escape is mostly
-            // found before any (building them took half of each escape search).
-            evasions.ss = info.rebuild(s, true);
+            evasions.ss = info.rebuild(s, false);
             evasions.forget();
             evasions.order = HcOrdering::Natural;
             evasions.branch_pending = false;
@@ -2108,19 +2094,7 @@ impl AlphaBeta {
             let r = loop {
                 let chunk = if deadline.is_some() { left.min(MATE_CHUNK_STEPS) } else { left };
                 evasions.budget = chunk;
-                let next = loop {
-                    match evasions.next_with(info, s, &mut |_| {}) {
-                        Ok(a) => break a,
-                        Err(NeedBranch) => {
-                            info.materialize_branch(s);
-                            // (The hypercuboid that asked for them is taken again: its step
-                            // is not counted twice.)
-                            evasions.budget += 1;
-                            evasions.steps_left += 1;
-                        }
-                    }
-                };
-                if let Some(act) = next {
+                if let Some(act) = evasions.next(info, s) {
                     self.escapes.retain(|e| *e != act);
                     self.escapes.insert(0, act);
                     self.escapes.truncate(ESCAPE_MEMO);
@@ -4335,7 +4309,7 @@ impl AlphaBeta {
     fn board_moves(&self, s: &State) -> Vec<FullMove> {
         let player = s.get_present().1;
         let mut out = Vec::new();
-        for l in s.mandatory_lines() {
+        for &l in &s.get_timeline_status().mandatory {
             let (t, _) = s.get_timeline_end(l);
             let Some(b) = s.get_board_ptr(l, t, player) else { continue };
             let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
@@ -4349,9 +4323,10 @@ impl AlphaBeta {
 
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
         let player = s.get_present().1;
+        let status = s.get_timeline_status();
         let mut out = MoveSeq::new();
         let mut hit = false;
-        for l in s.mandatory_lines() {
+        for &l in &status.mandatory {
             let (t, _) = s.get_timeline_end(l);
             let b = s.get_board_ptr(l, t, player)?;
             let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
