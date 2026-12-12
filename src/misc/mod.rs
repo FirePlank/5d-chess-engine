@@ -4,4 +4,6 @@ pub mod integer_set;
 pub mod ordering;
 pub mod prof;
 pub mod shared_memory;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod small_alloc;
 pub mod tactics;
