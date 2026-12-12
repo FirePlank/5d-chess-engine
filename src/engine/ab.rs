@@ -5561,7 +5561,10 @@ impl AlphaBeta {
             let mate_done = if multi {
                 !lines.is_empty() && lines.iter().all(|l| l.0.abs() > MATE - 1000 && depth >= 2 * (MATE - l.0.abs()) + 2)
             } else {
-                best_score.abs() > MATE - 1000 && depth >= 2 * (MATE - best_score.abs()) + 2
+                // A mate against us that the search has not proven may be one pruning made: on
+                // the clock, the move keeps its time (an escape may turn up deeper).
+                let clock = plan.is_some_and(|p| p.clock);
+                best_score.abs() > MATE - 1000 && depth >= 2 * (MATE - best_score.abs()) + 2 && (best_score > 0 || best_proven || !clock)
             };
             if main && mate_done {
                 break;
