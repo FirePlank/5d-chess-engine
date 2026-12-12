@@ -455,6 +455,9 @@ pub struct PointScratch {
     must_include: Vec<Index>,
     edge_refs: Vec<Index>,
     want: Vec<bool>,
+    /// The arrivals of one axis (and of the branch axes) whose departure left the hypercuboid.
+    ghost: IntegerSet,
+    branch_ghost: IntegerSet,
     pub point: Point,
 }
 
@@ -1064,7 +1067,7 @@ impl HcInfo {
     pub fn take_point(&self, hc: &mut Hc, order: &HcOrdering, sc: &mut PointScratch) -> bool {
         let _prof = crate::misc::prof::scope(2);
         let dim = self.dimension();
-        let PointScratch { g, must_include, edge_refs, want, point: result } = sc;
+        let PointScratch { g, must_include, edge_refs, want, ghost, branch_ghost, point: result } = sc;
         g.reset(dim);
         must_include.clear();
         edge_refs.clear();
@@ -1075,7 +1078,7 @@ impl HcInfo {
         want.resize(dim, false);
         // Arrivals on branch axes whose departure left the hypercuboid (the departure axes
         // all come first, so this is the same for every branch axis).
-        let mut branch_ghosts: Option<IntegerSet> = None;
+        let mut branch_ghosts = false;
         for n in 0..dim {
             // An axis held to its null coordinate (an unplayed board or branch axis: most axes
             // at interior nodes) takes it: no arrival is the null one, so there is nothing to
@@ -1088,26 +1091,30 @@ impl HcInfo {
             
             // Arrivals whose departure left the hypercuboid can never be paired.
             if n < self.new_axis {
-                let mut ghost: Option<IntegerSet> = None;
+                let mut any = false;
                 for (fa, dep, set) in &grp.by_dep[..grp.dep_len] {
                     if !hc[*fa as usize].contains(*dep) && set.intersects(&hc[n]) {
-                        ghost.get_or_insert_with(IntegerSet::new).or_assign(set);
+                        if !any {
+                            ghost.clear();
+                            any = true;
+                        }
+                        ghost.or_assign(set);
                     }
                 }
-                if let Some(gs) = ghost {
-                    hc[n].minus(&gs);
+                if any {
+                    hc[n].minus(ghost);
                 }
             } else {
-                let gs = branch_ghosts.get_or_insert_with(|| {
-                    let mut g = IntegerSet::new();
+                if !branch_ghosts {
+                    branch_ghosts = true;
+                    branch_ghost.clear();
                     for (fa, dep, set) in &grp.by_dep[..grp.dep_len] {
                         if !hc[*fa as usize].contains(*dep) {
-                            g.or_assign(set);
+                            branch_ghost.or_assign(set);
                         }
                     }
-                    g
-                });
-                hc[n].minus(gs);
+                }
+                hc[n].minus(branch_ghost);
             }
             if hc[n].is_empty() {
                 return false;
