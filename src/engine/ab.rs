@@ -353,9 +353,6 @@ struct OptionalTravelBufs {
 /// Hypercuboids a quiescence evasion search spends looking for the next distinct defence.
 const DEFENCE_STEPS: u32 = 64;
 
-/// The clock's instability factor where most root actions are mated but not the best.
-const NARROW_TIME: f64 = 1.3;
-
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
 impl TravelMemo {
@@ -5461,11 +5458,6 @@ impl AlphaBeta {
                     self.prev_move_score = Some(best_score);
                 }
                 let instability = (0.8 + 0.9 * changes).min(2.0);
-                // Most root actions lose to a mate while the best still holds: a narrow escape
-                // (sudden mates come from such positions), worth more time.
-                let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
-                let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
-                let instability = if narrow { instability * NARROW_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
