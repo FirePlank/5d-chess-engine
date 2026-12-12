@@ -353,9 +353,6 @@ struct OptionalTravelBufs {
 /// Hypercuboids a quiescence evasion search spends looking for the next distinct defence.
 const DEFENCE_STEPS: u32 = 64;
 
-/// The clock's instability factor where most root actions are mated but not the best.
-const NARROW_TIME: f64 = 1.3;
-
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
 impl TravelMemo {
@@ -812,9 +809,6 @@ pub struct AlphaBeta {
     travel_memo: TravelMemo,
     /// `optional_travels`' buffers (kept for their storage).
     ot: OptionalTravelBufs,
-    /// The last clock search's score (the side to move's view, no mate): where this move's
-    /// falling-score factor starts.
-    prev_move_score: Option<i32>,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
@@ -1292,7 +1286,6 @@ impl AlphaBeta {
             mate_memo: MateMemo::default(),
             travel_memo: TravelMemo::default(),
             ot: OptionalTravelBufs::default(),
-            prev_move_score: None,
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
@@ -4695,7 +4688,6 @@ impl AlphaBeta {
         self.cap_history.iter_mut().for_each(|h| *h = 0);
         self.cont_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
-        self.prev_move_score = None;
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
@@ -5244,7 +5236,7 @@ impl AlphaBeta {
         let mut lines: Vec<PvLine> = resume.map_or_else(Vec::new, |r| r.lines.clone());
         // Clock stability: decaying count of best-action changes and running average score.
         let mut changes = 0.0f64;
-        let mut avg_score: Option<i32> = self.prev_move_score.filter(|v| v.abs() < MATE - 1000);
+        let mut avg_score: Option<i32> = None;
         // Lazy SMP: odd helpers skip depth 1 and run a depth ahead, so the threads diverge
         // and fill the table at a spread of depths instead of re-walking the same iteration.
         let ahead = self.thread_id % 2 == 1;
@@ -5457,15 +5449,7 @@ impl AlphaBeta {
                 changes = changes / 2.0 + if depth > 1 && best != prev_best { 1.0 } else { 0.0 };
                 let falling = avg_score.map_or(1.0, |a| (1.0 + (a - best_score) as f64 / (150.0 * 48.0)).clamp(0.75, 1.6));
                 avg_score = Some(avg_score.map_or(best_score, |a| (a + best_score) / 2));
-                if main {
-                    self.prev_move_score = Some(best_score);
-                }
                 let instability = (0.8 + 0.9 * changes).min(2.0);
-                // Most root actions lose to a mate while the best still holds: a narrow escape
-                // (sudden mates come from such positions), worth more time.
-                let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
-                let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
-                let instability = if narrow { instability * NARROW_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
