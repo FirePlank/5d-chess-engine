@@ -729,10 +729,6 @@ pub struct AlphaBeta {
     tt: Arc<TtTable>,
     history: Vec<i32>,
     killers: Vec<[Option<MoveSeq>; 2]>,
-    /// Per ply, the last action that cut with a mate score: a mating attack recurs across
-    /// sibling subtrees (it ignores the other boards' moves), and two ordinary cutoffs push it
-    /// out of the killers.
-    mate_killers: Vec<Option<MoveSeq>>,
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
@@ -1254,7 +1250,6 @@ impl AlphaBeta {
             tt,
             history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
-            mate_killers: vec![None; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             qkillers2: vec![None; MAX_PLY + 1],
@@ -3727,12 +3722,6 @@ impl AlphaBeta {
         if excl_node && let Some(x) = &self.excluded {
             pre_tried.push(x.clone());
         }
-        // The mate killer (see `mate_killers`) after the TT action.
-        if ply <= MAX_PLY && !excl_node
-            && let Some(a) = self.mate_killers[ply].clone()
-            && !remembered.iter().any(|r| same_moves(r, &a)) {
-                remembered.push(a);
-            }
         // The board reply (see `board_reply`) after the TT action, before the killers.
         let mut board_reply: Option<MoveSeq> = None;
         if ply <= MAX_PLY && !excl_node
@@ -3743,8 +3732,7 @@ impl AlphaBeta {
                 board_reply = Some(a);
             }
         if ply <= MAX_PLY {
-            let killers: Vec<MoveSeq> = self.killers[ply].iter().flatten().filter(|k| tt_action.as_ref() != Some(*k) && !remembered.iter().any(|r| same_moves(r, k))).cloned().collect();
-            remembered.extend(killers);
+            remembered.extend(self.killers[ply].iter().flatten().filter(|k| tt_action.as_ref() != Some(*k)).cloned());
         }
         for (k, act) in remembered.into_iter().enumerate() {
             self.prev_keys[ply] = remembered_key(s, &act);
@@ -3778,9 +3766,6 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.on_cutoff(s, &act, depth, ply);
-                if best >= MATE - 1000 && ply <= MAX_PLY {
-                    self.mate_killers[ply] = Some(act.clone());
-                }
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -3872,9 +3857,6 @@ impl AlphaBeta {
             if alpha >= beta {
                 self.bufs.push(nb);
                 self.on_cutoff(s, &act, depth, ply);
-                if best >= MATE - 1000 && ply <= MAX_PLY {
-                    self.mate_killers[ply] = Some(act.clone());
-                }
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -4118,9 +4100,6 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
-                        if best >= MATE - 1000 && ply <= MAX_PLY {
-                            self.mate_killers[ply] = Some(act.clone());
-                        }
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -4201,9 +4180,6 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
-                        if best >= MATE - 1000 && ply <= MAX_PLY {
-                            self.mate_killers[ply] = Some(act.clone());
-                        }
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -4869,7 +4845,6 @@ impl AlphaBeta {
         for k in self.killers.iter_mut() {
             *k = [None, None];
         }
-        self.mate_killers.iter_mut().for_each(|k| *k = None);
         self.qkillers.iter_mut().for_each(|k| *k = None);
         self.qkillers2.iter_mut().for_each(|k| *k = None);
         // History carries over between searches at half weight: the last move's statistics
