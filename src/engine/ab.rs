@@ -5542,8 +5542,14 @@ impl AlphaBeta {
                 // Most root actions lose to a mate while the best still holds: a narrow escape
                 // (sudden mates come from such positions), worth more time.
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
-                let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
-                let instability = if narrow { instability * NARROW_TIME } else { instability };
+                // (Ramped in from a quarter mated to half: the step before a narrow escape gets
+                // part of its time.)
+                let ramp = if scores.len() >= 4 && best_score > -(MATE - 1000) {
+                    ((mated as f64 / scores.len() as f64 - 0.25) / 0.25).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let instability = instability * (1.0 + (NARROW_TIME - 1.0) * ramp);
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
