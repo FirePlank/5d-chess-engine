@@ -3694,13 +3694,14 @@ impl AlphaBeta {
                 self.prior_quiet[ply].clear();
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
+                self.sac_exts[ply + 1] = self.sac_exts[ply];
                 let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
                 self.null_child = null_child;
                 // The refutation's captures: the pieces the opponent threatens (ordering below).
                 if v < beta && !self.aborted
                     && let Some(ta) = self.tt.probe(s.hash(), |e| e.action.clone())
                     && remembered_key(s, &ta) != NO_KEY {
-                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| (m.to.l(), m.to.xy(), piece_value(mover_victim(s, m).1))));
+                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE && s.get_timeline_end(m.to.l()) == (m.to.t(), s.get_present().1)).map(|m| (m.to.l(), m.to.xy(), piece_value(mover_victim(s, m).1))));
                 }
                 s.unmake(mark);
                 if self.aborted {
