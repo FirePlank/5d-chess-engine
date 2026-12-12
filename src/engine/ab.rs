@@ -3907,6 +3907,9 @@ impl AlphaBeta {
         let mut exhausted = false;
         // An action was left unsearched (the action cap, or a TT action that failed validation).
         let mut skipped = false;
+        // Only the cap or a failed TT action left actions out (board-rank skips aside: their
+        // threshold grows with depth, so a fail-low bound still bounds a same-depth search).
+        let mut capped = false;
         let mut batch_size = 1;
         // The captures and promotions searched so far (see `repeats_tactics`).
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
@@ -3973,6 +3976,7 @@ impl AlphaBeta {
                                 // Only reached when the TT action failed validation (searched
                                 // ones are in `pre_tried`): it stays unsearched.
                                 skipped = true;
+                                capped = true;
                                 continue;
                             }
                             // The rank that counts as weak grows with the depth left, so a deeper
@@ -3989,6 +3993,7 @@ impl AlphaBeta {
                 for (sc, act, weak, in_star, off, cpart) in batch {
                     if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
+                        capped = true;
                         break;
                     }
                     // Quiet: no move of the action captures or promotes (an ordering score summed
@@ -4273,7 +4278,7 @@ impl AlphaBeta {
         // A fail-low with actions the action cap left unsearched bounds nothing: one of those
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
         // deeper searches of this node.
-        if bound != Bound::Upper || (exhausted && !skipped) {
+        if bound != Bound::Upper || (exhausted && !capped) {
             // Stockfish: a fail-low node under a ttPv parent is remembered as one, so the next
             // iteration reduces it a ply less (the refuted parent's line may come through it).
             let inherit = bound == Bound::Upper && ply > 0 && self.pv_flag.get(ply - 1).copied().unwrap_or(false);
