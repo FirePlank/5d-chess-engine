@@ -354,7 +354,7 @@ struct OptionalTravelBufs {
 const DEFENCE_STEPS: u32 = 64;
 
 /// The clock's instability factor where most root actions are mated but not the best.
-const NARROW_TIME: f64 = 1.3;
+const NARROW_TIME: f64 = 1.5;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
