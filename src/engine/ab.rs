@@ -354,6 +354,9 @@ struct OptionalTravelBufs {
 const DEFENCE_STEPS: u32 = 64;
 
 /// The clock's instability factor where most root actions are mated but not the best.
+/// The clock's instability factor when the root is in check at two moves in a row.
+const CHECK_STREAK_TIME: f64 = 1.3;
+
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -822,6 +825,8 @@ pub struct AlphaBeta {
     /// The last clock search's score (the side to move's view, no mate): where this move's
     /// falling-score factor starts.
     prev_move_score: Option<i32>,
+    /// The root was in check at the main thread's previous move (see `iterate`'s clock).
+    prev_root_check: bool,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
@@ -1315,6 +1320,7 @@ impl AlphaBeta {
             travel_memo: TravelMemo::default(),
             ot: OptionalTravelBufs::default(),
             prev_move_score: None,
+            prev_root_check: false,
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
@@ -4773,6 +4779,7 @@ impl AlphaBeta {
         self.cont_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         self.prev_move_score = None;
+        self.prev_root_check = false;
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
@@ -5323,6 +5330,13 @@ impl AlphaBeta {
         // Clock stability: decaying count of best-action changes and running average score.
         let mut changes = 0.0f64;
         let mut avg_score: Option<i32> = self.prev_move_score.filter(|v| v.abs() < MATE - 1000);
+        // In check now and at the previous move: a check sequence is under way (most losses end
+        // in one), worth more time.
+        let root_check = main && self.in_check(root);
+        let check_streak = root_check && self.prev_root_check;
+        if main {
+            self.prev_root_check = root_check;
+        }
         // Lazy SMP: odd helpers skip depth 1 and run a depth ahead, so the threads diverge
         // and fill the table at a spread of depths instead of re-walking the same iteration.
         let ahead = self.thread_id % 2 == 1;
@@ -5544,6 +5558,7 @@ impl AlphaBeta {
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
                 let instability = if narrow { instability * NARROW_TIME } else { instability };
+                let instability = if check_streak { instability * CHECK_STREAK_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
