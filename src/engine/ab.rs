@@ -5270,6 +5270,8 @@ impl AlphaBeta {
         // Clock stability: decaying count of best-action changes and running average score.
         let mut changes = 0.0f64;
         let mut avg_score: Option<i32> = self.prev_move_score.filter(|v| v.abs() < MATE - 1000);
+        // The clock's last stop target (ms), set after each depth.
+        let mut last_target = f64::INFINITY;
         // Lazy SMP: odd helpers skip depth 1 and run a depth ahead, so the threads diverge
         // and fill the table at a spread of depths instead of re-walking the same iteration.
         let ahead = self.thread_id % 2 == 1;
@@ -5355,6 +5357,13 @@ impl AlphaBeta {
                         scores.push(v);
                         all_proven &= self.proven;
                         top = top.max(v);
+                        // Past the target, a depth that has confirmed the last best (searched
+                        // first, inside the window, not beaten so far) stops: the rest of it
+                        // could only find a new best, which the next search sees.
+                        if main && k >= 1 && scores[0] > lo && iter_best.as_ref().is_some_and(|b| b.1 == prev_best) && start.elapsed().as_secs_f64() * 1000.0 > last_target {
+                            self.aborted = true;
+                            break;
+                        }
                         if v > alpha {
                             alpha = v;
                             best_nodes = self.nodes - act_nodes0;
@@ -5491,6 +5500,7 @@ impl AlphaBeta {
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
                 let instability = if narrow { instability * NARROW_TIME } else { instability };
+                last_target = p.target(falling, instability);
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
