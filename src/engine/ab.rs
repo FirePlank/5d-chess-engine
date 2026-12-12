@@ -1285,7 +1285,7 @@ impl AlphaBeta {
             excl_key: 0,
             null_child: usize::MAX,
             quiets: vec![Vec::new(); MAX_PLY + 1],
-            cap_history: vec![0; 2 << 16],
+            cap_history: vec![0; 4 << 16],
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
@@ -1503,7 +1503,7 @@ impl AlphaBeta {
                 // piece sink on their board, so best-first combinations avoid them.
                 let mut sc = -10 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
-                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] / 4;
+                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1) | self.hist_chk] / 4;
                 } else {
                     sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
                     // Moving a piece the null move showed under attack (Stockfish's old threat
@@ -1623,7 +1623,7 @@ impl AlphaBeta {
                         if !p.capture {
                             sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
                         } else {
-                            sc += self.cap_history[p.history as usize] / 4;
+                            sc += self.cap_history[p.history as usize | self.hist_chk] / 4;
                         }
                         let check = detector.as_mut().is_some_and(|d| p.physical_check || d.reach_check(n, i));
                         if check {
@@ -4365,7 +4365,7 @@ impl AlphaBeta {
             let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
             let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| cap_index(s, m)).collect::<Vec<_>>();
             for i in captures(s, act) {
-                gravity(&mut self.cap_history[i], bonus);
+                gravity(&mut self.cap_history[i | self.hist_chk], bonus);
             }
             let tried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
             // Only what differs from the cutting action: a capture it shares did not fail.
@@ -4373,7 +4373,7 @@ impl AlphaBeta {
             for q in tried.iter().filter(|q| *q != act) {
                 for i in captures(s, q) {
                     if !cut_caps.contains(&i) {
-                        gravity(&mut self.cap_history[i], -malus);
+                        gravity(&mut self.cap_history[i | self.hist_chk], -malus);
                     }
                 }
             }
