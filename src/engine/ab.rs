@@ -1268,7 +1268,7 @@ impl AlphaBeta {
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             hce,
             tt,
-            history: vec![0; 4 << 16],
+            history: vec![0; 8 << 16],
             hist_chk: 0,
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
@@ -3253,6 +3253,12 @@ impl AlphaBeta {
     /// `known_check`: whether `s` is in check, when the caller already knows.
     /// Evasions that raise alpha inside the window extend the PV table (mates end in them);
     /// in a null window none can, so only PV windows pay for it.
+    /// 1 << 18 where two or more boards must be played: the butterfly history's quarter for
+    /// such nodes (a move's worth there depends on the other boards' moves).
+    fn multi_board_bit(s: &State) -> usize {
+        ((s.mandatory_lines().nth(1).is_some()) as usize) << 18
+    }
+
     fn qsearch(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
         let saved = self.hist_chk;
         let v = self.qsearch_inner(s, ply, alpha, beta, qd, known_check);
@@ -3269,7 +3275,7 @@ impl AlphaBeta {
             return 0;
         }
         let in_check = known_check.unwrap_or_else(|| self.in_check(s));
-        self.hist_chk = (in_check as usize) << 17;
+        self.hist_chk = (in_check as usize) << 17 | Self::multi_board_bit(s);
         let leaf = qd <= 0 || ply >= MAX_PLY;
         // Royal captures are threatened: standing pat is unsound, so search evasions (the
         // static evaluation only matters at the depth limit).
@@ -3588,7 +3594,7 @@ impl AlphaBeta {
         self.quiets[ply].clear();
         self.tacticals[ply].clear();
         let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
-        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17);
+        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17) | Self::multi_board_bit(s);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
         let beta = beta.min(MATE - ply as i32 - 1);
@@ -3694,13 +3700,14 @@ impl AlphaBeta {
                 self.prior_quiet[ply].clear();
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
+                self.sac_exts[ply + 1] = self.sac_exts[ply];
                 let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
                 self.null_child = null_child;
                 // The refutation's captures: the pieces the opponent threatens (ordering below).
                 if v < beta && !self.aborted
                     && let Some(ta) = self.tt.probe(s.hash(), |e| e.action.clone())
                     && remembered_key(s, &ta) != NO_KEY {
-                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| (m.to.l(), m.to.xy(), piece_value(mover_victim(s, m).1))));
+                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE && s.get_timeline_end(m.to.l()) == (m.to.t(), s.get_present().1)).map(|m| (m.to.l(), m.to.xy(), piece_value(mover_victim(s, m).1))));
                 }
                 s.unmake(mark);
                 if self.aborted {
