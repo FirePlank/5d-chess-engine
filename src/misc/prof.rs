@@ -27,7 +27,47 @@ pub static ALLOCS: [std::sync::atomic::AtomicU64; 64] = [const { std::sync::atom
 #[cfg(feature = "prof")]
 pub fn note_alloc() {
     let i = CUR.try_with(|c| c.get()).unwrap_or(63);
-    ALLOCS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let k = ALLOCS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // (Reading `SAMPLE` the first time allocates: the guard is set before.)
+    if IN_SAMPLE.try_with(|f| f.replace(true)).unwrap_or(true) {
+        return;
+    }
+    let (every, section) = *SAMPLE;
+    if every > 0 && i == section && k % every == 0 {
+        sample_alloc();
+    }
+    let _ = IN_SAMPLE.try_with(|f| f.set(false));
+}
+/// `ALLOC_SAMPLE=every[:section]`: every `every`-th allocation of `section` (default 63, none)
+/// has its call stack (the first `kairos` frames, needs line tables) counted for the report.
+#[cfg(feature = "prof")]
+static SAMPLE: std::sync::LazyLock<(u64, usize)> = std::sync::LazyLock::new(|| {
+    let v = std::env::var("ALLOC_SAMPLE").unwrap_or_default();
+    let mut it = v.split(':');
+    let every = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let section = it.next().and_then(|x| x.parse().ok()).unwrap_or(63);
+    (every, section)
+});
+#[cfg(feature = "prof")]
+thread_local! {
+    static IN_SAMPLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(feature = "prof")]
+static STACKS: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
+#[cfg(feature = "prof")]
+fn sample_alloc() {
+    let bt = std::backtrace::Backtrace::force_capture().to_string();
+    let frames: Vec<&str> = bt
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains(": kairos::") && !l.contains("kairos::misc::prof") && !l.contains("CountAlloc"))
+        .take(4)
+        .map(|l| l.split_once(": ").map_or(l, |x| x.1))
+        .collect();
+    let key = frames.join(" < ");
+    if let Ok(mut m) = STACKS.lock() {
+        *m.get_or_insert_with(Default::default).entry(key).or_insert(0) += 1;
+    }
 }
 #[cfg(not(feature = "prof"))]
 pub struct Scope;
@@ -75,6 +115,14 @@ pub fn report() -> String {
                 s += &format!("  event {:<2} {:>12}\n", i, v);
             }
         }
+        if let Ok(m) = STACKS.lock()
+            && let Some(m) = m.as_ref() {
+                let mut v: Vec<_> = m.iter().collect();
+                v.sort_by(|a, b| b.1.cmp(a.1));
+                for (k, n) in v.iter().take(30) {
+                    s += &format!("  stack {:>6} {}\n", n, k);
+                }
+            }
         for (i, a) in ALLOCS.iter().enumerate() {
             let v = a.load(std::sync::atomic::Ordering::Relaxed);
             if v > 0 {
