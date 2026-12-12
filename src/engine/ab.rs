@@ -733,6 +733,9 @@ pub struct AlphaBeta {
     /// sibling subtrees (it ignores the other boards' moves), and two ordinary cutoffs push it
     /// out of the killers.
     mate_killers: Vec<Option<MoveSeq>>,
+    /// Per ply: the best action of the last node there where most actions searched were mated
+    /// but not the best (a narrow escape), tried after the mate killer.
+    escape_killers: Vec<Option<MoveSeq>>,
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
@@ -1255,6 +1258,7 @@ impl AlphaBeta {
             history: vec![0; 2 << 16],
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
+            escape_killers: vec![None; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             qkillers2: vec![None; MAX_PLY + 1],
@@ -3690,6 +3694,8 @@ impl AlphaBeta {
         let mut searched = 0usize;
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
+        // The actions searched that were mated (see `escape_killers`).
+        let mut mated_cnt = 0usize;
         self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
@@ -3733,6 +3739,12 @@ impl AlphaBeta {
             && !remembered.iter().any(|r| same_moves(r, &a)) {
                 remembered.push(a);
             }
+        // The escape killer (see `escape_killers`) after it.
+        if ply <= MAX_PLY && !excl_node
+            && let Some(a) = self.escape_killers[ply].clone()
+            && !remembered.iter().any(|r| same_moves(r, &a)) {
+                remembered.push(a);
+            }
         // The board reply (see `board_reply`) after the TT action, before the killers.
         let mut board_reply: Option<MoveSeq> = None;
         if ply <= MAX_PLY && !excl_node
@@ -3765,6 +3777,7 @@ impl AlphaBeta {
             }
             searched += 1;
             all_proven &= self.proven;
+            mated_cnt += (v <= -(MATE - 1000)) as usize;
             if v > best {
                 best = v;
                 best_proven = self.proven;
@@ -3858,6 +3871,7 @@ impl AlphaBeta {
             }
             searched += 1;
             all_proven &= self.proven;
+            mated_cnt += (v <= -(MATE - 1000)) as usize;
             if v > best {
                 best = v;
                 best_proven = self.proven;
@@ -4109,6 +4123,7 @@ impl AlphaBeta {
                     }
                     searched += 1;
                     all_proven &= self.proven;
+                    mated_cnt += (v <= -(MATE - 1000)) as usize;
                     if v > best {
                         best = v;
                         best_proven = self.proven;
@@ -4192,6 +4207,7 @@ impl AlphaBeta {
                     widened += 1;
                     searched += 1;
                     all_proven &= self.proven;
+                    mated_cnt += (v <= -(MATE - 1000)) as usize;
                     if v > best {
                         best = v;
                         best_proven = self.proven;
@@ -4271,6 +4287,9 @@ impl AlphaBeta {
                 *h += bonus - *h * bonus / HISTORY_MAX;
             }
             self.prior_quiet[ply - 1] = slots;
+        }
+        if ply <= MAX_PLY && !excl_node && searched >= 4 && 2 * mated_cnt >= searched && best > -(MATE - 1000) && !best_action.is_empty() {
+            self.escape_killers[ply] = Some(best_action.clone());
         }
         let proven = mate_proven(best, best_proven, all_proven);
         // A fail-low with actions the action cap left unsearched bounds nothing: one of those
@@ -4874,6 +4893,7 @@ impl AlphaBeta {
             *k = [None, None];
         }
         self.mate_killers.iter_mut().for_each(|k| *k = None);
+        self.escape_killers.iter_mut().for_each(|k| *k = None);
         self.qkillers.iter_mut().for_each(|k| *k = None);
         self.qkillers2.iter_mut().for_each(|k| *k = None);
         // History carries over between searches at half weight: the last move's statistics
