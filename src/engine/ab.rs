@@ -3255,9 +3255,6 @@ impl AlphaBeta {
                 return stand;
             }
             alpha = alpha.max(stand);
-            if leaf {
-                return alpha;
-            }
             // Moves on different boards don't interact (barring jumps between boards), so
             // the pending captures resolve board by board and their gains add up.
             let present = s.get_present();
