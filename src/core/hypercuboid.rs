@@ -2474,6 +2474,8 @@ struct BfHeap {
     /// coordinate's score is known.
     branch_pending: bool,
     first_branch: usize,
+    /// `push_point_split`'s suffix bounds (kept for its storage).
+    suffix: Vec<Option<i64>>,
 }
 
 /// Fills the branch axes' order and scores of a cursor whose branch ordering is pending.
@@ -2564,7 +2566,9 @@ impl BfHeap {
         }
         let dim = p.len();
         // suffix[n]: the sum of `hc`'s best scores on axes n.., none when one is empty.
-        let mut suffix: Vec<Option<i64>> = vec![Some(0); dim + 1];
+        let mut suffix = std::mem::take(&mut self.suffix);
+        suffix.clear();
+        suffix.resize(dim + 1, Some(0));
         for n in (0..dim).rev() {
             suffix[n] = suffix[n + 1].and_then(|t| self.axis_best(n, &hc[n]).map(|b| t + b as i64));
         }
@@ -2581,6 +2585,7 @@ impl BfHeap {
             remaining[i].assign_singleton(p[i]);
             prefix += self.coord_score(i, p[i]) as i64;
         }
+        self.suffix = suffix;
     }
 }
 
@@ -2619,6 +2624,7 @@ impl Default for BestFirstCursor {
                 seq: 0,
                 branch_pending: false,
                 first_branch: 0,
+                suffix: Vec::new(),
             },
             sc: PointScratch::default(),
             checks: CheckBuf::default(),
