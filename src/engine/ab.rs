@@ -350,6 +350,9 @@ struct OptionalTravelBufs {
     front: Vec<Hc>,
 }
 
+/// Hypercuboids a quiescence evasion search spends looking for the next distinct defence.
+const DEFENCE_STEPS: u32 = 64;
+
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
 impl TravelMemo {
@@ -904,6 +907,21 @@ fn piece_value(pc: Piece) -> i32 {
 
 /// (moving piece, captured piece), white-normalized; matches `moved_piece`/`captured_piece`.
 #[inline]
+/// The lines of the checks on the side to move in `s`: the checked royals' and the checking
+/// pieces'.
+fn check_lines(s: &State) -> Vec<i32> {
+    let stm = s.get_present().1;
+    let mut lines = Vec::new();
+    for m in CheckPosition::for_phantom(s).checks(!stm, true) {
+        for l in [m.to.l(), m.from.l()] {
+            if !lines.contains(&l) {
+                lines.push(l);
+            }
+        }
+    }
+    lines
+}
+
 fn mover_victim(s: &State, m: &FullMove) -> (Piece, Piece) {
     let player = s.get_present().1;
     let src = s.board(m.from.l(), m.from.t(), player);
@@ -3357,6 +3375,14 @@ impl AlphaBeta {
             self.node_ordering(s, info, false, order, evasions.order.axes_mut(), evasion_scores, 0..fba, BranchOrder::Now);
             evasions.branch_pending = fba < info.dimension();
         }
+        // The axes of the check's boards (the checked royals' and the checkers' lines): a
+        // searched evasion's coordinates on them are its defence. The evasions differing from it
+        // only on other boards are left out, so the `QCAP` evasions are distinct defences.
+        let defence_axes: Vec<usize> = {
+            let info = &nb.info;
+            check_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect()
+        };
+        let mut excluded_any = false;
         let aborted = 'search: {
             while tried < QCAP {
                 if self.check_abort() {
@@ -3383,7 +3409,10 @@ impl AlphaBeta {
                         unknown = true;
                         break;
                     }
-                    // Every evasion was searched.
+                    // Every evasion was searched (but the left-out variants).
+                    if excluded_any {
+                        all_proven = false;
+                    }
                     break 'search false;
                 };
                 if qkiller.as_ref() == Some(&act) {
@@ -3397,6 +3426,18 @@ impl AlphaBeta {
                 if qkiller2.as_ref().is_some_and(|r| same_moves(r, &act)) {
                     qkiller2 = None;
                     continue;
+                }
+                if tried + 1 < QCAP {
+                    let pt = evasions.last_point();
+                    let mut region = Slice::with_capacity(defence_axes.len());
+                    for &n in &defence_axes {
+                        region.fix_axis(n, IntegerSet::singleton(pt[n]));
+                    }
+                    evasions.exclude(region);
+                    excluded_any = true;
+                    // The next distinct defence is looked for within a few hypercuboids: with
+                    // few boards there may be none, and proving it took the whole space.
+                    evasions.steps_left = evasions.steps_left.min(DEFENCE_STEPS);
                 }
                 any = true;
                 tried += 1;
@@ -5247,6 +5288,8 @@ impl AlphaBeta {
                         self.prior_quiet[0].clear();
                         let mark = Self::make(&mut work, act);
                         let child_depth = self.root_child_depth(&work, act, depth);
+                        // A late action that beat the best at full depth with a null window.
+                        let mut nw_high = false;
                         let v = if k == 0 {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
@@ -5260,6 +5303,7 @@ impl AlphaBeta {
                                 v = -self.negamax(&mut work, child_depth - 1, 1, -alpha - 1, -alpha, false);
                             }
                             if !self.aborted && v > alpha {
+                                nw_high = true;
                                 self.known_check = child_check;
                                 v = -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true);
                             }
@@ -5267,6 +5311,12 @@ impl AlphaBeta {
                         };
                         work.unmake(mark);
                         if self.aborted {
+                            // Its full-window search ran out of time: it still beat the best at
+                            // this depth, with the best's score as its bound.
+                            if nw_high {
+                                iter_best = Some((alpha, act.clone(), false));
+                                iter_pv = vec![act.clone()];
+                            }
                             break;
                         }
                         scores.push(v);
