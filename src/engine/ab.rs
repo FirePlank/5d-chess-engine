@@ -1691,7 +1691,19 @@ impl AlphaBeta {
         }
         let rest: Vec<usize> = optional.iter().copied().filter(|n| !activated.contains(n)).collect();
         let mut out = SearchSpace::default();
+        let fba = info.first_branch_axis();
         for hc in &ss.hcs {
+            // (`future_parts`' lone part, without its vector: the usual case.)
+            if activated.is_empty() || !hc[fba].has_other_than(0) {
+                if optional.iter().all(|&n| hc[n].contains(0)) {
+                    let mut h = hc.clone();
+                    for &n in &optional {
+                        h[n].assign_singleton(0);
+                    }
+                    out.hcs.push(h);
+                }
+                continue;
+            }
             'part: for (mut h, opt, keep) in Self::future_parts(s, info, hc, &optional, &activated, &rest) {
                 for &n in opt {
                     if !h[n].contains(0) {
@@ -4323,7 +4335,7 @@ impl AlphaBeta {
     fn board_moves(&self, s: &State) -> Vec<FullMove> {
         let player = s.get_present().1;
         let mut out = Vec::new();
-        for &l in &s.get_timeline_status().mandatory {
+        for l in s.mandatory_lines() {
             let (t, _) = s.get_timeline_end(l);
             let Some(b) = s.get_board_ptr(l, t, player) else { continue };
             let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
@@ -4337,10 +4349,9 @@ impl AlphaBeta {
 
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
         let player = s.get_present().1;
-        let status = s.get_timeline_status();
         let mut out = MoveSeq::new();
         let mut hit = false;
-        for &l in &status.mandatory {
+        for l in s.mandatory_lines() {
             let (t, _) = s.get_timeline_end(l);
             let b = s.get_board_ptr(l, t, player)?;
             let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
