@@ -60,7 +60,8 @@ const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
 const QCAP: usize = 4;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
-/// travel): signature travels searched.
+/// travel): actions looked at in node order, and searched.
+const QT_GEN: usize = 8;
 const QT_CAP: usize = 2;
 /// Ordering bonus of a quiet move of a piece the null move's refutation captures.
 const NULL_THREAT_ESCAPE: i32 = 2000;
@@ -1962,24 +1963,40 @@ impl AlphaBeta {
         None
     }
 
-    /// Quiescence's checking travels: at most `QT_CAP` of the signature travels (`sac`), each
-    /// played alone where that is a legal action and searched when it gives check, answered by
-    /// the evasion search. The best score when one beats `alpha`, else None. (In node order
-    /// they came after every action creating no timeline, past `QT_GEN`: never reached.)
+    /// Quiescence's checking travels: of the first `QT_GEN` actions in node order (checks come
+    /// first), at most `QT_CAP` that move a piece across time or timelines and give check, each
+    /// answered by the evasion search. The best score when one beats `alpha`, else None.
     fn q_sac_travels(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32) -> Option<i32> {
+        let mut nb = self.bufs.pop().unwrap_or_default();
+        nb.order.cont = NO_CONT;
+        let ss = nb.info.rebuild(s, true);
+        let first = Self::without_future(s, &nb.info, &ss);
+        {
+            let NodeBufs { info, cursor, order, .. } = &mut *nb;
+            self.start_actions(s, info, cursor, order, first, true);
+        }
         let mut best: Option<i32> = None;
-        let mut tried = 0;
-        for m in super::sac::signature_travels(s) {
-            if tried >= QT_CAP {
-                break;
-            }
-            if interrupted() {
-                self.aborted = true;
-                break;
-            }
-            let mut act = MoveSeq::new();
-            act.push(m);
-            if !Self::is_legal(s, &act) {
+        let (mut generated, mut tried) = (0, 0);
+        while generated < QT_GEN && tried < QT_CAP {
+            let next = {
+                let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                cursor.next_with(info, s, &mut |o, sc| self.branch_order(s, info, order, o, sc))
+            };
+            let act = match next {
+                Err(NeedBranch) => {
+                    nb.info.materialize_branch(s);
+                    continue;
+                }
+                Ok(None) => {
+                    if interrupted() {
+                        self.aborted = true;
+                    }
+                    break;
+                }
+                Ok(Some(act)) => act,
+            };
+            generated += 1;
+            if !act.iter().any(|m| m.from.tl() != m.to.tl()) {
                 continue;
             }
             let mark = Self::make(s, &act);
@@ -2002,6 +2019,7 @@ impl AlphaBeta {
                 }
             }
         }
+        self.bufs.push(nb);
         // (A quiet node claims no proof, as without these travels.)
         self.proven = false;
         if self.aborted { None } else { best }
