@@ -3255,6 +3255,9 @@ impl AlphaBeta {
                 return stand;
             }
             alpha = alpha.max(stand);
+            if leaf {
+                return alpha;
+            }
             // Moves on different boards don't interact (barring jumps between boards), so
             // the pending captures resolve board by board and their gains add up.
             let present = s.get_present();
@@ -3644,10 +3647,7 @@ impl AlphaBeta {
         if !pv && !excl_node && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
-                // The evaluation sums over boards: its error grows with the timelines in play.
-                let (amin, amax) = s.get_active_range();
-                let tl = (amax - amin + 1).max(3);
-                if e - RFP_MARGIN * depth * tl / 3 >= beta {
+                if e - RFP_MARGIN * depth >= beta {
                     return e;
                 }
             }
