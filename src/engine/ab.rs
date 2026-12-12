@@ -2904,9 +2904,7 @@ impl AlphaBeta {
     /// nodes the best point and single alternatives gave nearly all cutoffs (rates 40-60% and
     /// 13-17%) while combinations, two thirds of the actions searched in best-first order,
     /// gave 2-4%. Travels creating a timeline stay with the rest (their ordering is deferred).
-    /// With `only`, the single moves and travels varied are those on (or onto) these axes.
-    fn star(info: &HcInfo, orders: &AxisOrders, hcs: &[Hc], only: Option<&[usize]>) -> Vec<Hc> {
-        let on = |n: usize| only.is_none_or(|o| o.contains(&n));
+    fn star(info: &HcInfo, orders: &AxisOrders, hcs: &[Hc]) -> Vec<Hc> {
         let fba = info.first_branch_axis();
         let nonjump = |n: usize, i: Index| matches!(info.entry(n, i), Entry::Physical { .. } | Entry::Null);
         let mut out = Vec::new();
@@ -2925,7 +2923,7 @@ impl AlphaBeta {
                 base[n].assign_singleton(if n < fba { pt[n] } else { 0 });
             }
             for n in 0..fba {
-                if hc[n].single().is_some() || !on(n) {
+                if hc[n].single().is_some() {
                     continue;
                 }
                 let mut moves = IntegerSet::from_bits(&hc[n]);
@@ -2942,7 +2940,7 @@ impl AlphaBeta {
                 if deps.is_empty() {
                     continue;
                 }
-                for b in (0..fba).filter(|&b| b != a && (on(a) || on(b))) {
+                for b in (0..fba).filter(|&b| b != a) {
                     let mut arrs = IntegerSet::from_bits(&hc[b]);
                     arrs.erase_if(|i| !matches!(info.entry(b, i), Entry::Arriving { fa, .. } if *fa as usize == a));
                     if !arrs.is_empty() {
@@ -3895,13 +3893,10 @@ impl AlphaBeta {
         let node_check = known_check.unwrap_or_else(|| self.in_check(s));
         {
             let NodeBufs { info, cursor, order, .. } = &mut *nb;
-            let again = SearchSpace::from_vec(first.hcs.clone());
-            // In check, only the check's boards are varied: a strong capture of the checker
-            // would else come first with every move of the other boards, before a king move.
-            let only: Option<Vec<usize>> = node_check.then(|| check_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect());
+            let again = (!node_check).then(|| SearchSpace::from_vec(first.hcs.clone()));
             self.start_actions(s, info, cursor, order, first, true);
-            {
-                let star = Self::star(info, &*cursor.ordering_mut().0, &star_hcs, only.as_deref());
+            if let Some(again) = again {
+                let star = Self::star(info, &*cursor.ordering_mut().0, &star_hcs);
                 if !star.is_empty() {
                     cursor.restart_with(info, again, star, travels as i32);
                     star_class = travels as i32;
@@ -5038,7 +5033,7 @@ impl AlphaBeta {
         self.start_actions(root, &hc, &mut agen, &mut OrderScratch::default(), first, false);
         let mut star_class = -1i32;
         if let Some(again) = again {
-            let star = Self::star(&hc, &*agen.ordering_mut().0, &star_hcs, None);
+            let star = Self::star(&hc, &*agen.ordering_mut().0, &star_hcs);
             if !star.is_empty() {
                 agen.restart_with(&hc, again, star, travels as i32);
                 star_class = travels as i32;
