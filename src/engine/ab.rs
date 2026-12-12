@@ -3390,10 +3390,12 @@ impl AlphaBeta {
         // The axes of the check's boards (the checked royals' and the checkers' lines): a
         // searched evasion's coordinates on them are its defence. The evasions differing from it
         // only on other boards are left out, so the `QCAP` evasions are distinct defences.
-        let defence_axes: Vec<usize> = {
-            let info = &nb.info;
-            check_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect()
-        };
+        let lines = check_lines(s);
+        let defence_axes: Vec<usize> = lines.iter().filter_map(|&l| nb.info.line_to_axis(l)).collect();
+        // An action's moves on the check's boards: its defence.
+        let defence = |a: &MoveSeq| -> Vec<FullMove> { a.iter().filter(|m| lines.contains(&m.from.l()) || lines.contains(&m.to.l())).copied().collect() };
+        // The defences of the remembered evasions searched above.
+        let pre_defences: Vec<Vec<FullMove>> = [&qkiller, &qkiller2, &qreply].into_iter().flatten().map(|a| defence(a)).collect();
         let mut excluded_any = false;
         let aborted = 'search: {
             while tried < QCAP {
@@ -3427,6 +3429,18 @@ impl AlphaBeta {
                     }
                     break 'search false;
                 };
+                // A remembered evasion's defence again (the same action included): left out
+                // with its variants.
+                if !pre_defences.is_empty() && pre_defences.contains(&defence(&act)) {
+                    let pt = evasions.last_point();
+                    let mut region = Slice::with_capacity(defence_axes.len());
+                    for &n in &defence_axes {
+                        region.fix_axis(n, IntegerSet::singleton(pt[n]));
+                    }
+                    evasions.exclude(region);
+                    excluded_any = true;
+                    continue;
+                }
                 if qkiller.as_ref() == Some(&act) {
                     qkiller = None;
                     continue;
