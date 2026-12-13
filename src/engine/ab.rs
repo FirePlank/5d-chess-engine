@@ -3533,6 +3533,8 @@ impl AlphaBeta {
             let NodeBufs { info, evasions, order, evasion_scores, .. } = &mut *nb;
             evasions.ss = info.rebuild(s, true);
             evasions.forget();
+            // (Always by regions, as `evasion`: a pooled cursor used to keep whichever it last had.)
+            evasions.regions = true;
             evasions.steps_left = Q_EVASION_STEPS;
             // The branch axes are only ordered once some hypercuboid needs their order.
             let fba = info.first_branch_axis();
