@@ -47,6 +47,8 @@ info depth 4 multipv 3 score cp 6 wdl 517 0 483 nodes 1374 nps 171729 time 8 roo
 
 A depth's lines share its `nodes`, `nps`, `time` and `roots`; `score` reads as in a plain search (`cp X wdl W D L` or `mate N wdl ...`, side to move's view). With K = 1 the search and its output are the plain ones: no `multipv` tag. With `Threads` above 1, a final group of K lines follows when a helper's result wins the vote (its depth may be one more than the last group's); `bestmove` is the last group's line 1 action, unless a later, interrupted depth changed it (as in a plain search). The JSON API's `search` takes `"multiPV": K` (else the `set_option` value, else 1); its streamed info lines are the same text, and 5D Chess Lab's `parseInfo` (static/js/kairos.js) returns the tag as `multipv` (absent on a plain search). The Analysis page keeps line 1 as the shown entry and all lines of that depth in its `lines` array (index k - 1).
 
+Restricted root (Hand and Brain, 5D Chess Lab): the JSON `search` also takes `"draft"`, the moves of the turn already played (move objects `{from: [l, t, x, y], to: [...]}`, from the position searched), and `"require": {"board": [l, t], "kind": "n"}`, the board and kind of piece the turn's next move is made with. Only root actions playing every draft move (and, with `require`, one more move from a piece of that kind on that board) are searched; the opening book is skipped. With nothing allowed `bestmove` is null. Searches without them are unrestricted.
+
 ## Testing
 
 Strength: `setoption name Skill Level value N` selects levels 1–8 (default 8).
