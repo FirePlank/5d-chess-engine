@@ -367,8 +367,6 @@ const SEE_QUIET_MIN: i32 = 100;
 
 /// Capture history below which a new capture set is reduced a ply (see `negamax`).
 const CAP_LMR: i32 = 4000;
-/// Capture history per ply of late-move reduction of a repeated capture set.
-const CAP_HIST_LMR_DIV: i32 = 5000;
 
 const NARROW_TIME: f64 = 1.7;
 
@@ -4125,12 +4123,10 @@ impl AlphaBeta {
                     // A new capture set whose captures have mostly failed before (capture history
                     // well below zero): reduced a ply, as a refuted one (Stockfish reduces
                     // captures by their history).
-                    // (The average capture history of its captures, None without any.)
-                    let cap_stat = if quiet { None } else {
+                    let bad_capture = !quiet && !reducible && !pv && {
                         let caps: Vec<i32> = act.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| self.cap_history[cap_index(s, m)]).collect();
-                        (!caps.is_empty()).then(|| caps.iter().sum::<i32>() / caps.len() as i32)
+                        !caps.is_empty() && caps.iter().sum::<i32>() / (caps.len() as i32) < -CAP_LMR
                     };
-                    let bad_capture = !reducible && !pv && cap_stat.is_some_and(|c| c < -CAP_LMR);
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4168,8 +4164,6 @@ impl AlphaBeta {
                                 r = 0;
                             }
                             r -= (stat / HIST_LMR_DIV).clamp(-2, 2);
-                            // A repeated capture set: by its capture history (as `stat` for quiets).
-                            r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
                             r += (quiet && tt_cap) as i32;
                             // An escape from the null move's threat is reduced a ply less.
