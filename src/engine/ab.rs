@@ -3976,18 +3976,6 @@ impl AlphaBeta {
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
-        // The TT action gives check: the quiet alternatives that do not are reduced a ply more
-        // (as `tt_cap`; mating lines run through checks). Tested once, where LMR can act.
-        let tt_check = depth >= LMR_MIN_DEPTH && !tt_cap && tt_action.as_ref().is_some_and(|a| {
-            match Self::make_checked(s, a) {
-                Some(mark) => {
-                    let c = self.in_check(s);
-                    s.unmake(mark);
-                    c
-                }
-                None => false,
-            }
-        });
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4145,7 +4133,7 @@ impl AlphaBeta {
                             }
                             r -= (stat / HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
-                            r += (quiet && (tt_cap || tt_check)) as i32;
+                            r += (quiet && tt_cap) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
