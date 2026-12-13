@@ -360,6 +360,9 @@ const CHECK_STREAK_TIME: f64 = 1.3;
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
 
+/// History pruning's bound per ply of depth (see `negamax`).
+const HIST_PRUNE: i32 = 3000;
+
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -4147,6 +4150,15 @@ impl AlphaBeta {
                         skipped = true;
                         continue;
                     }
+                    // History pruning (Stockfish): a quiet action whose history is far below zero
+                    // at a low depth (the bound grows with depth: none prunes from about depth 7).
+                    if quiet && !pv && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000)
+                        && stat < -HIST_PRUNE * depth
+                        && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                            s.unmake(mark);
+                            skipped = true;
+                            continue;
+                        }
                     let mut v;
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     self.known_check = child_check;
