@@ -4172,6 +4172,9 @@ impl AlphaBeta {
                             r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
                             r += (quiet && tt_cap) as i32;
+                            // A multi-board quiet action sharing no semimove with the TT action: a
+                            // different plan from the remembered one, a ply more (as `tt_cap`).
+                            r += (quiet && act.len() >= 2 && tt_action.as_ref().is_some_and(|t| !act.iter().any(|m| t.contains(m)))) as i32;
                             // The TT action tested singular: the others a ply more (Stockfish).
                             r += (tt_ext > 0) as i32;
                             // An escape from the null move's threat is reduced a ply less.
