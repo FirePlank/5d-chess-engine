@@ -516,6 +516,17 @@ impl TtTable {
         None
     }
 
+    /// Store `action` in an entry: a heap block an earlier long action left is freed when this
+    /// one fits inline, or the table's memory grew past Hash by a block per slot that ever held
+    /// a long action (every slot, over a long many-timeline analysis).
+    #[inline]
+    fn set_action(dst: &mut MoveSeq, action: &MoveSeq) {
+        if dst.spilled() && action.len() <= crate::core::action::SEQ_INLINE {
+            *dst = MoveSeq::new();
+        }
+        dst.assign_seq(action);
+    }
+
     fn store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, helper: bool, was_pv: bool) {
         let generation = self.generation.load(Ordering::Relaxed);
         let bucket = self.bucket(key);
@@ -559,7 +570,7 @@ impl TtTable {
         if proof_kept {
         } else if keep {
             e.was_pv |= was_pv;
-            e.action.assign_seq(action);
+            Self::set_action(&mut e.action, action);
             if e.action.spilled() && !self.spilled.load(Ordering::Relaxed) {
                 self.spilled.store(true, Ordering::Relaxed);
             }
@@ -575,7 +586,7 @@ impl TtTable {
             e.helper = helper;
             e.was_pv = was_pv;
             e.score = score;
-            e.action.assign_seq(action);
+            Self::set_action(&mut e.action, action);
             if e.action.spilled() && !self.spilled.load(Ordering::Relaxed) {
                 self.spilled.store(true, Ordering::Relaxed);
             }
@@ -769,8 +780,9 @@ pub struct AlphaBeta {
     excl_key: u64,
     /// The ply right after a null move (no second null move there).
     null_child: usize,
-    /// Quiet actions searched at each ply's node so far (penalized when another one cuts).
-    quiets: Vec<Vec<MoveSeq>>,
+    /// The semimoves of the quiet actions searched at each ply's node so far (penalized when
+    /// another action cuts; see `TriedQuiets`).
+    quiets: Vec<TriedQuiets>,
     /// Capture history (indexed as `history`): how often a capture cut, for ordering captures.
     cap_history: Vec<i32>,
     /// The butterfly history's half for the node being searched: 1 << 17 in check (evasions
@@ -790,8 +802,9 @@ pub struct AlphaBeta {
     pv_flag: Vec<bool>,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
-    /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
-    tacticals: Vec<Vec<MoveSeq>>,
+    /// The capture-history slots of the tactical actions searched at each ply's node so far, with
+    /// how many times (penalized when another one cuts; see `TriedCaptures`).
+    tacticals: Vec<TriedCaptures>,
     /// Per-node buffers, reused down the recursion.
     #[allow(clippy::vec_box)] // popped and pushed per node: moving a pointer, not the buffers
     bufs: Vec<Box<NodeBufs>>,
@@ -951,6 +964,63 @@ fn check_lines(s: &State) -> Vec<i32> {
         }
     }
     lines
+}
+
+/// Entries a node's tried semimoves or capture slots grow to before duplicates are merged.
+const TRIED_COMPACT: usize = 4096;
+
+/// The semimoves of a node's searched quiet actions, for the malus of a later cutoff. Only
+/// which semimoves were tried counts, so duplicates are merged as the list grows: a node at
+/// high depth (no action cap) can search millions of actions, and keeping each one grew the
+/// list, whose capacity stays, to tens of megabytes per ply and thread. (The length at which
+/// to merge next.)
+#[derive(Clone, Default)]
+struct TriedQuiets(Vec<FullMove>, usize);
+
+impl TriedQuiets {
+    fn push(&mut self, act: &MoveSeq) {
+        self.0.extend_from_slice(act);
+        if self.0.len() >= self.1.max(TRIED_COMPACT) {
+            self.compact();
+            self.1 = 2 * self.0.len();
+        }
+    }
+
+    /// Each semimove once.
+    fn compact(&mut self) {
+        self.0.sort_unstable();
+        self.0.dedup();
+    }
+}
+
+/// Capture-history slots of a node's searched tactical actions, each with how many times
+/// (merged as in `TriedQuiets`).
+#[derive(Clone, Default)]
+struct TriedCaptures(Vec<(usize, u32)>, usize);
+
+impl TriedCaptures {
+    fn push(&mut self, i: usize) {
+        self.0.push((i, 1));
+        if self.0.len() >= self.1.max(TRIED_COMPACT) {
+            self.compact();
+            self.1 = 2 * self.0.len();
+        }
+    }
+
+    /// Merge the entries of the same slot.
+    fn compact(&mut self) {
+        self.0.sort_unstable_by_key(|e| e.0);
+        let mut out = 0;
+        for k in 0..self.0.len() {
+            if out > 0 && self.0[out - 1].0 == self.0[k].0 {
+                self.0[out - 1].1 += self.0[k].1;
+            } else {
+                self.0[out] = self.0[k];
+                out += 1;
+            }
+        }
+        self.0.truncate(out);
+    }
 }
 
 fn mover_victim(s: &State, m: &FullMove) -> (Piece, Piece) {
@@ -1302,7 +1372,7 @@ impl AlphaBeta {
             excluded: None,
             excl_key: 0,
             null_child: usize::MAX,
-            quiets: vec![Vec::new(); MAX_PLY + 1],
+            quiets: vec![TriedQuiets::default(); MAX_PLY + 1],
             cap_history: vec![0; 2 << 16],
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
@@ -1310,7 +1380,7 @@ impl AlphaBeta {
             hind_r: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
-            tacticals: vec![Vec::new(); MAX_PLY + 1],
+            tacticals: vec![TriedCaptures::default(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
             phys_static: std::cell::RefCell::new(Vec::new()),
@@ -3625,8 +3695,8 @@ impl AlphaBeta {
             // In check the static evaluation means nothing: a draw score, as Stockfish.
             return if known_check.unwrap_or_else(|| self.in_check(s)) { 0 } else { self.static_eval(s) };
         }
-        self.quiets[ply].clear();
-        self.tacticals[ply].clear();
+        self.quiets[ply].0.clear();
+        self.tacticals[ply].0.clear();
         let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
         self.hist_chk = (known_check == Some(true)) as usize * (1 << 17) | Self::multi_board_bit(s);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
@@ -4222,9 +4292,12 @@ impl AlphaBeta {
                         singles.extend(off.iter().map(|&c| (c, v)));
                     }
                     if quiet {
-                        self.quiets[ply].push(act.clone());
+                        self.quiets[ply].push(&act);
                     } else {
-                        self.tacticals[ply].push(act.clone());
+                        let t = &mut self.tacticals[ply];
+                        for m in act.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE) {
+                            t.push(cap_index(s, m));
+                        }
                     }
                     searched += 1;
                     all_proven &= self.proven;
@@ -4450,14 +4523,14 @@ impl AlphaBeta {
             for i in captures(s, act) {
                 gravity(&mut self.cap_history[i], bonus);
             }
-            let tried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
+            let mut tried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
             // Only what differs from the cutting action: a capture it shares did not fail.
+            // (Each time it was tried: the same update repeated, in any order.)
             let cut_caps = captures(s, act);
-            for q in tried.iter().filter(|q| *q != act) {
-                for i in captures(s, q) {
-                    if !cut_caps.contains(&i) {
-                        gravity(&mut self.cap_history[i], -malus);
-                    }
+            tried.compact();
+            for &(i, n) in tried.0.iter().filter(|(i, _)| !cut_caps.contains(i)) {
+                for _ in 0..n {
+                    gravity(&mut self.cap_history[i], -malus);
                 }
             }
             self.tacticals[ply.min(MAX_PLY)] = tried;
@@ -4480,19 +4553,14 @@ impl AlphaBeta {
         for m in act {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
         }
-        let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
+        let mut tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
         // share: a filler move on another board, common to both, did not fail. Each once: a
         // board's best move is in most failed combinations, and a malus per combination drove
-        // it to the floor in one cutoff.
-        let mut failed: Vec<FullMove> = Vec::new();
-        for q in tried.iter().filter(|q| *q != act) {
-            for m in q.iter().filter(|m| !act.contains(m)) {
-                if !failed.contains(m) {
-                    failed.push(*m);
-                }
-            }
-        }
+        // it to the floor in one cutoff. (The updates are the same per slot, so their order
+        // does not matter.)
+        tried.compact();
+        let failed: Vec<FullMove> = tried.0.iter().filter(|m| !act.contains(m)).copied().collect();
         for m in &failed {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], -malus);
         }
