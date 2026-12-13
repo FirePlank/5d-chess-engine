@@ -4188,16 +4188,7 @@ impl AlphaBeta {
                     let stat = if quiet && !act.is_empty() {
                         let black = s.get_present().1;
                         let cont = nb.order.cont;
-                        // Over the semimoves that deviate from the best point (`off`): the fillers
-                        // every sibling shares (high history, ranked first) would pull each
-                        // combination's statScore toward reducing less whatever it changes.
-                        let devi: Vec<&FullMove> = act.iter().filter(|m| off.iter().any(|&(n, c)| match nb.info.entry(n, c) {
-                            Entry::Physical { m: e, .. } | Entry::Arriving { m: e, .. } => e == *m,
-                            Entry::Departing { from, .. } => *from == m.from,
-                            Entry::Null => false,
-                        })).collect();
-                        let src: Vec<&FullMove> = if devi.is_empty() { act.iter().collect() } else { devi };
-                        src.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / src.len() as i32
+                        act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / act.len() as i32
                     } else {
                         0
                     };
