@@ -4001,6 +4001,9 @@ impl AlphaBeta {
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
+        // The TT action travels (a semimove to another board): quiet actions without a travel
+        // lack it, as quiet ones lack the TT action's captures (`tt_cap`).
+        let tt_travel = !tt_cap && tt_action.as_ref().is_some_and(|a| a.iter().any(|m| m.from.tl() != m.to.tl()));
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4172,6 +4175,7 @@ impl AlphaBeta {
                             r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
                             r += (quiet && tt_cap) as i32;
+                            r += (quiet && tt_travel && !act.iter().any(|m| m.from.tl() != m.to.tl())) as i32;
                             // The TT action tested singular: the others a ply more (Stockfish).
                             r += (tt_ext > 0) as i32;
                             // An escape from the null move's threat is reduced a ply less.
