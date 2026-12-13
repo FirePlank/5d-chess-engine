@@ -358,7 +358,7 @@ const DEFENCE_STEPS: u32 = 64;
 const CHECK_STREAK_TIME: f64 = 1.3;
 
 /// History per ply of late-move reduction (see `stat` in `negamax`).
-const HIST_LMR_DIV: i32 = 10_000;
+const HIST_LMR_DIV: i32 = 6_000;
 
 const NARROW_TIME: f64 = 1.7;
 
