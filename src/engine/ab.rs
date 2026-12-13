@@ -3974,6 +3974,8 @@ impl AlphaBeta {
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
+        // The TT action captures or promotes: the quiet alternatives lack its tactics.
+        let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4130,6 +4132,8 @@ impl AlphaBeta {
                                 r = 0;
                             }
                             r -= (stat / HIST_LMR_DIV).clamp(-2, 2);
+                            // A quiet action where the TT action is tactical: a ply more (Stockfish).
+                            r += (quiet && tt_cap) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
