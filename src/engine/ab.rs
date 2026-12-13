@@ -370,9 +370,6 @@ const CAP_LMR: i32 = 4000;
 /// Capture history per ply of late-move reduction of a repeated capture set.
 const CAP_HIST_LMR_DIV: i32 = 5000;
 
-/// Capture futility's base margin (see `negamax`).
-const CAP_FUT_BASE: i32 = 300;
-
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -4004,13 +4001,6 @@ impl AlphaBeta {
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
-        // Futility of captures (Stockfish): the node's static evaluation at non-PV nodes out of
-        // check, and the margin's timeline scale (as reverse futility's).
-        let fut_eval = if !pv && !excl_node && !known_check.unwrap_or_else(|| self.in_check(s)) { Some(self.static_eval(s)) } else { None };
-        let fut_tl = {
-            let (amin, amax) = s.get_active_range();
-            (amax - amin + 1).max(3)
-        };
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4141,12 +4131,6 @@ impl AlphaBeta {
                         (!caps.is_empty()).then(|| caps.iter().sum::<i32>() / caps.len() as i32)
                     };
                     let bad_capture = !reducible && !pv && cap_stat.is_some_and(|c| c < -CAP_LMR);
-                    // A capture set whose static evaluation plus its captures' value and a margin
-                    // growing with depth cannot reach alpha (it converges).
-                    let cap_futile = cap_stat.is_some() && searched >= 1 && !threat && best > -(MATE - 1000) && fut_eval.is_some_and(|e| {
-                        let gain: i32 = act.iter().map(|m| piece_value(mover_victim(s, m).1)).sum();
-                        e + gain + (CAP_FUT_BASE + RFP_MARGIN * depth) * fut_tl / 3 + cap_stat.unwrap_or(0) / 8 <= alpha
-                    });
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4199,11 +4183,6 @@ impl AlphaBeta {
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
                     if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
-                        s.unmake(mark);
-                        skipped = true;
-                        continue;
-                    }
-                    if cap_futile && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         skipped = true;
                         continue;
