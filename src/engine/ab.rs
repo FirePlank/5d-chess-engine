@@ -3692,9 +3692,6 @@ impl AlphaBeta {
         if let Some(k) = self.killers.get_mut(ply + 2) {
             *k = Default::default();
         }
-        // The static evaluation of every node out of check, stored before the null move (whose
-        // subtree reads it two plies up: see `improving`).
-        self.node_eval[ply] = if known_check == Some(true) { i32::MIN } else { self.static_eval(s) };
         if !pv && !excl_node && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
@@ -3748,6 +3745,7 @@ impl AlphaBeta {
         let mut searched = 0usize;
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
+        self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
             if pv { base * PV_CAP_MULT } else { base }
