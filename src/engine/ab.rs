@@ -4142,7 +4142,8 @@ impl AlphaBeta {
                         child_check = Some(ic);
                         if !reducible {
                             if !ic && !pv {
-                                r = 1.min(depth - 2).max(0);
+                                // A bad capture set: the late-move formula, as a quiet action's.
+                                r = if bad_capture { lmr(depth, searched) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
                             }
                         } else if !ic || check_variant {
                             r = lmr(depth, searched) - tt_pv as i32;
