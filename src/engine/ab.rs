@@ -354,7 +354,13 @@ struct OptionalTravelBufs {
 const DEFENCE_STEPS: u32 = 64;
 
 /// The clock's instability factor where most root actions are mated but not the best.
-const NARROW_TIME: f64 = 1.5;
+/// The clock's instability factor when the root is in check at two moves in a row.
+const CHECK_STREAK_TIME: f64 = 1.3;
+
+/// History per ply of late-move reduction (see `stat` in `negamax`).
+const HIST_LMR_DIV: i32 = 10_000;
+
+const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
@@ -822,6 +828,8 @@ pub struct AlphaBeta {
     /// The last clock search's score (the side to move's view, no mate): where this move's
     /// falling-score factor starts.
     prev_move_score: Option<i32>,
+    /// The root was in check at the main thread's previous move (see `iterate`'s clock).
+    prev_root_check: bool,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
@@ -1315,6 +1323,7 @@ impl AlphaBeta {
             travel_memo: TravelMemo::default(),
             ot: OptionalTravelBufs::default(),
             prev_move_score: None,
+            prev_root_check: false,
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
@@ -3689,7 +3698,10 @@ impl AlphaBeta {
                 // The evaluation sums over boards: its error grows with the timelines in play.
                 let (amin, amax) = s.get_active_range();
                 let tl = (amax - amin + 1).max(3);
-                if e - RFP_MARGIN * depth * tl / 3 >= beta {
+                // Improving (the evaluation above its value two plies up, same side to move):
+                // the margin of one ply less (Stockfish).
+                let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
+                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 >= beta {
                     return e;
                 }
             }
@@ -3962,6 +3974,8 @@ impl AlphaBeta {
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
+        // The TT action captures or promotes: the quiet alternatives lack its tactics.
+        let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4072,6 +4086,16 @@ impl AlphaBeta {
                     self.prev_keys[ply] = action_key(s, &act);
                     self.note_prior(s, &act, ply, true);
                     // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
+                    // The quiet action's history (butterfly and continuation, averaged over its
+                    // semimoves): a reduction a ply smaller or larger per HIST_LMR_DIV (Stockfish's
+                    // statScore).
+                    let stat = if quiet && !act.is_empty() {
+                        let black = s.get_present().1;
+                        let cont = nb.order.cont;
+                        act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / act.len() as i32
+                    } else {
+                        0
+                    };
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4107,6 +4131,9 @@ impl AlphaBeta {
                             if pressure && !pressure_variant {
                                 r = 0;
                             }
+                            r -= (stat / HIST_LMR_DIV).clamp(-2, 2);
+                            // A quiet action where the TT action is tactical: a ply more (Stockfish).
+                            r += (quiet && tt_cap) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
@@ -4773,6 +4800,7 @@ impl AlphaBeta {
         self.cont_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         self.prev_move_score = None;
+        self.prev_root_check = false;
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
@@ -5323,6 +5351,13 @@ impl AlphaBeta {
         // Clock stability: decaying count of best-action changes and running average score.
         let mut changes = 0.0f64;
         let mut avg_score: Option<i32> = self.prev_move_score.filter(|v| v.abs() < MATE - 1000);
+        // In check now and at the previous move: a check sequence is under way (most losses end
+        // in one), worth more time.
+        let root_check = main && self.in_check(root);
+        let check_streak = root_check && self.prev_root_check;
+        if main {
+            self.prev_root_check = root_check;
+        }
         // Lazy SMP: odd helpers skip depth 1 and run a depth ahead, so the threads diverge
         // and fill the table at a spread of depths instead of re-walking the same iteration.
         let ahead = self.thread_id % 2 == 1;
@@ -5544,6 +5579,7 @@ impl AlphaBeta {
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
                 let instability = if narrow { instability * NARROW_TIME } else { instability };
+                let instability = if check_streak { instability * CHECK_STREAK_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
@@ -5561,7 +5597,10 @@ impl AlphaBeta {
             let mate_done = if multi {
                 !lines.is_empty() && lines.iter().all(|l| l.0.abs() > MATE - 1000 && depth >= 2 * (MATE - l.0.abs()) + 2)
             } else {
-                best_score.abs() > MATE - 1000 && depth >= 2 * (MATE - best_score.abs()) + 2
+                // A mate against us that the search has not proven may be one pruning made: on
+                // the clock, the move keeps its time (an escape may turn up deeper).
+                let clock = plan.is_some_and(|p| p.clock);
+                best_score.abs() > MATE - 1000 && depth >= 2 * (MATE - best_score.abs()) + 2 && (best_score > 0 || best_proven || !clock)
             };
             if main && mate_done {
                 break;
