@@ -369,7 +369,7 @@ struct OptionalTravelBufs {
 }
 
 /// Hypercuboids a quiescence evasion search spends looking for the next distinct defence.
-const DEFENCE_STEPS: u32 = 64;
+const DEFENCE_STEPS: u32 = 32;
 
 /// The clock's instability factor where most root actions are mated but not the best.
 /// The clock's instability factor when the root is in check at two moves in a row.
