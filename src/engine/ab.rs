@@ -59,7 +59,6 @@ const ROOT_CAP: usize = 1000;
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
 const QCAP: usize = 4;
-const QCAP_LAST: usize = 2;
 /// Slots of `AlphaBeta::gain_memo`, log2.
 const GAIN_MEMO_BITS: u32 = 12;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
@@ -3546,10 +3545,8 @@ impl AlphaBeta {
         // (Built at the first exclusion: a mated node never needs them.)
         let mut defence_axes: Option<Vec<usize>> = None;
         let mut excluded_any = false;
-        // At the last quiescence ply the evasions' children are leaves: fewer defences there.
-        let cap = if qd <= 1 { QCAP_LAST } else { QCAP };
         let aborted = 'search: {
-            while tried < cap {
+            while tried < QCAP {
                 if self.check_abort() {
                     break 'search true;
                 }
@@ -3592,7 +3589,7 @@ impl AlphaBeta {
                     qkiller2 = None;
                     continue;
                 }
-                if tried + 1 < cap {
+                if tried + 1 < QCAP {
                     let defence_axes = defence_axes.get_or_insert_with(|| check_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect());
                     let pt = evasions.last_point();
                     let mut region = Slice::with_capacity(defence_axes.len());
