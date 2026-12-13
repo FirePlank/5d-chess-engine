@@ -5552,7 +5552,7 @@ impl AlphaBeta {
                 if main {
                     self.prev_move_score = Some(best_score);
                 }
-                let instability = (0.8 + 0.9 * changes).min(2.0);
+                let instability = (0.8 + 0.9 * changes).min(2.5);
                 // Most root actions lose to a mate while the best still holds: a narrow escape
                 // (sudden mates come from such positions), worth more time.
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
