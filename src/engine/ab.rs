@@ -357,6 +357,9 @@ const DEFENCE_STEPS: u32 = 64;
 /// The clock's instability factor when the root is in check at two moves in a row.
 const CHECK_STREAK_TIME: f64 = 1.3;
 
+/// The clock's settled scale where only one root action escapes a mate (see `iterate`).
+const ONLY_ESCAPE_SCALE: f64 = 0.4;
+
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -5562,7 +5565,17 @@ impl AlphaBeta {
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
-                let settled = if effort > ROOT_EFFORT_HIGH && changes < 0.5 { ROOT_EFFORT_SCALE } else { 1.0 };
+                // Every root action but one loses to a mate and the best is stable: the choice is
+                // forced, its time saved for the moves after it (most losses end in a sequence
+                // of checks).
+                let only = scores.len() >= 4 && scores.len() - mated == 1 && changes < 0.5 && depth >= 4;
+                let settled = if only {
+                    ONLY_ESCAPE_SCALE
+                } else if effort > ROOT_EFFORT_HIGH && changes < 0.5 {
+                    ROOT_EFFORT_SCALE
+                } else {
+                    1.0
+                };
                 if elapsed * 1000.0 > p.target(falling, instability) * 0.65 * settled {
                     if elapsed * 1000.0 >= p.free as f64 {
                         break;
