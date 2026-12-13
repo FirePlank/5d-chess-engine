@@ -3659,11 +3659,9 @@ impl AlphaBeta {
                     return Ok((sc, e.proven, cutter));
                 }
             }
-            Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv, sc, e.depth as i32, e.bound))
+            Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv))
         });
         let mut tt_was_pv = false;
-        // A former PV node whose entry is above alpha, or as deep as this search (Stockfish).
-        let mut tt_pv_bonus = 0;
         match probe {
             Some(Ok((sc, proven, cutter))) => {
                 self.proven = proven;
@@ -3677,10 +3675,7 @@ impl AlphaBeta {
                 }
                 return sc;
             }
-            Some(Err((a, wp, sc, ed, bound))) => {
-                (tt_action, tt_was_pv) = (a, wp);
-                tt_pv_bonus = (sc > alpha && matches!(bound, Bound::Lower | Bound::Exact)) as i32 + (ed >= depth) as i32;
-            }
+            Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
             None => {}
         }
         // On a PV now or once (Stockfish's ttPv): stored with the node's entry, and its late
@@ -4140,9 +4135,7 @@ impl AlphaBeta {
                                 r = 1.min(depth - 2).max(0);
                             }
                         } else if !ic || check_variant {
-                            // On a PV now or once: a ply less, and one more each where the entry
-                            // is above alpha or as deep as this search (Stockfish).
-                            r = lmr(depth, searched) - tt_pv as i32 * (1 + tt_pv_bonus);
+                            r = lmr(depth, searched) - tt_pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
