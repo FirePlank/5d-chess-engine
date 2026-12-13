@@ -360,6 +360,11 @@ const CHECK_STREAK_TIME: f64 = 1.3;
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
 
+/// SEE pruning of quiet actions: the exchange loss allowed per squared ply of reduced depth,
+/// and at least (see `negamax`).
+const SEE_QUIET: i32 = 30;
+const SEE_QUIET_MIN: i32 = 100;
+
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -3001,6 +3006,21 @@ impl AlphaBeta {
     /// their boards' orders sum to `RANK_PER_BOARD` per board or more.
     /// The checking semimoves of the last action `cursor` found (marked by their ordering
     /// scores' lowest bit), when it also plays other boards; empty otherwise.
+    /// The largest exchange loss (`exchange_loss` on its result board) of the last action's
+    /// physical and arriving semimoves: what its most exposed moved piece stands to lose.
+    fn see_loss(cursor: &BestFirstCursor, info: &HcInfo, player: bool) -> i32 {
+        let mut worst = 0;
+        for (n, &c) in cursor.last_point().iter().enumerate() {
+            if c == 0 || n >= info.first_branch_axis() {
+                continue;
+            }
+            if let Entry::Physical { m, b, mover, .. } | Entry::Arriving { m, b, mover, .. } = info.entry(n, c) {
+                worst = worst.max(exchange_loss(b, m.to.xy(), player, piece_value(*mover)));
+            }
+        }
+        worst
+    }
+
     fn check_part(cursor: &BestFirstCursor) -> Vec<(usize, Index)> {
         let scores = cursor.scores();
         let (mut part, mut played) = (Vec::new(), 0);
@@ -3982,7 +4002,7 @@ impl AlphaBeta {
                     break;
                 }
                 // (ordering score, action, weak on boards, from the star, moves off the best)
-                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>)> = Vec::with_capacity(BATCH);
+                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, i32)> = Vec::with_capacity(BATCH);
                 let size = batch_size;
                 batch_size = (2 * batch_size).min(BATCH);
                 while batch.len() < size {
@@ -4041,12 +4061,13 @@ impl AlphaBeta {
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
                             let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
-                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart));
+                            let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
+                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, sloss));
                         }
                     }
                 }
                 batch.sort_by(|a, b| b.0.cmp(&a.0));
-                for (sc, act, weak, in_star, off, cpart) in batch {
+                for (sc, act, weak, in_star, off, cpart, sloss) in batch {
                     if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         break;
@@ -4143,6 +4164,17 @@ impl AlphaBeta {
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
                     if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                        s.unmake(mark);
+                        skipped = true;
+                        continue;
+                    }
+                    // SEE pruning (Stockfish): a quiet action hanging a moved piece by more than a
+                    // margin growing with its reduced depth (squared), giving no check, is not
+                    // searched; the margin grows with depth, so it converges.
+                    if quiet && !pv && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
+                        let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
+                    } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         skipped = true;
                         continue;
