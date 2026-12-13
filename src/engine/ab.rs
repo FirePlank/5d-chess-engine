@@ -370,9 +370,6 @@ const CAP_LMR: i32 = 4000;
 /// Capture history per ply of late-move reduction of a repeated capture set.
 const CAP_HIST_LMR_DIV: i32 = 5000;
 
-/// History below which a quiet check is reduced a ply (see `negamax`).
-const CHECK_HIST_LMR: i32 = 8000;
-
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -4182,10 +4179,6 @@ impl AlphaBeta {
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
                             r = r.clamp(0, depth - 2);
-                        } else if quiet && !pv && !pressure && stat < -CHECK_HIST_LMR {
-                            // A quiet check whose history is far below zero (it kept failing):
-                            // one ply, where other checks are not reduced.
-                            r = 1.min(depth - 2).max(0);
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
