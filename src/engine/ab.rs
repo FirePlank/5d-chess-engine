@@ -356,8 +356,6 @@ const DEFENCE_STEPS: u32 = 64;
 /// The clock's instability factor where most root actions are mated but not the best.
 /// The clock's instability factor when the root is in check at two moves in a row.
 const CHECK_STREAK_TIME: f64 = 1.3;
-/// The clock's instability factor when the active timelines grew since the previous move.
-const TL_GROW_TIME: f64 = 1.25;
 
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
@@ -855,8 +853,6 @@ pub struct AlphaBeta {
     prev_move_score: Option<i32>,
     /// The root was in check at the main thread's previous move (see `iterate`'s clock).
     prev_root_check: bool,
-    /// The number of active timelines at the main thread's previous move (0: none yet).
-    prev_root_timelines: i32,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
@@ -1408,7 +1404,6 @@ impl AlphaBeta {
             ot: OptionalTravelBufs::default(),
             prev_move_score: None,
             prev_root_check: false,
-            prev_root_timelines: 0,
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
@@ -4923,7 +4918,6 @@ impl AlphaBeta {
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
         self.prev_move_score = None;
         self.prev_root_check = false;
-        self.prev_root_timelines = 0;
         for helper in &self.helpers {
             let _ = helper.tx.send(HelperMsg::NewGame);
         }
@@ -5156,16 +5150,6 @@ impl AlphaBeta {
         }
         let start = Instant::now();
         let plan = TimePlan::new(limits, Self::mandatory_boards(root), root.active_timelines());
-        // Less of the clock early, more late (games end well before the moves-to-go horizon
-        // runs out, and the search gets shallower as timelines grow): the optimum scaled from
-        // 0.85 at the start to 1.3 by turn 30, within the maximum.
-        let plan = plan.map(|mut p| {
-            if p.clock && p.free == 0 {
-                let phase = (0.85 + 0.015 * root.get_present().0 as f64).clamp(0.85, 1.3);
-                p.optimum = ((p.optimum as f64 * phase) as u64).clamp(5, p.maximum.max(5));
-            }
-            p
-        });
         let deadline = plan.as_ref().map(|p| start + Duration::from_millis(p.maximum.saturating_sub(5).max(1)));
         self.begin_search(stop, limits.nodes, deadline);
         // Enumerating actions stops at the deadline or when told to stop (see `interrupted`).
@@ -5491,16 +5475,6 @@ impl AlphaBeta {
         if main {
             self.prev_root_check = root_check;
         }
-        // More active timelines than at the previous move: new travel lines and branching, the
-        // step into the many-timeline positions where most losses happen, worth more time.
-        let timelines = {
-            let (amin, amax) = root.get_active_range();
-            amax - amin + 1
-        };
-        let tl_grew = main && self.prev_root_timelines > 0 && timelines > self.prev_root_timelines;
-        if main {
-            self.prev_root_timelines = timelines;
-        }
         // Lazy SMP: odd helpers skip depth 1 and run a depth ahead, so the threads diverge
         // and fill the table at a spread of depths instead of re-walking the same iteration.
         let ahead = self.thread_id % 2 == 1;
@@ -5723,7 +5697,6 @@ impl AlphaBeta {
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
                 let instability = if narrow { instability * NARROW_TIME } else { instability };
                 let instability = if check_streak { instability * CHECK_STREAK_TIME } else { instability };
-                let instability = if tl_grew { instability * TL_GROW_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
