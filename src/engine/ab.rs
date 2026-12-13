@@ -360,6 +360,9 @@ const CHECK_STREAK_TIME: f64 = 1.3;
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
 
+/// How far below the singular beta the excluded search must stay for a double extension.
+const SING_DOUBLE_MARGIN: i32 = 300;
+
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -3774,7 +3777,10 @@ impl AlphaBeta {
                             return 0;
                         }
                         if v < sb {
-                            tt_ext = 1;
+                            // Singular by a wide margin, off the PV: two plies (Stockfish), within
+                            // the line's extension cap.
+                            let double = !pv && v < sb - SING_DOUBLE_MARGIN && self.sing_exts[ply] + 2 <= SING_LINE_CAP;
+                            tt_ext = 1 + double as i32;
                         }
                     }
             }
