@@ -1356,7 +1356,7 @@ impl AlphaBeta {
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             hce,
             tt,
-            history: vec![0; 16 << 16],
+            history: vec![0; 8 << 16],
             hist_chk: 0,
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
@@ -3360,14 +3360,7 @@ impl AlphaBeta {
     /// 1 << 18 where two or more boards must be played: the butterfly history's quarter for
     /// such nodes (a move's worth there depends on the other boards' moves).
     fn multi_board_bit(s: &State) -> usize {
-        // Buckets of mandatory boards: 1, 2, 3-4, 5+ (two bits).
-        let n = s.mandatory_lines().take(5).count();
-        (match n {
-            0 | 1 => 0usize,
-            2 => 1,
-            3 | 4 => 2,
-            _ => 3,
-        }) << 18
+        ((s.mandatory_lines().nth(1).is_some()) as usize) << 18
     }
 
     fn qsearch(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
