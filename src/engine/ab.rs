@@ -1105,7 +1105,13 @@ fn cap_index(s: &State, m: &FullMove) -> usize {
 }
 
 fn history_index(s: &State, m: &FullMove) -> usize {
-    history_index_of(mover_victim(s, m).0, m, s.get_present().1)
+    history_index_of(mover_victim(s, m).0, m, s.get_present().1) | optional_bit(s, m.from.l())
+}
+
+/// 1 << 19 where line `l` is optional (its board is not at the present for the side to move):
+/// the butterfly history's half for moves that shift the present rather than must be played.
+fn optional_bit(s: &State, l: i32) -> usize {
+    ((s.get_timeline_end(l) != s.get_present()) as usize) << 19
 }
 
 /// Piece slot (1..=12; 0 for none) for the follow-up keys.
@@ -1356,7 +1362,7 @@ impl AlphaBeta {
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             hce,
             tt,
-            history: vec![0; 8 << 16],
+            history: vec![0; 16 << 16],
             hist_chk: 0,
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
@@ -1549,8 +1555,8 @@ impl AlphaBeta {
     /// Quiet ordering value of a quiet semimove: its butterfly history plus its continuation
     /// history under the node's rows `cont`.
     #[inline]
-    fn quiet_value(&self, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
-        self.history[history_index_of(mover, m, black) | self.hist_chk] + self.cont_score(cont, follow_key(mover, m))
+    fn quiet_value(&self, s: &State, mover: Piece, m: &FullMove, cont: [u32; 2]) -> i32 {
+        self.history[history_index_of(mover, m, s.get_present().1) | optional_bit(s, m.from.l()) | self.hist_chk] + self.cont_score(cont, follow_key(mover, m))
     }
 
     /// Weighted continuation history of the semimove with follow-up key `key`.
@@ -1594,7 +1600,7 @@ impl AlphaBeta {
                 if victim != NO_PIECE {
                     sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] / 4;
                 } else {
-                    sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
+                    sc += history.unwrap_or_else(|| self.quiet_value(s, mover, m, cont)) / 3;
                     // Moving a piece the null move showed under attack (Stockfish's old threat
                     // move, Lunar's threat history): the defence is on those boards.
                     // (Scaled by the threatened piece: a queen under attack more than a pawn.)
@@ -1655,8 +1661,14 @@ impl AlphaBeta {
         // A move on a board an action creating a timeline activates is mostly filler beside the
         // timeline's creation: its score only breaks ties, so the action ranks by its travel.
         let activated: Vec<usize> = Self::activated_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect();
+        let optional_axes: Vec<usize> = {
+            let (amin, amax) = s.get_active_range();
+            (amin..=amax).filter(|&l| s.get_timeline_end(l) != s.get_present()).filter_map(|l| info.line_to_axis(l)).collect()
+        };
         for n in axes.start..axes.end.min(dim) {
             let filler = activated.contains(&n);
+            // The axis's line is optional (see `optional_bit`).
+            let axis_opt = if optional_axes.contains(&n) { 1usize << 19 } else { 0 };
             let sc = &mut scores[n];
             sc.clear();
             if scratch.skip && n < fba && scratch.skipped.get(n).copied().unwrap_or(false) {
@@ -1675,7 +1687,7 @@ impl AlphaBeta {
                 hist.resize(u[n].max().map(|i| i as usize + 1).unwrap_or(0), 0);
                 for i in u[n].iter() {
                     if let Some((m, mover)) = info.branch_arrival(i) {
-                        hist[i as usize] = self.quiet_value(mover, &m, s.get_present().1, cont);
+                        hist[i as usize] = self.quiet_value(s, mover, &m, cont);
                     }
                 }
                 sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont, &threat));
@@ -1710,7 +1722,7 @@ impl AlphaBeta {
                         let p = st[i as usize - 1];
                         let mut sc = p.base;
                         if !p.capture {
-                            sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
+                            sc += (self.history[p.history as usize | axis_opt | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
                         } else {
                             sc += self.cap_history[p.history as usize] / 4;
                         }
@@ -2959,7 +2971,7 @@ impl AlphaBeta {
             if victim != NO_PIECE {
                 v += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
             } else {
-                v += self.quiet_value(mover, m, s.get_present().1, cont) / 3 / 4;
+                v += self.quiet_value(s, mover, m, cont) / 3 / 4;
             }
             if m.from.tl() != m.to.tl() && victim == NO_PIECE {
                 v -= 300;
@@ -4186,9 +4198,8 @@ impl AlphaBeta {
                     // semimoves): a reduction a ply smaller or larger per HIST_LMR_DIV (Stockfish's
                     // statScore).
                     let stat = if quiet && !act.is_empty() {
-                        let black = s.get_present().1;
                         let cont = nb.order.cont;
-                        act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / act.len() as i32
+                        act.iter().map(|m| self.quiet_value(s, mover_victim(s, m).0, m, cont)).sum::<i32>() / act.len() as i32
                     } else {
                         0
                     };
