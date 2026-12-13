@@ -23,6 +23,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Which root actions a restricted search may play (`AlphaBeta::set_root_require`): every move
+/// of `moves`, and, if `from` is given, one more move from one of its squares.
+#[derive(Clone, Debug, Default)]
+pub struct RootRequire {
+    pub moves: Vec<FullMove>,
+    pub from: Option<Vec<crate::core::vec4::Vec4>>,
+}
+
+impl RootRequire {
+    pub fn allows(&self, act: &MoveSeq) -> bool {
+        self.moves.iter().all(|m| act.iter().any(|a| a == m))
+            && self.from.as_ref().is_none_or(|sq| act.iter().any(|a| !self.moves.contains(a) && sq.contains(&a.from)))
+    }
+}
+
 pub const MATE: i32 = 30000;
 
 /// Diagnostics (`ktools matescan` with MREGION_VERIFY): every region `no_mate_region` returns
@@ -841,6 +856,8 @@ pub struct AlphaBeta {
     own_book: bool,
     /// Root actions playing any of these moves are not searched (`set_root_exclude`).
     root_exclude: Vec<FullMove>,
+    /// Only root actions this allows are searched (`set_root_require`).
+    root_require: Option<RootRequire>,
     /// How far the search for a checkmate in one goes (`MateVerify`).
     mate_verify: MateVerify,
     /// Hypercuboids an escape search that ran out of `TRAVEL_MATE_STEPS` may go on to (0: none;
@@ -1402,6 +1419,7 @@ impl AlphaBeta {
             multipv: 1,
             own_book: false,
             root_exclude: Vec::new(),
+            root_require: None,
             mate_verify: MateVerify::Auto,
             mate_recheck: 0,
             escapes: Vec::new(),
@@ -5060,8 +5078,16 @@ impl AlphaBeta {
         self.root_exclude = moves.to_vec();
     }
 
+    /// Search only the root actions `req` allows (Hand and Brain: the rest of a turn whose
+    /// first moves are played, with its next move from a square the brain named); `None`
+    /// restores every action. A search with nothing allowed returns no action.
+    pub fn set_root_require(&mut self, req: Option<RootRequire>) {
+        self.root_require = req;
+    }
+
     fn root_excluded(&self, act: &MoveSeq) -> bool {
-        !self.root_exclude.is_empty() && act.iter().any(|m| self.root_exclude.contains(m))
+        (!self.root_exclude.is_empty() && act.iter().any(|m| self.root_exclude.contains(m)))
+            || self.root_require.as_ref().is_some_and(|r| !r.allows(act))
     }
 
     pub fn last_search_nodes(&self) -> u64 {
@@ -5146,7 +5172,9 @@ impl AlphaBeta {
 
     fn find_best_move_full(&mut self, root: &State, limits: &Limits, stop: &AtomicBool, info: &mut dyn FnMut(String)) -> Option<Action> {
         self.tt.new_search();
-        if self.own_book {
+        // A restricted root is not the position the book or the signature travels know.
+        let restricted = self.root_require.is_some();
+        if self.own_book && !restricted {
             let book = super::book::Book::theory();
             if let Some(m) = book.choose(root, super::book::random_seed()) {
                 info(format!("string book {} ; {} (weight {} of {})", m.lan, m.pgn, m.weight, book.play_weight(root)));
@@ -5155,7 +5183,7 @@ impl AlphaBeta {
                 return Some(m.action.clone());
             }
         }
-        if self.sac_bot {
+        if self.sac_bot && !restricted {
             let mut work = root.clone();
             work.enable_undo();
             for fm in super::sac::signature_travels(root) {
@@ -5285,6 +5313,10 @@ impl AlphaBeta {
             match next {
                 Some(a) => {
                     unclocked = None;
+                    // Restricted: the cap counts only the actions that may be searched.
+                    if restricted && self.root_excluded(&a) {
+                        continue;
+                    }
                     if full.is_some() && Self::travel_class(&mut agen, travels) {
                         travel_acts.push(a.clone());
                         roots.push((self.action_score(root, &a, 0), a));
