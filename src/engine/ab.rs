@@ -5156,16 +5156,6 @@ impl AlphaBeta {
         }
         let start = Instant::now();
         let plan = TimePlan::new(limits, Self::mandatory_boards(root), root.active_timelines());
-        // Less of the clock early, more late (games end well before the moves-to-go horizon
-        // runs out, and the search gets shallower as timelines grow): the optimum scaled from
-        // 0.85 at the start to 1.3 by turn 30, within the maximum.
-        let plan = plan.map(|mut p| {
-            if p.clock && p.free == 0 {
-                let phase = (0.85 + 0.015 * root.get_present().0 as f64).clamp(0.85, 1.3);
-                p.optimum = ((p.optimum as f64 * phase) as u64).clamp(5, p.maximum.max(5));
-            }
-            p
-        });
         let deadline = plan.as_ref().map(|p| start + Duration::from_millis(p.maximum.saturating_sub(5).max(1)));
         self.begin_search(stop, limits.nodes, deadline);
         // Enumerating actions stops at the deadline or when told to stop (see `interrupted`).
