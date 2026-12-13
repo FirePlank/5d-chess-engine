@@ -370,9 +370,6 @@ const CAP_LMR: i32 = 4000;
 /// Capture history per ply of late-move reduction of a repeated capture set.
 const CAP_HIST_LMR_DIV: i32 = 5000;
 
-/// Hindsight reduction's margin on the sum of the two plies' evaluations (see `negamax`).
-const HIND_REDUCE_MARGIN: i32 = 200;
-
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -3701,13 +3698,6 @@ impl AlphaBeta {
             && !known_check.unwrap_or_else(|| self.in_check(s))
             && self.static_eval(s) <= -self.node_eval[ply - 1] {
             depth + 1
-        } else if ply > 0 && !pv && self.hind_r[ply] >= 1 && depth >= 2 && self.node_eval[ply - 1] != i32::MIN && !excl_node
-            && !known_check.unwrap_or_else(|| self.in_check(s))
-            && self.static_eval(s) + self.node_eval[ply - 1] > HIND_REDUCE_MARGIN {
-            // Hindsight reduction (Stockfish): a reduced node where both sides' evaluations
-            // agree the position is calm for the side that moved (the sum of the two views
-            // above a margin): a ply less.
-            depth - 1
         } else {
             depth
         };
