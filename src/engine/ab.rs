@@ -4147,7 +4147,7 @@ impl AlphaBeta {
                         if !reducible {
                             if !ic && !pv {
                                 // A bad capture set: the late-move formula, as a quiet action's.
-                                r = if bad_capture { lmr(depth, searched) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
+                                r = if bad_capture { lmr(depth, searched) - tt_pv as i32 + (tt_ext > 0) as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
                             }
                         } else if !ic || check_variant {
                             r = lmr(depth, searched) - tt_pv as i32;
@@ -4172,6 +4172,8 @@ impl AlphaBeta {
                             r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
                             r += (quiet && tt_cap) as i32;
+                            // The TT action tested singular: the others a ply more (Stockfish).
+                            r += (tt_ext > 0) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
