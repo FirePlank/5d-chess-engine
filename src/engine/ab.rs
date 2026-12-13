@@ -356,8 +356,6 @@ const DEFENCE_STEPS: u32 = 64;
 /// The clock's instability factor where most root actions are mated but not the best.
 /// The clock's instability factor when the root is in check at two moves in a row.
 const CHECK_STREAK_TIME: f64 = 1.3;
-/// The clock's instability factor when the root is in check.
-const CHECK_TIME: f64 = 1.12;
 /// The clock's instability factor when the active timelines grew since the previous move.
 const TL_GROW_TIME: f64 = 1.25;
 
@@ -5714,8 +5712,6 @@ impl AlphaBeta {
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
                 let instability = if narrow { instability * NARROW_TIME } else { instability };
-                // Any check at the root (the first of a run included), the streak on top.
-                let instability = if root_check { instability * CHECK_TIME } else { instability };
                 let instability = if check_streak { instability * CHECK_STREAK_TIME } else { instability };
                 let instability = if tl_grew { instability * TL_GROW_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
