@@ -3862,7 +3862,7 @@ impl AlphaBeta {
         }
         let null_esc = null_threat.clone();
         // A piece worth a minor or more is threatened: quiet actions that leave it are suspect.
-        let big_threat = null_threat.iter().any(|&(_, _, v)| v >= 300);
+        let big_threat = null_threat.iter().any(|&(_, _, v)| v >= 400);
         nb.order.threat = null_threat;
         let ss = nb.info.rebuild(s, true);
         // At ply 1, search travel_mate's checking travels right after the remembered actions;
