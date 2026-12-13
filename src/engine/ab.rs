@@ -4118,10 +4118,7 @@ impl AlphaBeta {
                     let stat = if quiet && !act.is_empty() {
                         let black = s.get_present().1;
                         let cont = nb.order.cont;
-                        // The mean and the worst semimove's history, halved: one bad board sinks the
-                        // whole action, which a good filler elsewhere would else average away.
-                        let v: Vec<i32> = act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).collect();
-                        (v.iter().sum::<i32>() / v.len() as i32 + v.iter().copied().min().unwrap_or(0)) / 2
+                        act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / act.len() as i32
                     } else {
                         0
                     };
