@@ -4242,9 +4242,6 @@ impl AlphaBeta {
                             r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
                             r += (quiet && tt_cap) as i32;
-                            // A quiet action playing a board's remembered cutting move (`board_cuts`):
-                            // a ply less (the only history keyed by the exact board).
-                            r -= (quiet && act.iter().any(|m| board_moves.contains(m))) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
