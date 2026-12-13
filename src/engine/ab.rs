@@ -73,7 +73,7 @@ const ROOT_CAP: usize = 1000;
 /// batch holds one action and each next one twice as many, up to this.
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
-const QCAP: usize = 4;
+const QCAP: usize = 3;
 const QCAP_LAST: usize = 2;
 /// Slots of `AlphaBeta::gain_memo`, log2.
 const GAIN_MEMO_BITS: u32 = 12;
