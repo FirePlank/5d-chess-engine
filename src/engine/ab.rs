@@ -74,7 +74,7 @@ const ROOT_CAP: usize = 1000;
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
 const QCAP: usize = 3;
-const QCAP_LAST: usize = 1;
+const QCAP_LAST: usize = 2;
 /// Slots of `AlphaBeta::gain_memo`, log2.
 const GAIN_MEMO_BITS: u32 = 12;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
