@@ -5467,6 +5467,8 @@ impl AlphaBeta {
         let mut lines: Vec<PvLine> = resume.map_or_else(Vec::new, |r| r.lines.clone());
         // Clock stability: decaying count of best-action changes and running average score.
         let mut changes = 0.0f64;
+        // The time of the last two completed depths (s), for the next depth's expected cost.
+        let (mut t_prev, mut t_last, mut t_done) = (0.0f64, 0.0f64, 0.0f64);
         let mut avg_score: Option<i32> = self.prev_move_score.filter(|v| v.abs() < MATE - 1000);
         // In check now and at the previous move: a check sequence is under way (most losses end
         // in one), worth more time.
@@ -5651,6 +5653,7 @@ impl AlphaBeta {
             }
             let elapsed = start.elapsed().as_secs_f64();
             if !self.aborted {
+                (t_prev, t_last, t_done) = (t_last, elapsed - t_done, elapsed);
                 completed_depth = depth;
                 // Reorder roots: best first, rest by this iteration's scores.
                 let mut idx: Vec<usize> = (0..roots.len()).collect();
@@ -5701,7 +5704,11 @@ impl AlphaBeta {
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
                 let settled = if effort > ROOT_EFFORT_HIGH && changes < 0.5 { ROOT_EFFORT_SCALE } else { 1.0 };
-                if elapsed * 1000.0 > p.target(falling, instability) * 0.65 * settled {
+                // With r the measured growth of a depth's time over the one before, the next
+                // depth costs about r - 1 times all before it: none is started past 1.3 / r of
+                // the target (0.65 at r = 2, the old fixed share).
+                let r = if t_prev > 0.001 { (t_last / t_prev).clamp(1.6, 3.0) } else { 2.0 };
+                if elapsed * 1000.0 > p.target(falling, instability) * (1.3 / r) * settled {
                     if elapsed * 1000.0 >= p.free as f64 {
                         break;
                     }
