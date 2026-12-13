@@ -755,6 +755,10 @@ pub struct AlphaBeta {
     /// Shared with the helper threads.
     tt: Arc<TtTable>,
     history: Vec<i32>,
+    /// Pair history: semimove pairs (follow-up keys) of multi-board quiet actions that cut,
+    /// hashed (see `pair_index`): the butterfly history scores each semimove alone, while many
+    /// multi-board cutoffs need a matching pair (a threat on one board, a block on another).
+    pair_hist: Vec<i32>,
     killers: Vec<[Option<MoveSeq>; 2]>,
     /// Per ply, the last action that cut with a mate score: a mating attack recurs across
     /// sibling subtrees (it ignores the other boards' moves), and two ordinary cutoffs push it
@@ -1131,6 +1135,12 @@ fn piece_slot(pc: Piece) -> usize {
 /// Follow-up key of a semimove: the moved piece and its board-local destination (the board
 /// itself is left out, so the key stays meaningful as the present moves on).
 #[inline]
+/// The pair history's slot of two semimoves' follow-up keys (order-independent).
+fn pair_index(a: u16, b: u16) -> usize {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    (((lo as u32) << 16 | hi as u32).wrapping_mul(0x9E37_79B1) >> 12) as usize
+}
+
 fn follow_key(mover: Piece, m: &FullMove) -> u16 {
     ((piece_slot(mover) << 6) | m.to.xy() as usize) as u16
 }
@@ -1357,6 +1367,7 @@ impl AlphaBeta {
             hce,
             tt,
             history: vec![0; 8 << 16],
+            pair_hist: vec![0; 1 << 20],
             hist_chk: 0,
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
@@ -4137,7 +4148,8 @@ impl AlphaBeta {
                             let cpart = Self::check_part(&nb.cursor);
                             let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
-                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, sloss));
+                            let pair = self.pair_score(s, &act);
+                            batch.push((self.action_score(s, &act, ply) + bm + pair, act, weak, in_star, off, cpart, sloss));
                         }
                     }
                 }
@@ -4509,6 +4521,23 @@ impl AlphaBeta {
         self.qkillers2[ply] = self.qkillers[ply].replace(act.clone());
     }
 
+    /// A multi-board action's pair history: the mean over its semimove pairs, a third (as the
+    /// butterfly history's share in ordering); 0 for a single semimove.
+    fn pair_score(&self, s: &State, act: &MoveSeq) -> i32 {
+        if act.len() < 2 {
+            return 0;
+        }
+        let keys: Vec<u16> = act.iter().map(|m| follow_key(mover_victim(s, m).0, m)).collect();
+        let (mut sum, mut n) = (0i32, 0i32);
+        for i in 0..keys.len() {
+            for j in i + 1..keys.len() {
+                sum += self.pair_hist[pair_index(keys[i], keys[j])];
+                n += 1;
+            }
+        }
+        sum / n / 3
+    }
+
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         self.cutoff_cnt[ply] += 1;
         self.remember_boards(s, act);
@@ -4552,6 +4581,15 @@ impl AlphaBeta {
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
+        }
+        // The cutting action's semimove pairs up (see `pair_hist`).
+        if act.len() >= 2 {
+            let keys: Vec<u16> = act.iter().map(|m| follow_key(mover_victim(s, m).0, m)).collect();
+            for i in 0..keys.len() {
+                for j in i + 1..keys.len() {
+                    gravity(&mut self.pair_hist[pair_index(keys[i], keys[j])], bonus);
+                }
+            }
         }
         let mut tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
@@ -4913,6 +4951,7 @@ impl AlphaBeta {
         for h in self.history.iter_mut() {
             *h = 0;
         }
+        self.pair_hist.iter_mut().for_each(|h| *h = 0);
         self.cap_history.iter_mut().for_each(|h| *h = 0);
         self.cont_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
@@ -5073,6 +5112,7 @@ impl AlphaBeta {
         // History carries over between searches at half weight: the last move's statistics
         // still order this one, but this search's own cutoffs soon outweigh them.
         self.history.iter_mut().for_each(|h| *h /= 2);
+        self.pair_hist.iter_mut().for_each(|h| *h /= 2);
         self.cap_history.iter_mut().for_each(|h| *h /= 2);
         self.cont_history.iter_mut().for_each(|h| *h /= 2);
     }
