@@ -3919,8 +3919,6 @@ impl AlphaBeta {
         self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
-            // In check near the leaves, fewer evasions (as quiescence's distinct defences).
-            let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
