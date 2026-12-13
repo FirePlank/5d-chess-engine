@@ -357,9 +357,6 @@ const DEFENCE_STEPS: u32 = 64;
 /// The clock's instability factor when the root is in check at two moves in a row.
 const CHECK_STREAK_TIME: f64 = 1.3;
 
-/// History per ply of late-move reduction (see `stat` in `negamax`).
-const HIST_LMR_DIV: i32 = 10_000;
-
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -4081,16 +4078,6 @@ impl AlphaBeta {
                     self.prev_keys[ply] = action_key(s, &act);
                     self.note_prior(s, &act, ply, true);
                     // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
-                    // The quiet action's history (butterfly and continuation, averaged over its
-                    // semimoves): a reduction a ply smaller or larger per HIST_LMR_DIV (Stockfish's
-                    // statScore).
-                    let stat = if quiet && !act.is_empty() {
-                        let black = s.get_present().1;
-                        let cont = nb.order.cont;
-                        act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / act.len() as i32
-                    } else {
-                        0
-                    };
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4126,7 +4113,6 @@ impl AlphaBeta {
                             if pressure && !pressure_variant {
                                 r = 0;
                             }
-                            r -= (stat / HIST_LMR_DIV).clamp(-2, 2);
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
