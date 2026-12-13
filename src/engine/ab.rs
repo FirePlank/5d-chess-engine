@@ -365,6 +365,9 @@ const HIST_LMR_DIV: i32 = 10_000;
 const SEE_QUIET: i32 = 30;
 const SEE_QUIET_MIN: i32 = 100;
 
+/// Capture history below which a new capture set is reduced a ply (see `negamax`).
+const CAP_LMR: i32 = 4000;
+
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -4117,6 +4120,13 @@ impl AlphaBeta {
                     } else {
                         0
                     };
+                    // A new capture set whose captures have mostly failed before (capture history
+                    // well below zero): reduced a ply, as a refuted one (Stockfish reduces
+                    // captures by their history).
+                    let bad_capture = !quiet && !reducible && !pv && {
+                        let caps: Vec<i32> = act.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| self.cap_history[cap_index(s, m)]).collect();
+                        !caps.is_empty() && caps.iter().sum::<i32>() / (caps.len() as i32) < -CAP_LMR
+                    };
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4127,7 +4137,7 @@ impl AlphaBeta {
                     // refuted (see `cutoff_cnt`): at 2+ boards these are the largest class of
                     // late actions searched at full depth.
                     let refuted = self.cutoff_cnt[ply + 1] > 2;
-                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || refuted) {
+                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || refuted || bad_capture) {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
                         if !reducible {
