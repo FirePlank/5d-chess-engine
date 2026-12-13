@@ -134,7 +134,7 @@ const MATE_RECHECK_STEPS: u32 = 4096;
 const MATE_CHUNK_STEPS: u32 = 256;
 /// Escapes found last, replayed (checked for legality) before a new escape search is built:
 /// the replies to a scan's checks are mostly the same few actions.
-const ESCAPE_MEMO: usize = 4;
+const ESCAPE_MEMO: usize = 16;
 /// Positions whose escape search result is remembered (see `MateMemo`) before it is cleared.
 const MATE_MEMO_CAP: usize = 1 << 18;
 /// A root action's region (`no_mate_region`) is looked for only when at least two of its axes
@@ -2047,7 +2047,11 @@ impl AlphaBeta {
                 probe.set_branch_pending(false);
                 probe.restart(info, SearchSpace::from_vec(space));
             } else {
-                self.start_actions(s, info, &mut probe, scratch, SearchSpace::from_vec(space), false);
+                // Every branch axis is a single coordinate in every travel's space (the other
+                // branches are null): only those coordinates' scores are ever read, so only
+                // they are scored (the branch order lists its coordinates naturally).
+                let needed: Vec<Index> = kept.iter().filter(|t| t.0.2 >= fba).map(|t| t.0.3).collect();
+                self.start_travel_probe(s, info, &mut probe, scratch, SearchSpace::from_vec(space), &needed);
                 ordered = true;
             }
             probe.set_budget(steps);
@@ -2958,6 +2962,43 @@ impl AlphaBeta {
         cursor.restart(info, ss);
     }
 
+    /// `start_actions` (not deferred) for `travel_mate`'s probe, whose spaces hold a single
+    /// coordinate on every branch axis: the branch axis scores only its null coordinate and
+    /// the `needed` ones.
+    fn start_travel_probe(&self, s: &State, info: &HcInfo, cursor: &mut BestFirstCursor, scratch: &mut OrderScratch, ss: SearchSpace, needed: &[Index]) {
+        let (orders, scores) = cursor.ordering_mut();
+        let fba = info.first_branch_axis();
+        scratch.skipped.clear();
+        self.node_ordering(s, info, true, scratch, orders, scores, 0..fba, BranchOrder::Now);
+        let u = info.get_universe();
+        if fba < u.dimension() {
+            let cont = scratch.cont;
+            let threat = std::mem::take(&mut scratch.threat);
+            let mut detector = Some(CheckDetector::new(info, s, scratch));
+            let filler = Self::activated_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).any(|n| n == fba);
+            let sc = &mut scores[fba];
+            sc.clear();
+            sc.resize(u[fba].max().map(|i| i as usize + 1).unwrap_or(0), 0);
+            for i in std::iter::once(0).chain(needed.iter().copied()) {
+                if u[fba].contains(i) {
+                    let score = self.coord_score(s, info, fba, i, &mut detector, None, cont, &threat);
+                    sc[i as usize] = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
+                }
+            }
+            let o = &mut orders.lists[fba];
+            o.clear();
+            o.extend(u[fba].iter());
+            info.split_order(fba, o, &mut orders.splits[fba]);
+            if let Some(d) = detector {
+                d.finish(scratch);
+            }
+            scratch.threat = threat;
+        }
+        cursor.forget();
+        cursor.set_branch_pending(false);
+        cursor.restart(info, ss);
+    }
+
     /// Score the axes `start_actions` skipped, before the cursor is restarted on a space that
     /// may vary them.
     fn order_skipped(&self, s: &State, info: &HcInfo, scratch: &mut OrderScratch, cursor: &mut BestFirstCursor) {
@@ -3255,9 +3296,6 @@ impl AlphaBeta {
         // A remembered action that wastes a move here is not one the search would generate.
         let wasted = |s: &State| branching != 0 && plays_wasted_move(s, act, |i| i >= 64 || branching >> i & 1 != 0);
         if ok && !wasted(s) && s.submit::<false>() && !s.royal_capturable(s.get_present().1) {
-            s.unmake(mark);
-                for (i, &m) in act.iter().enumerate() { s.apply_promo::<false>(m, act.promo(i)); }
-            s.submit::<false>();
             return Some(mark);
         }
         s.unmake(mark);
