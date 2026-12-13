@@ -4241,7 +4241,7 @@ impl AlphaBeta {
                             // A repeated capture set: by its capture history (as `stat` for quiets).
                             r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
-                            r += tt_cap as i32;
+                            r += (quiet && tt_cap) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
