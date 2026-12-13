@@ -3974,6 +3974,13 @@ impl AlphaBeta {
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
+        // Futility of quiet actions (Stockfish): the node's static evaluation, out of check at
+        // non-PV nodes, and the margin's timeline scale (as reverse futility's).
+        let fut_eval = if !pv && !node_check && !excl_node { Some(self.static_eval(s)) } else { None };
+        let fut_tl = {
+            let (amin, amax) = s.get_active_range();
+            (amax - amin + 1).max(3)
+        };
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4094,6 +4101,13 @@ impl AlphaBeta {
                     } else {
                         0
                     };
+                    // Futile: a quiet action whose static evaluation plus a margin growing with its
+                    // reduced depth cannot reach alpha (the margin grows with depth: it converges).
+                    let futile = fut_eval.filter(|_| quiet && !pressure && !threat && searched >= 1 && best > -(MATE - 1000)).and_then(|e| {
+                        let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        let fut = e + (RFP_MARGIN + RFP_MARGIN * lmr_d) * fut_tl / 3;
+                        (fut <= alpha).then_some(fut)
+                    });
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4143,6 +4157,15 @@ impl AlphaBeta {
                         skipped = true;
                         continue;
                     }
+                    // (A futile action is not left unsearched: the node's best is raised to its
+                    // futility value, so a fail-low still bounds it, as in Stockfish.)
+                    if let Some(fut) = futile
+                        && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                            s.unmake(mark);
+                            best = best.max(fut);
+                            all_proven = false;
+                            continue;
+                        }
                     let mut v;
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     self.known_check = child_check;
