@@ -4246,7 +4246,10 @@ impl AlphaBeta {
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
-                            r = r.clamp(0, depth - 2);
+                            // (To a quiescence search only where the formula alone reaches the
+                            // whole depth, as at the root.)
+                            let deep = lmr(depth, searched) - 1 >= depth - 1;
+                            r = r.clamp(0, if deep { depth - 1 } else { depth - 2 });
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
@@ -5532,8 +5535,13 @@ impl AlphaBeta {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
                             // Late root actions are reduced, never pruned.
-                            let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
-                            let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
+                            let child_check = if depth >= 2 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
+                            // Where the formula alone reaches the whole depth (very late actions
+                            // at many-board roots: index 76+ at depth 2, 235+ at depth 3), the
+                            // child is a quiescence search (re-searched at full depth if it
+                            // beats alpha).
+                            let base = lmr(depth, k) - 1;
+                            let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else { 0 };
                             self.known_check = child_check;
                             let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
                             if !self.aborted && v > alpha && r > 0 {
