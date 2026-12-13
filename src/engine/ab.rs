@@ -59,6 +59,8 @@ const ROOT_CAP: usize = 1000;
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
 const QCAP: usize = 4;
+/// Slots of `AlphaBeta::gain_memo`, log2.
+const GAIN_MEMO_BITS: u32 = 12;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
 /// travel): actions looked at in node order, and searched.
 const QT_GEN: usize = 8;
@@ -814,6 +816,9 @@ pub struct AlphaBeta {
     known_check: Option<bool>,
     /// Static evaluations and in-check status of recently seen positions.
     known: KnownCache,
+    /// `local::capture_gain` of recently seen boards, by `board_key(height, side, board)`
+    /// (direct-mapped; a hit is a full key match).
+    gain_memo: Vec<(u64, i32)>,
     /// The board NNUE that replaces the handcrafted evaluation at full strength (`EvalFile`),
     /// and its board embeddings.
     nnue: Option<Arc<super::nnue::Model>>,
@@ -1386,6 +1391,7 @@ impl AlphaBeta {
             phys_static: std::cell::RefCell::new(Vec::new()),
             known_check: None,
             known: KnownCache::new(),
+            gain_memo: vec![(0, 0); 1 << GAIN_MEMO_BITS],
             nnue: super::nnue::embedded(),
             nnue_cache: Box::default(),
             nnue_blend: 75,
@@ -3401,7 +3407,19 @@ impl AlphaBeta {
             for l in amin..=amax {
                 let (t, c) = s.get_timeline_end(l);
                 if (t, c) == present {
-                    gain += super::local::capture_gain(s.board(l, t, c), c, height, &self.local_vals);
+                    let b = s.board(l, t, c);
+                    gain += {
+                    // (The key's `l` slot holds the board height: promotions depend on it.)
+                    let k = crate::core::multiverse::board_key(height, c as i32, b) | 1;
+                    let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
+                    match self.gain_memo[i] {
+                        (key, g) if key == k => g,
+                        _ => {
+                            let g = super::local::capture_gain(b, c, height, &self.local_vals);
+                            self.gain_memo[i] = (k, g);
+                            g
+                        }
+                    } };
                 }
             }
             // (The gains of many boards are summed: kept within the evaluation range, never a
@@ -3524,10 +3542,8 @@ impl AlphaBeta {
         // The axes of the check's boards (the checked royals' and the checkers' lines): a
         // searched evasion's coordinates on them are its defence. The evasions differing from it
         // only on other boards are left out, so the `QCAP` evasions are distinct defences.
-        let defence_axes: Vec<usize> = {
-            let info = &nb.info;
-            check_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect()
-        };
+        // (Built at the first exclusion: a mated node never needs them.)
+        let mut defence_axes: Option<Vec<usize>> = None;
         let mut excluded_any = false;
         let aborted = 'search: {
             while tried < QCAP {
@@ -3574,9 +3590,10 @@ impl AlphaBeta {
                     continue;
                 }
                 if tried + 1 < QCAP {
+                    let defence_axes = defence_axes.get_or_insert_with(|| check_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect());
                     let pt = evasions.last_point();
                     let mut region = Slice::with_capacity(defence_axes.len());
-                    for &n in &defence_axes {
+                    for &n in defence_axes.iter() {
                         region.fix_axis(n, IntegerSet::singleton(pt[n]));
                     }
                     evasions.exclude(region);
