@@ -370,9 +370,6 @@ const CAP_LMR: i32 = 4000;
 /// Capture history per ply of late-move reduction of a repeated capture set.
 const CAP_HIST_LMR_DIV: i32 = 5000;
 
-/// A cutoff this far above beta updates the histories as one a ply deeper (Stockfish).
-const BIG_CUT: i32 = 100;
-
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -3860,7 +3857,7 @@ impl AlphaBeta {
                 }
             }
             if alpha >= beta {
-                self.on_cutoff(s, &act, depth + (best > beta + BIG_CUT) as i32, ply);
+                self.on_cutoff(s, &act, depth, ply);
                 if best >= MATE - 1000 && ply <= MAX_PLY {
                     self.mate_killers[ply] = Some(act.clone());
                 }
@@ -3954,7 +3951,7 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.bufs.push(nb);
-                self.on_cutoff(s, &act, depth + (best > beta + BIG_CUT) as i32, ply);
+                self.on_cutoff(s, &act, depth, ply);
                 if best >= MATE - 1000 && ply <= MAX_PLY {
                     self.mate_killers[ply] = Some(act.clone());
                 }
@@ -4245,7 +4242,7 @@ impl AlphaBeta {
                         }
                     }
                     if alpha >= beta {
-                        self.on_cutoff(s, &act, depth + (best > beta + BIG_CUT) as i32, ply);
+                        self.on_cutoff(s, &act, depth, ply);
                         if best >= MATE - 1000 && ply <= MAX_PLY {
                             self.mate_killers[ply] = Some(act.clone());
                         }
@@ -4328,7 +4325,7 @@ impl AlphaBeta {
                         }
                     }
                     if alpha >= beta {
-                        self.on_cutoff(s, &act, depth + (best > beta + BIG_CUT) as i32, ply);
+                        self.on_cutoff(s, &act, depth, ply);
                         if best >= MATE - 1000 && ply <= MAX_PLY {
                             self.mate_killers[ply] = Some(act.clone());
                         }
