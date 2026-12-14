@@ -3944,7 +3944,7 @@ impl AlphaBeta {
             *k = Default::default();
         }
         if !pv && !excl_node && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
-            // Right after a move that created a timeline: half the margin (no pruning there
+            // Right after a move that created a timeline: a quarter of the margin (no pruning there
             // lost -29.5; the new timeline's lines are mostly bad for the side that made it).
             let fresh = ply > 0 && ply <= MAX_PLY && self.lines_at[ply] > self.lines_at[ply - 1];
             if depth <= RFP_DEPTH {
@@ -3955,7 +3955,7 @@ impl AlphaBeta {
                 // Improving (the evaluation above its value two plies up, same side to move):
                 // the margin of one ply less (Stockfish).
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
-                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
+                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + 3 * fresh as i32) >= beta {
                     return e;
                 }
             }
