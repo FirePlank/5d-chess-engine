@@ -204,7 +204,7 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// it beats beta by RFP_MARGIN per ply.
 const RFP_DEPTH: i32 = 2;
 /// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
-const PROBCUT_MARGIN: i32 = 2500;
+const PROBCUT_MARGIN: i32 = 1800;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 600;
 const FUT_PER_PLY: i32 = 1500;
