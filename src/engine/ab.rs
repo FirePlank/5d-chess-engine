@@ -826,8 +826,6 @@ pub struct AlphaBeta {
     pv_flag: Vec<bool>,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
-    /// Timelines in the multiverse at each ply's node (`lines_at[ply - 1]` is the parent's).
-    lines_at: Vec<i32>,
     /// The capture-history slots of the tactical actions searched at each ply's node so far, with
     /// how many times (penalized when another one cuts; see `TriedCaptures`).
     tacticals: Vec<TriedCaptures>,
@@ -1412,7 +1410,6 @@ impl AlphaBeta {
             hind_r: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
-            lines_at: vec![0; MAX_PLY + 3],
             tacticals: vec![TriedCaptures::default(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
@@ -3558,16 +3555,7 @@ impl AlphaBeta {
             // (The gains of many boards are summed: kept within the evaluation range, never a
             // mate score.)
             // (Five quarters: the gains miss the follow-up captures the side to move gets.)
-            // (Three halves with several timelines: their leaves' searches credit the gains more.)
-            // By active timelines, as measured against searches from these leaves: two
-            // timelines credit the gains most, five or more about as one.
-            let scaled = match amax - amin + 1 {
-                _ if lone => gain * 5 / 4,
-                2 => gain * 2,
-                3 | 4 => gain * 3 / 2,
-                _ => gain * 5 / 4,
-            };
-            let resolved = (stand + scaled).clamp(-EVAL_MAX, EVAL_MAX);
+            let resolved = (stand + gain * 5 / 4).clamp(-EVAL_MAX, EVAL_MAX);
             // At the first level, a checking sacrifice by time travel (an f7/f2 sac) is searched
             // with the evasions that answer it: such an attack at the horizon is invisible to
             // the static evaluation and the capture gains.
@@ -3848,8 +3836,6 @@ impl AlphaBeta {
             return self.qsearch(s, ply, alpha, beta, QDEPTH, known_check);
         }
         self.nodes += 1;
-        let (lmin, lmax) = s.get_lines_range();
-        self.lines_at[ply.min(MAX_PLY)] = lmax - lmin;
         // Every return below that can be a mate score sets this.
         self.proven = false;
         if self.check_abort() {
@@ -3952,9 +3938,6 @@ impl AlphaBeta {
             *k = Default::default();
         }
         if !pv && !excl_node && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
-            // Right after a move that created a timeline: half the margin (no pruning there
-            // lost -29.5; the new timeline's lines are mostly bad for the side that made it).
-            let fresh = ply > 0 && ply <= MAX_PLY && self.lines_at[ply] > self.lines_at[ply - 1];
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
                 // The evaluation sums over boards: its error grows with the timelines in play.
@@ -3963,7 +3946,7 @@ impl AlphaBeta {
                 // Improving (the evaluation above its value two plies up, same side to move):
                 // the margin of one ply less (Stockfish).
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
-                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
+                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 >= beta {
                     return e;
                 }
             }
@@ -5635,8 +5618,6 @@ impl AlphaBeta {
         resume: Option<&SearchResume>,
     ) -> ThreadResult {
         let main = self.thread_id == 0;
-        let (lmin, lmax) = root.get_lines_range();
-        self.lines_at[0] = lmax - lmin;
         let mut work = root.clone();
         work.enable_undo();
         let mut best: MoveSeq = resume.map_or_else(|| roots[0].1.clone(), |r| r.best.clone());
