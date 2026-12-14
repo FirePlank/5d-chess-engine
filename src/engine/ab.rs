@@ -826,6 +826,8 @@ pub struct AlphaBeta {
     pv_flag: Vec<bool>,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
+    /// Timelines in the multiverse at each ply's node (`lines_at[ply - 1]` is the parent's).
+    lines_at: Vec<i32>,
     /// The capture-history slots of the tactical actions searched at each ply's node so far, with
     /// how many times (penalized when another one cuts; see `TriedCaptures`).
     tacticals: Vec<TriedCaptures>,
@@ -1410,6 +1412,7 @@ impl AlphaBeta {
             hind_r: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
+            lines_at: vec![0; MAX_PLY + 3],
             tacticals: vec![TriedCaptures::default(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
@@ -3837,6 +3840,8 @@ impl AlphaBeta {
             return self.qsearch(s, ply, alpha, beta, QDEPTH, known_check);
         }
         self.nodes += 1;
+        let (lmin, lmax) = s.get_lines_range();
+        self.lines_at[ply.min(MAX_PLY)] = lmax - lmin;
         // Every return below that can be a mate score sets this.
         self.proven = false;
         if self.check_abort() {
@@ -3939,7 +3944,10 @@ impl AlphaBeta {
             *k = Default::default();
         }
         if !pv && !excl_node && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
-            if depth <= RFP_DEPTH {
+            // Not right after a move that created a timeline: its new tactics are what the
+            // static evaluation misses (measured: wrong cutoffs grow with the timelines).
+            let fresh = ply > 0 && ply <= MAX_PLY && self.lines_at[ply] > self.lines_at[ply - 1];
+            if depth <= RFP_DEPTH && !fresh {
                 let e = self.static_eval(s);
                 // The evaluation sums over boards: its error grows with the timelines in play.
                 let (amin, amax) = s.get_active_range();
@@ -5619,6 +5627,8 @@ impl AlphaBeta {
         resume: Option<&SearchResume>,
     ) -> ThreadResult {
         let main = self.thread_id == 0;
+        let (lmin, lmax) = root.get_lines_range();
+        self.lines_at[0] = lmax - lmin;
         let mut work = root.clone();
         work.enable_undo();
         let mut best: MoveSeq = resume.map_or_else(|| roots[0].1.clone(), |r| r.best.clone());
