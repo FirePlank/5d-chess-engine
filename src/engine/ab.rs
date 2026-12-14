@@ -959,9 +959,25 @@ fn mate_proven(best: i32, best_proven: bool, all_proven: bool) -> bool {
     }
 }
 
+thread_local! {
+    /// This thread's root is a lone active 8x8 timeline (set by `iterate`): `piece_value`
+    /// uses chess values there, as the evaluation's material does (see `local::values_lone`).
+    static CHESS_VALUES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Static piece values for capture ordering (MVV-LVA).
 #[inline]
 fn piece_value(pc: Piece) -> i32 {
+    if CHESS_VALUES.with(|c| c.get()) {
+        match pc {
+            PAWN_W => return 100,
+            KNIGHT_W => return 320,
+            BISHOP_W => return 330,
+            ROOK_W => return 500,
+            QUEEN_W => return 950,
+            _ => {}
+        }
+    }
     match pc {
         PAWN_W => 100,
         BRAWN_W => 150,
@@ -1382,7 +1398,7 @@ impl AlphaBeta {
     fn with_tt(tt: Arc<TtTable>) -> Self {
         let hce = hce::tuned_weights();
         AlphaBeta {
-            local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
+            local_vals: super::local::values_5d(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             local_vals1: super::local::values_lone(&hce),
             hce,
             tt,
@@ -5618,6 +5634,8 @@ impl AlphaBeta {
         resume: Option<&SearchResume>,
     ) -> ThreadResult {
         let main = self.thread_id == 0;
+        let (amin, amax) = root.get_active_range();
+        CHESS_VALUES.with(|c| c.set(amin == amax && root.get_board_size() == (8, 8)));
         let mut work = root.clone();
         work.enable_undo();
         let mut best: MoveSeq = resume.map_or_else(|| roots[0].1.clone(), |r| r.best.clone());
