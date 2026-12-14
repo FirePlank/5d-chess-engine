@@ -1382,7 +1382,7 @@ impl AlphaBeta {
     fn with_tt(tt: Arc<TtTable>) -> Self {
         let hce = hce::tuned_weights();
         AlphaBeta {
-            local_vals: super::local::values_5d(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
+            local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             local_vals1: super::local::values_lone(&hce),
             hce,
             tt,
