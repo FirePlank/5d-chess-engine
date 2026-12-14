@@ -3536,22 +3536,11 @@ impl AlphaBeta {
             let (amin, amax) = s.get_active_range();
             // A lone 8x8 timeline: the evaluation's material is the chess terms'.
             let lone = amin == amax && s.get_board_size() == (8, 8);
-            let (mut gain, mut opp) = (0, 0);
+            let mut gain = 0;
             for l in amin..=amax {
                 let (t, c) = s.get_timeline_end(l);
                 if (t, c) == present {
                     let b = s.board(l, t, c);
-                    opp += {
-                    let k = (crate::core::multiverse::board_key(height, !c as i32, b) ^ (lone as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
-                    let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
-                    match self.gain_memo[i] {
-                        (key, g) if key == k => g,
-                        _ => {
-                            let g = super::local::capture_gain(b, !c, height, if lone { &self.local_vals1 } else { &self.local_vals });
-                            self.gain_memo[i] = (k, g);
-                            g
-                        }
-                    } };
                     gain += {
                     // (The key's `l` slot holds the board height: promotions depend on it.)
                     let k = (crate::core::multiverse::board_key(height, c as i32, b) ^ (lone as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
@@ -3578,10 +3567,6 @@ impl AlphaBeta {
                 3 | 4 => gain * 3 / 2,
                 _ => gain * 5 / 4,
             };
-            // The opponent's pending captures on these boards count slightly *for* the side to
-            // move: measured twice against searches, the evaluation over-penalises attacked
-            // pieces the side to move can still save (subtracting them lost -5.1).
-            let scaled = scaled + if lone { opp / 8 } else { opp / 4 };
             let resolved = (stand + scaled).clamp(-EVAL_MAX, EVAL_MAX);
             // At the first level, a checking sacrifice by time travel (an f7/f2 sac) is searched
             // with the evasions that answer it: such an attack at the horizon is invisible to
