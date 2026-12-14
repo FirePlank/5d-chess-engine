@@ -4499,7 +4499,9 @@ impl AlphaBeta {
                     // units). The node's best is raised to the futility value, so a fail-low
                     // still bounds it.
                     if let Some(e) = fut_eval
-                        && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) {
+                        && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000)
+                        // (Not a travel: it changes the timelines, which the node's evaluation can't see.)
+                        && !act.iter().any(|m| m.from.tl() != m.to.tl()) {
                         let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3;
                         if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
