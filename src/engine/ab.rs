@@ -401,6 +401,9 @@ const CAP_HIST_LMR_DIV: i32 = 5000;
 
 const NARROW_TIME: f64 = 1.7;
 
+/// Ordering malus of a move that lost to a mate alone on the same exact board (`board_blunders`).
+const BLUNDER_MALUS: i32 = 2000;
+
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
 impl TravelMemo {
@@ -794,6 +797,9 @@ pub struct AlphaBeta {
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
+    /// The last semimove per exact board (`board_key`) that lost to a mate alone (a star
+    /// single scoring mated): ordered late on that board wherever it recurs.
+    board_blunders: Vec<(u64, FullMove)>,
     /// Per ply: the last evasion that failed high in quiescence (tried before building).
     qkillers: Vec<Option<MoveSeq>>,
     /// The quiescence killer before `qkillers`' one (another action), per ply.
@@ -1400,6 +1406,7 @@ impl AlphaBeta {
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
+            board_blunders: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             qkillers2: vec![None; MAX_PLY + 1],
             nodes: 0,
@@ -1742,6 +1749,15 @@ impl AlphaBeta {
             } else {
                 None
             };
+            // A move that lost to a mate alone on this exact board (`board_blunders`) comes late.
+            let blunder: Option<Index> = statics.filter(|st| !st.is_empty()).and_then(|_| {
+                let Entry::Physical { m, .. } = info.entry(n, 1) else { return None };
+                let player = s.get_present().1;
+                let b = s.get_board_ptr(m.from.l(), m.from.t(), player)?;
+                let k = crate::core::multiverse::board_key(m.from.l(), m.from.t() * 2 + player as i32, b);
+                let e = self.board_blunders[k as usize & (BOARD_CUTS - 1)];
+                (e.0 == k).then(|| u[n].iter().find(|&i| matches!(info.entry(n, i), Entry::Physical { m, .. } if *m == e.1))).flatten()
+            });
             // Sort keys: score descending, then coordinate ascending.
             let v = &mut scratch.sort;
             v.clear();
@@ -1765,6 +1781,7 @@ impl AlphaBeta {
                     _ => self.coord_score(s, info, n, i, &mut detector, recorded, cont, &threat),
                 };
                 let score = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
+                let score = if blunder == Some(i) { ((score - BLUNDER_MALUS) & !1) | (score & 1) } else { score };
                 sc[i as usize] = score;
                 v.push(((!((score as u32) ^ 0x8000_0000) as u64) << 32) | i as u64);
             }
@@ -4514,6 +4531,18 @@ impl AlphaBeta {
                     }
                     if in_star {
                         singles.extend(off.iter().map(|&c| (c, v)));
+                        // A single move that lost to a mate: remembered for its board.
+                        if v <= -(MATE - 1000)
+                            && let [(n, c)] = off[..]
+                            && let Entry::Physical { m, .. } = nb.info.entry(n, c)
+                        {
+                            let m = *m;
+                            let player = s.get_present().1;
+                            if let Some(b) = s.get_board_ptr(m.from.l(), m.from.t(), player) {
+                                let k = crate::core::multiverse::board_key(m.from.l(), m.from.t() * 2 + player as i32, b);
+                                self.board_blunders[k as usize & (BOARD_CUTS - 1)] = (k, m);
+                            }
+                        }
                     }
                     if quiet {
                         self.quiets[ply].push(&act);
@@ -5092,6 +5121,7 @@ impl Helper {
                             e.history.iter_mut().for_each(|h| *h = 0);
                             e.cont_history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
+                            e.board_blunders.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
                             let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done } = *job;
@@ -5140,6 +5170,7 @@ impl AlphaBeta {
         self.cap_history.iter_mut().for_each(|h| *h = 0);
         self.cont_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
+        self.board_blunders.iter_mut().for_each(|c| c.0 = 0);
         self.prev_move_score = None;
         self.prev_root_check = false;
         for helper in &self.helpers {
