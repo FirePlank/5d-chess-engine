@@ -10,9 +10,6 @@ use crate::core::piece::*;
 /// Capture plies searched per board.
 const LOCAL_DEPTH: i32 = 6;
 const ROYAL_VALUE: i32 = 20_000;
-/// Extra gain of a winning first capture that checks: the opponent must answer the check
-/// (leaves where the best capture checks score ~1.5 pawns more than their gains say).
-const CHECK_GAIN: i32 = 400;
 
 /// Piece values (eval units), indexed by white-normalized piece code.
 pub type Values = [i32; 128];
@@ -92,12 +89,7 @@ fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, va
         if has_physical_check(&nb, c) {
             continue;
         }
-        let bonus = if depth == LOCAL_DEPTH && has_physical_check(&nb, !c) { CHECK_GAIN } else { 0 };
-        let mut v = gain + bonus - search(&nb, !c, gain + bonus - beta, gain + bonus - alpha, depth - 1, height, vals);
-        // (Only a capture that wins material without the check gets the bonus.)
-        if v - bonus <= 0 {
-            v -= bonus;
-        }
+        let v = gain - search(&nb, !c, gain - beta, gain - alpha, depth - 1, height, vals);
         if v > best {
             best = v;
             if v > alpha {
