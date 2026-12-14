@@ -204,9 +204,6 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// it beats beta by RFP_MARGIN per ply.
 const RFP_DEPTH: i32 = 2;
 /// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
-/// Razoring margin below alpha: base plus per depth squared (Stockfish's scale).
-const RAZOR_BASE: i32 = 7000;
-const RAZOR_SQ: i32 = 4000;
 const PROBCUT_MARGIN: i32 = 2500;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 600;
@@ -3975,22 +3972,6 @@ impl AlphaBeta {
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
                 if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
                     return e;
-                }
-            }
-            // Razoring (Stockfish): an evaluation far below alpha is checked by quiescence alone;
-            // its fail low stands (the margin grows with depth squared: it converges). The
-            // October test used 500 at depth 1, about a twentieth of Stockfish's margin.
-            {
-                let e = self.static_eval(s);
-                if e < beta - 1 - RAZOR_BASE - RAZOR_SQ * depth * depth {
-                    let v = self.qsearch(s, ply, beta - 1, beta, QDEPTH, Some(false));
-                    if self.aborted {
-                        return 0;
-                    }
-                    if v < beta && v.abs() < MATE - 1000 {
-                        self.proven = false;
-                        return v;
-                    }
                 }
             }
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
