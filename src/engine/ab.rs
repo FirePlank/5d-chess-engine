@@ -4501,7 +4501,9 @@ impl AlphaBeta {
                     if let Some(e) = fut_eval
                         && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) {
                         let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
-                        let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3;
+                        // A quiet travel: half the margin (exempting travels lost -12.0).
+                        let travel = act.iter().any(|m| m.from.tl() != m.to.tl());
+                        let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3 / (1 + travel as i32);
                         if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                             s.unmake(mark);
                             best = best.max(fut);
