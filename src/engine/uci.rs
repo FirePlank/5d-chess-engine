@@ -85,6 +85,17 @@ pub fn run(engine: AlphaBeta) {
                 out("5duciok");
             }
             "isready" => out("readyok"),
+            // The site's rule variants (`variants` feature): `vsearch <json>`, the JSON API's
+            // vsearch request; progress as `info string vinfo {...}`, the answer as `vresult {...}`.
+            #[cfg(feature = "variants")]
+            "vsearch" => {
+                let r = crate::web::json::Json::parse(line["vsearch".len()..].trim())
+                    .and_then(|j| crate::variant::command("vsearch", &j, &mut |l| out(&format!("info string {l}"))));
+                match r {
+                    Ok(j) => out(&format!("vresult {j}")),
+                    Err(e) => out(&format!("vresult {}", crate::obj![("error", e)])),
+                }
+            }
             "5ducinewgame" => {
                 if busy.load(Ordering::SeqCst) {
                     out("info engine is busy, please run 'stop' first");

@@ -245,6 +245,8 @@ impl Api {
                 Ok(ok(obj![("pgn", pgn), ("uci", g.position_command(last))]))
             }
             "search" => self.search(j, info),
+            #[cfg(feature = "variants")]
+            "vmoves" | "vplay" | "vperft" | "vsearch" => crate::variant::command(cmd, j, info).map(ok),
             "book" => {
                 // The opening book's actions for a node of the game (or a 5DUCI `position`):
                 // [{lan, pgn, play, weight}], `play` ones first by weight, then the known ones.

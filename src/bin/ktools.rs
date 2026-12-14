@@ -103,6 +103,11 @@ fn main() {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     match mode {
+        // The site's rule variants: engine matches (`vmatch <variant> <games> <A> <B> [threads]`).
+        #[cfg(feature = "variants")]
+        "vmatch" => kairos::variant::play::vmatch_cli(&args[2..]),
+        #[cfg(feature = "variants")]
+        "vthink" => kairos::variant::play::vthink_cli(&args[2..]),
         "dump" => {
             let cap: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2000);
             for line in stdin.lock().lines() {
