@@ -95,6 +95,15 @@ const SING_MARGIN: i32 = 100;
 const SING_LINE_CAP: u8 = 3;
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
+/// At a node reached by a quiet physical action (no capture, promotion or travel), not in
+/// check, the actions reduced before this index are reduced a ply less: there a reduced
+/// action that failed low raises alpha at full depth 1.3% of the time from index 4 to 7,
+/// against 0.2-0.3% after captures, travels and checks (`ktools nstats`, r21).
+const QUIET_REPLY_INDEX: usize = 8;
+const PRIOR_QUIET: u8 = 0;
+const PRIOR_TRAVEL: u8 = 1;
+const PRIOR_TACTICAL: u8 = 2;
+const PRIOR_NONE: u8 = 3;
 /// Board-rank pruning (`board_ranks`): from this many actions searched, a quiet action that
 /// plays two or more boards and gives no check is skipped at non-PV nodes when the ranks of
 /// its moves in their boards' orders sum to this much per board or more. (Measured at
@@ -820,6 +829,9 @@ pub struct AlphaBeta {
     /// Per ply: the butterfly-history slots of the quiet action searched from that ply (empty
     /// for a tactical one, a null move or the root's parent), rewarded when its reply fails low.
     prior_quiet: Vec<Vec<usize>>,
+    /// Per ply: the kind of action searched from that ply (`PRIOR_QUIET`, `PRIOR_TRAVEL`,
+    /// `PRIOR_TACTICAL`; `PRIOR_NONE` for a null move or the root's parent).
+    prior_kind: Vec<u8>,
     /// Per ply: the late-move reduction the node is being searched with (0: none).
     hind_r: Vec<i32>,
     /// Per ply: the node's ttPv flag (a fail-low child inherits it).
@@ -1409,6 +1421,7 @@ impl AlphaBeta {
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
+            prior_kind: vec![PRIOR_NONE; MAX_PLY + 2],
             hind_r: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
@@ -3964,6 +3977,7 @@ impl AlphaBeta {
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
                 self.prior_quiet[ply].clear();
+                self.prior_kind[ply] = PRIOR_NONE;
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
                 self.sac_exts[ply + 1] = self.sac_exts[ply];
@@ -4232,6 +4246,8 @@ impl AlphaBeta {
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
+        // Reached by a quiet physical action, not in check (see QUIET_REPLY_INDEX).
+        let quiet_reply = ply > 0 && !node_check && self.prior_kind[ply - 1] == PRIOR_QUIET;
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4407,6 +4423,8 @@ impl AlphaBeta {
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
+                            // The early late actions of a quiet reply: a ply less.
+                            r -= (quiet_reply && searched < QUIET_REPLY_INDEX) as i32;
                             // (To a quiescence search only where the formula alone reaches the
                             // whole depth, as at the root.)
                             let deep = lmr(depth, searched) - 1 >= depth - 1;
@@ -4751,10 +4769,20 @@ impl AlphaBeta {
     fn note_prior(&mut self, s: &State, act: &MoveSeq, ply: usize, valid: bool) {
         let mut slots = std::mem::take(&mut self.prior_quiet[ply]);
         slots.clear();
-        if valid && !Self::is_tactical(s, act) {
+        let tactical = valid && Self::is_tactical(s, act);
+        if valid && !tactical {
             slots.extend(act.iter().map(|m| history_index(s, m) | self.hist_chk));
         }
         self.prior_quiet[ply] = slots;
+        self.prior_kind[ply] = if !valid {
+            PRIOR_NONE
+        } else if act.iter().any(|m| m.from.tl() != m.to.tl()) {
+            PRIOR_TRAVEL
+        } else if tactical {
+            PRIOR_TACTICAL
+        } else {
+            PRIOR_QUIET
+        };
     }
 
     /// A transposition-table cutoff by quiet action `act`: `on_cutoff`'s bonus to its semimoves
