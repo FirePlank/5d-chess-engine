@@ -3960,8 +3960,7 @@ impl AlphaBeta {
                 }
             }
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
-                // (A ply more right after a move that created a timeline, as reverse futility.)
-                let r = NMP_R + depth / NMP_DIV + fresh as i32;
+                let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
                 self.prior_quiet[ply].clear();
