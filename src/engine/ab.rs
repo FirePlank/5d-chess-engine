@@ -3501,21 +3501,6 @@ impl AlphaBeta {
         v
     }
 
-    /// `local::capture_gain` of `b` for `c`, memoised (see `gain_memo`).
-    fn board_gain(&mut self, b: &crate::core::board::Board, c: bool, height: i32) -> i32 {
-        // (The key's `l` slot holds the board height: promotions depend on it.)
-        let k = crate::core::multiverse::board_key(height, c as i32, b) | 1;
-        let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
-        match self.gain_memo[i] {
-            (key, g) if key == k => g,
-            _ => {
-                let g = super::local::capture_gain(b, c, height, &self.local_vals);
-                self.gain_memo[i] = (k, g);
-                g
-            }
-        }
-    }
-
     fn qsearch_inner(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
         self.nodes += 1;
         self.pv_clear(ply);
@@ -3539,22 +3524,29 @@ impl AlphaBeta {
             }
             alpha = alpha.max(stand);
             // Moves on different boards don't interact (barring jumps between boards), so
-            // the pending captures resolve board by board and their gains add up. The
-            // opponent's own pending captures there count against a quarter (each board's move
-            // can only answer some of them).
+            // the pending captures resolve board by board and their gains add up.
             let present = s.get_present();
             let height = s.get_board_size().1;
             let (amin, amax) = s.get_active_range();
-            let (mut gain, mut threat) = (0, 0);
+            let mut gain = 0;
             for l in amin..=amax {
                 let (t, c) = s.get_timeline_end(l);
                 if (t, c) == present {
                     let b = s.board(l, t, c);
-                    gain += self.board_gain(b, c, height);
-                    threat += self.board_gain(b, !c, height);
+                    gain += {
+                    // (The key's `l` slot holds the board height: promotions depend on it.)
+                    let k = crate::core::multiverse::board_key(height, c as i32, b) | 1;
+                    let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
+                    match self.gain_memo[i] {
+                        (key, g) if key == k => g,
+                        _ => {
+                            let g = super::local::capture_gain(b, c, height, &self.local_vals);
+                            self.gain_memo[i] = (k, g);
+                            g
+                        }
+                    } };
                 }
             }
-            let gain = gain - threat * 4 / 5 / 4;
             // (The gains of many boards are summed: kept within the evaluation range, never a
             // mate score.)
             // (Five quarters: the gains miss the follow-up captures the side to move gets.)
