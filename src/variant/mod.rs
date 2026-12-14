@@ -181,6 +181,7 @@ pub fn parse_state(j: &Json) -> Result<Pos, String> {
     p.branch_spares = j.get("branchSpares").bool().unwrap_or(true);
     p.young_spares = j.get("youngSpares").bool().unwrap_or(false);
     p.plus_blast = j.get("plusBlast").bool().unwrap_or(false);
+    p.royals_sleep = j.get("royalsSleep").bool().unwrap_or(false);
     let alive = j.get("alive").arr();
     for s in 0..2 {
         p.alive[s] = alive.get(s).and_then(|a| a.bool()).unwrap_or(true);
@@ -228,6 +229,7 @@ pub fn state_json(p: &Pos) -> Json {
         ("branchSpares", p.branch_spares),
         ("youngSpares", p.young_spares),
         ("plusBlast", p.plus_blast),
+        ("royalsSleep", p.royals_sleep),
         ("lines", Json::Arr(lines)),
         ("alive", Json::Arr(vec![p.alive[0].into(), p.alive[1].into()])),
         ("over", over),

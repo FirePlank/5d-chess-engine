@@ -376,6 +376,9 @@ pub struct Pos {
     pub young_spares: bool,
     /// Atomic: the blast is a plus (the capture square and its 4 orthogonal neighbours), not 3x3.
     pub plus_blast: bool,
+    /// Games created before kings taken on inactive timelines counted at once: such a loss waits
+    /// ("sleeping") until its timeline is active. Off: a king taken anywhere ends the game.
+    pub royals_sleep: bool,
     pub hash: u64,
 }
 
@@ -471,6 +474,7 @@ impl Pos {
             branch_spares: true,
             young_spares: false,
             plus_blast: false,
+            royals_sleep: false,
             hash: 0,
         };
         for (l, start, creator, mut boards) in lines {
@@ -1077,7 +1081,7 @@ impl Pos {
             return;
         }
         if let Some(l) = l {
-            if !self.is_active(l) {
+            if self.royals_sleep && !self.is_active(l) {
                 self.sleeping.push(Sleep { seat: s as u8, by: by as u8, l });
                 return;
             }
@@ -1109,7 +1113,7 @@ impl Pos {
         if !self.alive[cs] {
             return;
         }
-        if !self.is_active(l) {
+        if self.royals_sleep && !self.is_active(l) {
             self.sleeping.push(Sleep { seat: cs as u8, by: s as u8, l });
             return;
         }
