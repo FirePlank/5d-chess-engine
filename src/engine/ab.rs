@@ -135,6 +135,10 @@ const MATE_CHUNK_STEPS: u32 = 256;
 /// Escapes found last, replayed (checked for legality) before a new escape search is built:
 /// the replies to a scan's checks are mostly the same few actions.
 const ESCAPE_MEMO: usize = 16;
+/// Hypercuboids `near_escape` searches around one remembered escape.
+const NEAR_ESCAPE_STEPS: u32 = 8;
+/// Remembered escapes `near_escape` searches around before the full escape search, at most.
+const NEAR_ESCAPE_TRIES: usize = 3;
 /// Positions whose escape search result is remembered (see `MateMemo`) before it is cleared.
 const MATE_MEMO_CAP: usize = 1 << 18;
 /// A root action's region (`no_mate_region`) is looked for only when at least two of its axes
@@ -2292,7 +2296,20 @@ impl AlphaBeta {
             let NodeBufs { info, evasions, .. } = &mut *nb;
             // Branch entries are built only once a hypercuboid needs them: an escape is mostly
             // found before any (building them took half of each escape search).
-            evasions.ss = info.rebuild(s, true);
+            let ss = info.rebuild(s, true);
+            // Mostly a remembered escape with one board's move changed (see `near_escape`): its
+            // search takes a few hypercuboids where the full one takes dozens. Any legal action
+            // answers the question the same way; only which escape is remembered differs.
+            let mut tries = 0;
+            if let Some(act) = self.escapes.iter().find_map(|e| (tries < NEAR_ESCAPE_TRIES).then(|| Self::near_escape(info, s, evasions, e, &mut tries)).flatten()) {
+                self.escapes.retain(|e| *e != act);
+                self.escapes.insert(0, act);
+                self.escapes.truncate(ESCAPE_MEMO);
+                evasions.budget = u32::MAX;
+                self.bufs.push(nb);
+                return (Evasion::Yes, 0);
+            }
+            evasions.ss = ss;
             evasions.forget();
             evasions.order = HcOrdering::Natural;
             evasions.branch_pending = false;
@@ -2335,6 +2352,57 @@ impl AlphaBeta {
         };
         self.bufs.push(nb);
         r
+    }
+
+    /// A legal action that plays `escape`'s moves on every board but one, the one board where
+    /// its move is no longer among the moves (a sibling position's escape whose board changed),
+    /// found within `NEAR_ESCAPE_STEPS` hypercuboids; none when more boards changed or it
+    /// travels. Leaves `cursor` forgotten.
+    fn near_escape(info: &HcInfo, s: &State, cursor: &mut HcCursor, escape: &MoveSeq, tries: &mut usize) -> Option<MoveSeq> {
+        let fba = info.first_branch_axis();
+        if fba > 64 {
+            return None;
+        }
+        let u = info.get_universe();
+        // (axis, coordinate) of each move found, and the axis of the one not found.
+        let mut coords: Vec<(usize, Index)> = Vec::with_capacity(escape.len());
+        let mut free = None;
+        for (k, &m) in escape.iter().enumerate() {
+            if m.from.tl() != m.to.tl() {
+                return None;
+            }
+            let n = info.line_to_axis(m.from.l()).filter(|&n| n < fba)?;
+            let promo = escape.promo(k);
+            match u[n].iter().find(|&i| matches!(info.entry(n, i), Entry::Physical { m: e, promo: p, .. } if *e == m && *p == promo)) {
+                Some(i) => coords.push((n, i)),
+                None if free.is_none() => free = Some(n),
+                None => return None,
+            }
+        }
+        let free = free?;
+        let fixed = coords.iter().fold(1u64 << free, |f, &(n, _)| f | 1 << n);
+        if (0..u.dimension()).any(|n| (n >= fba || fixed >> n & 1 == 0) && !u[n].contains(0)) {
+            return None;
+        }
+        let mut hc = u.clone();
+        for n in 0..u.dimension() {
+            if n >= fba || fixed >> n & 1 == 0 {
+                hc[n].assign_singleton(0);
+            }
+        }
+        for &(n, i) in &coords {
+            hc[n].assign_singleton(i);
+        }
+        *tries += 1;
+        cursor.ss = SearchSpace::from_vec(vec![hc]);
+        cursor.forget();
+        cursor.order = HcOrdering::Natural;
+        cursor.branch_pending = false;
+        cursor.regions = true;
+        cursor.budget = NEAR_ESCAPE_STEPS;
+        let found = cursor.next_with(info, s, &mut |_| {}).ok().flatten();
+        cursor.forget();
+        found
     }
 
     /// Whether `act` is a legal action of the side to move in `s` (any legal action: wasted
