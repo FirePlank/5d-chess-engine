@@ -774,6 +774,8 @@ pub struct AlphaBeta {
     hce: hce::Weights,
     /// Exchange values for the per-board capture search at quiescent leaves.
     local_vals: super::local::Values,
+    /// The same on a lone active 8x8 timeline (`local::values_lone`).
+    local_vals1: super::local::Values,
     /// Shared with the helper threads.
     tt: Arc<TtTable>,
     history: Vec<i32>,
@@ -1381,6 +1383,7 @@ impl AlphaBeta {
         let hce = hce::tuned_weights();
         AlphaBeta {
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
+            local_vals1: super::local::values_lone(&hce),
             hce,
             tt,
             history: vec![0; 8 << 16],
@@ -3528,6 +3531,8 @@ impl AlphaBeta {
             let present = s.get_present();
             let height = s.get_board_size().1;
             let (amin, amax) = s.get_active_range();
+            // A lone 8x8 timeline: the evaluation's material is the chess terms'.
+            let lone = amin == amax && s.get_board_size() == (8, 8);
             let mut gain = 0;
             for l in amin..=amax {
                 let (t, c) = s.get_timeline_end(l);
@@ -3535,12 +3540,12 @@ impl AlphaBeta {
                     let b = s.board(l, t, c);
                     gain += {
                     // (The key's `l` slot holds the board height: promotions depend on it.)
-                    let k = crate::core::multiverse::board_key(height, c as i32, b) | 1;
+                    let k = (crate::core::multiverse::board_key(height, c as i32, b) ^ (lone as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
                     let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
                     match self.gain_memo[i] {
                         (key, g) if key == k => g,
                         _ => {
-                            let g = super::local::capture_gain(b, c, height, &self.local_vals);
+                            let g = super::local::capture_gain(b, c, height, if lone { &self.local_vals1 } else { &self.local_vals });
                             self.gain_memo[i] = (k, g);
                             g
                         }
