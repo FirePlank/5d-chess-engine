@@ -3823,16 +3823,15 @@ impl AlphaBeta {
         ext as i32
     }
 
-    /// Search one remembered action (TT move or killer) with PVS; returns its score. `cut_node`
-    /// is the parent's (see `negamax`).
+    /// Search one remembered action (TT move or killer) with PVS; returns its score.
     #[allow(clippy::too_many_arguments)]
-    fn search_child(&mut self, s: &mut State, mark: Mark, first: bool, depth: i32, ply: usize, alpha: i32, beta: i32, pv: bool, cut_node: bool) -> i32 {
+    fn search_child(&mut self, s: &mut State, mark: Mark, first: bool, depth: i32, ply: usize, alpha: i32, beta: i32, pv: bool) -> i32 {
         let v = if first {
-            -self.negamax(s, depth - 1, ply + 1, -beta, -alpha, pv, !pv && !cut_node)
+            -self.negamax(s, depth - 1, ply + 1, -beta, -alpha, pv)
         } else {
-            let mut v = -self.negamax(s, depth - 1, ply + 1, -alpha - 1, -alpha, false, true);
+            let mut v = -self.negamax(s, depth - 1, ply + 1, -alpha - 1, -alpha, false);
             if !self.aborted && v > alpha && v < beta && pv {
-                v = -self.negamax(s, depth - 1, ply + 1, -beta, -alpha, true, false);
+                v = -self.negamax(s, depth - 1, ply + 1, -beta, -alpha, true);
             }
             v
         };
@@ -3840,21 +3839,14 @@ impl AlphaBeta {
         v
     }
 
-    /// `cut_node`: an expected cut node (Stockfish's `cutNode`), a null-window node expected to
-    /// fail high. Never a PV node; the root and PV nodes are not. A non-PV node's first child
-    /// is the other kind, its later null-window children are cut nodes, and a full-depth
-    /// re-search after a reduction is the other kind again.
-    #[allow(clippy::too_many_arguments)]
-    fn negamax(&mut self, s: &mut State, depth: i32, ply: usize, alpha: i32, beta: i32, pv: bool, cut_node: bool) -> i32 {
-        debug_assert!(!(pv && cut_node));
+    fn negamax(&mut self, s: &mut State, depth: i32, ply: usize, alpha: i32, beta: i32, pv: bool) -> i32 {
         let saved = self.hist_chk;
-        let v = self.negamax_inner(s, depth, ply, alpha, beta, pv, cut_node);
+        let v = self.negamax_inner(s, depth, ply, alpha, beta, pv);
         self.hist_chk = saved;
         v
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn negamax_inner(&mut self, s: &mut State, depth: i32, ply: usize, mut alpha: i32, beta: i32, pv: bool, cut_node: bool) -> i32 {
+    fn negamax_inner(&mut self, s: &mut State, depth: i32, ply: usize, mut alpha: i32, beta: i32, pv: bool) -> i32 {
         let known_check = self.known_check.take();
         self.pv_clear(ply);
         if depth <= 0 {
@@ -3948,9 +3940,7 @@ impl AlphaBeta {
         } else {
             depth
         };
-        // (Only at PV and expected cut nodes, as Stockfish: an expected all node is refuted
-        // as cheaply without a remembered action.)
-        let depth = if tt_action.is_none() && (pv || cut_node) && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
+        let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
         // the static evaluation that let the null move be tried misses it. The node's actions
@@ -3990,7 +3980,7 @@ impl AlphaBeta {
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
                 self.sac_exts[ply + 1] = self.sac_exts[ply];
-                let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false, !cut_node);
+                let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
                 self.null_child = null_child;
                 // The refutation's captures: the pieces the opponent threatens (ordering below).
                 if v < beta && !self.aborted
@@ -4020,7 +4010,7 @@ impl AlphaBeta {
                     self.prev_keys[ply] = remembered_key(s, &ta);
                     self.note_prior(s, &ta, ply, self.prev_keys[ply] != NO_KEY);
                     if let Some(mark) = Self::make_checked(s, &ta) {
-                        let v = -self.negamax(s, depth - 4, ply + 1, -pb, -pb + 1, false, !cut_node);
+                        let v = -self.negamax(s, depth - 4, ply + 1, -pb, -pb + 1, false);
                         s.unmake(mark);
                         if self.aborted {
                             return 0;
@@ -4070,7 +4060,7 @@ impl AlphaBeta {
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
-                        let v = self.negamax(s, (depth - 1) / 2, ply, sb - 1, sb, false, cut_node);
+                        let v = self.negamax(s, (depth - 1) / 2, ply, sb - 1, sb, false);
                         (self.excluded, self.excl_key) = outer;
                         if self.aborted {
                             return 0;
@@ -4111,11 +4101,11 @@ impl AlphaBeta {
             // The TT action keeps the node's PV status; killers after it are null-window.
             let v = if k == 0 && tt_action.is_some() && !(excl_node && self.excluded.as_ref() == tt_action.as_ref()) {
                 self.sing_exts[ply + 1] += tt_ext as u8;
-                let v = -self.negamax(s, child_depth - 1 + tt_ext, ply + 1, -beta, -alpha, pv, !pv && !cut_node);
+                let v = -self.negamax(s, child_depth - 1 + tt_ext, ply + 1, -beta, -alpha, pv);
                 s.unmake(mark);
                 v
             } else {
-                self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv, cut_node)
+                self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv)
             };
             if self.aborted {
                 return 0;
@@ -4208,7 +4198,7 @@ impl AlphaBeta {
             self.note_prior(s, &act, ply, true);
             let mark = Self::make(s, &act);
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
-            let v = self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv, cut_node);
+            let v = self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv);
             if self.aborted {
                 self.bufs.push(nb);
                 return 0;
@@ -4502,18 +4492,18 @@ impl AlphaBeta {
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     self.known_check = child_check;
                     if searched == 0 {
-                        v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv, !pv && !cut_node);
+                        v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
                     } else {
                         self.hind_r[ply + 1] = r;
-                        v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false, true);
+                        v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false);
                         self.hind_r[ply + 1] = 0;
                         if !self.aborted && v > alpha && r > 0 {
                             self.known_check = child_check;
-                            v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false, !cut_node);
+                            v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
                         }
                         if !self.aborted && v > alpha && v < beta && pv {
                             self.known_check = child_check;
-                            v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, true, false);
+                            v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, true);
                         }
                     }
                     s.unmake(mark);
@@ -4609,7 +4599,7 @@ impl AlphaBeta {
                     self.note_prior(s, &act, ply, true);
                     let mark = Self::make(s, &act);
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
-                    let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv, cut_node);
+                    let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
                     if self.aborted {
                         break 'widen Some(0);
                     }
@@ -5777,7 +5767,7 @@ impl AlphaBeta {
                         // A late action that beat the best at full depth with a null window.
                         let mut nw_high = false;
                         let v = if k == 0 {
-                            -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true, false)
+                            -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
                             // Late root actions are reduced, never pruned.
                             let child_check = if depth >= 2 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
@@ -5788,15 +5778,15 @@ impl AlphaBeta {
                             let base = lmr(depth, k) - 1;
                             let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else { 0 };
                             self.known_check = child_check;
-                            let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false, true);
+                            let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
                             if !self.aborted && v > alpha && r > 0 {
                                 self.known_check = child_check;
-                                v = -self.negamax(&mut work, child_depth - 1, 1, -alpha - 1, -alpha, false, true);
+                                v = -self.negamax(&mut work, child_depth - 1, 1, -alpha - 1, -alpha, false);
                             }
                             if !self.aborted && v > alpha {
                                 nw_high = true;
                                 self.known_check = child_check;
-                                v = -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true, false);
+                                v = -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true);
                             }
                             v
                         };
@@ -6028,25 +6018,25 @@ impl AlphaBeta {
             let child_depth = self.root_child_depth(&work, act, depth);
             let mut exact = true;
             let v = if k == 0 {
-                let mut v = -self.negamax(work, child_depth - 1, 1, -hi, -lo, true, false);
+                let mut v = -self.negamax(work, child_depth - 1, 1, -hi, -lo, true);
                 if !self.aborted && (v <= lo || v >= hi) && (lo > -INF || hi < INF) {
-                    v = -self.negamax(work, child_depth - 1, 1, -INF, INF, true, false);
+                    v = -self.negamax(work, child_depth - 1, 1, -INF, INF, true);
                 }
                 v
             } else if bar == -INF {
                 let last = prev.iter().find(|l| l.1.first() == Some(act)).map(|l| l.0);
                 match last {
                     Some(c) if depth >= ASP_MIN_DEPTH => self.root_aspirated(work, child_depth, c, -INF, None),
-                    _ => -self.negamax(work, child_depth - 1, 1, -INF, INF, true, false),
+                    _ => -self.negamax(work, child_depth - 1, 1, -INF, INF, true),
                 }
             } else {
                 let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(work)) } else { None };
                 let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
                 self.known_check = child_check;
-                let mut v = -self.negamax(work, child_depth - 1 - r, 1, -bar - 1, -bar, false, true);
+                let mut v = -self.negamax(work, child_depth - 1 - r, 1, -bar - 1, -bar, false);
                 if !self.aborted && v > bar && r > 0 {
                     self.known_check = child_check;
-                    v = -self.negamax(work, child_depth - 1, 1, -bar - 1, -bar, false, true);
+                    v = -self.negamax(work, child_depth - 1, 1, -bar - 1, -bar, false);
                 }
                 if !self.aborted && v > bar {
                     v = self.root_aspirated(work, child_depth, v, bar, child_check);
@@ -6087,7 +6077,7 @@ impl AlphaBeta {
         let (mut a, mut b) = if open { (floor, INF) } else { ((center - w).max(floor), (center + w).min(INF)) };
         loop {
             self.known_check = child_check;
-            let v = -self.negamax(work, child_depth - 1, 1, -b, -a, true, false);
+            let v = -self.negamax(work, child_depth - 1, 1, -b, -a, true);
             if self.aborted {
                 return v;
             }
