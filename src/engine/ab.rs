@@ -204,9 +204,6 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// it beats beta by RFP_MARGIN per ply.
 const RFP_DEPTH: i32 = 2;
 /// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
-/// Razoring margin below alpha: base plus per depth squared (Stockfish's scale).
-const RAZOR_BASE: i32 = 7000;
-const RAZOR_SQ: i32 = 4000;
 const PROBCUT_MARGIN: i32 = 2500;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 600;
@@ -386,8 +383,6 @@ const DEFENCE_STEPS: u32 = 64;
 /// The clock's instability factor where most root actions are mated but not the best.
 /// The clock's instability factor when the root is in check at two moves in a row.
 const CHECK_STREAK_TIME: f64 = 1.3;
-/// The clock's instability factor while the best root action creates a timeline.
-const BRANCH_TIME: f64 = 1.2;
 
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
@@ -3977,22 +3972,6 @@ impl AlphaBeta {
                     return e;
                 }
             }
-            // Razoring (Stockfish): an evaluation far below alpha is checked by quiescence alone;
-            // its fail low stands (the margin grows with depth squared: it converges). The
-            // October test used 500 at depth 1, about a twentieth of Stockfish's margin.
-            {
-                let e = self.static_eval(s);
-                if e < beta - 1 - RAZOR_BASE - RAZOR_SQ * depth * depth {
-                    let v = self.qsearch(s, ply, beta - 1, beta, QDEPTH, Some(false));
-                    if self.aborted {
-                        return 0;
-                    }
-                    if v < beta && v.abs() < MATE - 1000 {
-                        self.proven = false;
-                        return v;
-                    }
-                }
-            }
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
@@ -5961,15 +5940,6 @@ impl AlphaBeta {
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
                 let instability = if narrow { instability * NARROW_TIME } else { instability };
                 let instability = if check_streak { instability * CHECK_STREAK_TIME } else { instability };
-                // The best action branches (travels to a board that is not its timeline's
-                // playable end, or to one an earlier move of the action left): a new timeline
-                // changes the present and every board's threats, a volatile choice that is hard
-                // to take back, worth more time while it stays best.
-                let player = root.get_present().1;
-                let branches = best.iter().enumerate().any(|(i, m)| {
-                    root.get_timeline_end(m.to.l()) != (m.to.t(), player) || best[..i].iter().any(|p| p.from.l() == m.to.l())
-                });
-                let instability = if branches { instability * BRANCH_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
