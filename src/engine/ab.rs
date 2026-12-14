@@ -4398,6 +4398,8 @@ impl AlphaBeta {
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
+                            // A late quiet evasion: a ply more (the first evasions are the defences).
+                            r += (quiet && node_check) as i32;
                             // (To a quiescence search only where the formula alone reaches the
                             // whole depth, as at the root.)
                             let deep = lmr(depth, searched) - 1 >= depth - 1;
