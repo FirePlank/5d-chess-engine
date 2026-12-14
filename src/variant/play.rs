@@ -82,10 +82,14 @@ pub fn hex_start() -> Pos {
 }
 
 pub fn start(kind: Kind) -> Pos {
-    match kind {
+    let mut p = match kind {
         Kind::Hex => hex_start(),
         _ => classic_start(),
-    }
+    };
+    // VYOUNG=1: Atomic's proposed shield rule (a capture on a new timeline's first board spares
+    // kings), for testing it.
+    p.young_spares = std::env::var("VYOUNG").is_ok();
+    p
 }
 
 struct Rng(u64);

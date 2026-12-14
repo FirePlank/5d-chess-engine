@@ -247,7 +247,7 @@ pub fn atomic_gain<RU: Rules>(p: &Pos, m: &Move, vals: &[i32; 16]) -> i32 {
     let pc = src.sq[m.fs as usize];
     let s = seat(pc);
     let tb = p.board_at(m.tl, m.tv).unwrap();
-    let spare = p.branch_spares && p.branches(m);
+    let spare = p.spares_kings(m);
     let mut gain = order_value(vals, m.cap) - order_value(vals, pc);
     let (x, y) = g.xy(m.ts as usize);
     for dx in -1..=1 {

@@ -179,6 +179,7 @@ pub fn parse_state(j: &Json) -> Result<Pos, String> {
     }
     let mut p = Pos::new(geo, j.get("even").bool().unwrap_or(false), lines);
     p.branch_spares = j.get("branchSpares").bool().unwrap_or(true);
+    p.young_spares = j.get("youngSpares").bool().unwrap_or(false);
     let alive = j.get("alive").arr();
     for s in 0..2 {
         p.alive[s] = alive.get(s).and_then(|a| a.bool()).unwrap_or(true);
@@ -224,6 +225,7 @@ pub fn state_json(p: &Pos) -> Json {
         ("promo", Json::Arr(vec![mask_str(&g.promo[0], n).into(), mask_str(&g.promo[1], n).into()])),
         ("home", Json::Arr(vec![mask_str(&g.home[0], n).into(), mask_str(&g.home[1], n).into()])),
         ("branchSpares", p.branch_spares),
+        ("youngSpares", p.young_spares),
         ("lines", Json::Arr(lines)),
         ("alive", Json::Arr(vec![p.alive[0].into(), p.alive[1].into()])),
         ("over", over),

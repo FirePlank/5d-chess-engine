@@ -372,6 +372,8 @@ pub struct Pos {
     pub pending: Vec<(i32, i32)>,
     /// Atomic: a branching capture spares kings (games from 2026-12-13 on).
     pub branch_spares: bool,
+    /// Atomic (proposed shield rule): a capture on a created timeline's first board spares kings.
+    pub young_spares: bool,
     pub hash: u64,
 }
 
@@ -465,6 +467,7 @@ impl Pos {
             sleeping: Vec::new(),
             pending: Vec::new(),
             branch_spares: true,
+            young_spares: false,
             hash: 0,
         };
         for (l, start, creator, mut boards) in lines {
@@ -786,6 +789,14 @@ impl Pos {
         self.line_end(m.tl) != m.tv
     }
 
+    /// Atomic: whether capture `m`'s blast spares kings (and it may not take one): it branches,
+    /// or (the shield rule) it lands on the first board of a timeline a move created.
+    #[inline]
+    pub fn spares_kings(&self, m: &Move) -> bool {
+        (self.branch_spares && self.branches(m))
+            || (self.young_spares && self.line(m.tl).is_some_and(|l| l.creator >= 0 && l.start == m.tv))
+    }
+
     /// The variant's filter (the ruleset's `filterMove`): Atomic's kings never capture, and no
     /// capture may blow up the mover's own king.
     #[inline]
@@ -797,7 +808,7 @@ impl Pos {
         if kind(pc) == K {
             return false;
         }
-        if self.branch_spares && self.branches(m) {
+        if self.spares_kings(m) {
             return kind(m.cap) != K;
         }
         let g = &*self.geo;
@@ -971,7 +982,8 @@ impl Pos {
             if on_end {
                 last_l = m.tl;
                 if RU::ATOMIC && cap != 0 {
-                    kills = self.explode(&mut arr, m, false);
+                    let spare = self.young_spares && self.spares_kings(m);
+                    kills = self.explode(&mut arr, m, spare);
                 }
                 self.append(m.tl, arr, &mut u);
             } else {
