@@ -4004,10 +4004,6 @@ impl AlphaBeta {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
-            // Right after a move that created a timeline (as reverse futility's half margin):
-            // the side to move is mostly winning there, so fewer of its late moves.
-            let fresh = ply > 0 && ply <= MAX_PLY && self.lines_at[ply] > self.lines_at[ply - 1];
-            let base = if fresh { base * 3 / 4 } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
