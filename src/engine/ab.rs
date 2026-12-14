@@ -202,7 +202,7 @@ const ROOT_EFFORT_HIGH: f64 = 0.9;
 const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// Reverse futility pruning: at non-PV nodes up to this depth, return the static eval when
 /// it beats beta by RFP_MARGIN per ply.
-const RFP_DEPTH: i32 = 3;
+const RFP_DEPTH: i32 = 2;
 /// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
 const PROBCUT_MARGIN: i32 = 2500;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
