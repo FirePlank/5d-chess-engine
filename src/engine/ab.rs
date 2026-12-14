@@ -3942,15 +3942,12 @@ impl AlphaBeta {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
                 // The evaluation sums over boards: its error grows with the timelines in play.
-                // Measured on searched nodes, the share of wrong cutoffs is the same at one and
-                // two timelines and grows past two: the margin scales by the timelines beyond
-                // the first (at least one).
                 let (amin, amax) = s.get_active_range();
-                let tl = (amax - amin).max(1);
+                let tl = (amax - amin + 1).max(3);
                 // Improving (the evaluation above its value two plies up, same side to move):
                 // the margin of one ply less (Stockfish).
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
-                if e - RFP_MARGIN * (depth - improving as i32) * tl >= beta {
+                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 >= beta {
                     return e;
                 }
             }
