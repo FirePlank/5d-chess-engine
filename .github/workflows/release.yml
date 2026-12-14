@@ -52,7 +52,7 @@ jobs:
         shell: bash
         env:
           RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
-        run: cargo build --release --locked --bin kairos --target ${{ matrix.target }}
+        run: cargo build --release --locked --features variants --bin kairos --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |

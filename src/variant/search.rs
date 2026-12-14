@@ -37,6 +37,9 @@ const EXACT: u8 = 1;
 const LOWER: u8 = 2;
 const UPPER: u8 = 3;
 
+/// 5DUCI `stop` for a running `vsearch` (the native engine; the browser stops it by its clock).
+pub static VSTOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A step as one word (for the hash table and killers).
 pub fn pack(st: &Step) -> u64 {
     match *st {
@@ -182,6 +185,9 @@ impl<RU: Rules> Search<RU> {
     #[inline]
     fn check_time(&mut self) {
         if self.nodes & 1023 == 0 {
+            if VSTOP.load(std::sync::atomic::Ordering::Relaxed) {
+                self.stopped = true;
+            }
             if self.lim_nodes > 0 && self.nodes >= self.lim_nodes {
                 self.stopped = true;
             }

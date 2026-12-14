@@ -82,19 +82,34 @@ pub fn run(engine: AlphaBeta) {
                 out("option name Skill Level type spin default 8 min 1 max 8");
                 out("option name EvalFile type string default <empty>");
                 out("option name EvalBlend type spin default 75 min 0 max 100");
+                // The site's rule variants this build searches with `vsearch` (desktop app proto 3).
+                #[cfg(feature = "variants")]
+                out("option name RuleVariants type string default atomic,duck,hex");
                 out("5duciok");
             }
             "isready" => out("readyok"),
             // The site's rule variants (`variants` feature): `vsearch <json>`, the JSON API's
-            // vsearch request; progress as `info string vinfo {...}`, the answer as `vresult {...}`.
+            // vsearch request, searched in the background (`stop` ends it); progress as
+            // `info string vinfo {...}`, the answer as `vresult {...}`.
             #[cfg(feature = "variants")]
             "vsearch" => {
-                let r = crate::web::json::Json::parse(line["vsearch".len()..].trim())
-                    .and_then(|j| crate::variant::command("vsearch", &j, &mut |l| out(&format!("info string {l}"))));
-                match r {
-                    Ok(j) => out(&format!("vresult {j}")),
-                    Err(e) => out(&format!("vresult {}", crate::obj![("error", e)])),
+                if busy.load(Ordering::SeqCst) {
+                    out("info search already running");
+                    continue;
                 }
+                let req = line["vsearch".len()..].trim().to_string();
+                crate::variant::search::VSTOP.store(false, Ordering::SeqCst);
+                busy.store(true, Ordering::SeqCst);
+                let busy = busy.clone();
+                worker = Some(std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+                    let r = crate::web::json::Json::parse(&req)
+                        .and_then(|j| crate::variant::command("vsearch", &j, &mut |l| out(&format!("info string {l}"))));
+                    busy.store(false, Ordering::SeqCst);
+                    match r {
+                        Ok(j) => out(&format!("vresult {j}")),
+                        Err(e) => out(&format!("vresult {}", crate::obj![("error", e)])),
+                    }
+                }).expect("spawn search thread"));
             }
             "5ducinewgame" => {
                 if busy.load(Ordering::SeqCst) {
@@ -162,7 +177,11 @@ pub fn run(engine: AlphaBeta) {
                     out(&reply);
                 }).expect("spawn search thread"));
             }
-            "stop" => stop.store(true, Ordering::SeqCst),
+            "stop" => {
+                stop.store(true, Ordering::SeqCst);
+                #[cfg(feature = "variants")]
+                crate::variant::search::VSTOP.store(true, Ordering::SeqCst);
+            }
             "setoption" => {
                 let rest = line["setoption".len()..].trim();
                 let Some(rest) = rest.strip_prefix("name ") else { continue };
