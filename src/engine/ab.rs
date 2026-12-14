@@ -3563,7 +3563,7 @@ impl AlphaBeta {
             // timelines credit the gains most, five or more about as one.
             let scaled = match amax - amin + 1 {
                 _ if lone => gain * 5 / 4,
-                2 => gain * 2,
+                2 => gain * 9 / 4,
                 3 | 4 => gain * 3 / 2,
                 _ => gain * 5 / 4,
             };
