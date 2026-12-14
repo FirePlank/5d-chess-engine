@@ -207,7 +207,7 @@ const RFP_DEPTH: i32 = 2;
 const PROBCUT_MARGIN: i32 = 2500;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 600;
-const FUT_PER_PLY: i32 = 1500;
+const FUT_PER_PLY: i32 = 2200;
 const RFP_MARGIN: i32 = 250;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
 /// eval is at least beta, search the pass with depth reduced by NMP_R + depth / NMP_DIV.
