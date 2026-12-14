@@ -3566,7 +3566,9 @@ impl AlphaBeta {
                 }
                 self.proven = false;
             }
-            return resolved;
+            // A cutoff by the gains alone returns beta: the gains are an estimate, and an
+            // inflated fail-high bound spreads (returning them past a stand-pat cutoff lost -19).
+            return if resolved >= beta { beta } else { resolved };
         }
         // In check: the evasion that failed high here last first, before building the rest.
         let mut best = -INF;
