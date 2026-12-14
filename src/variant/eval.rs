@@ -252,7 +252,7 @@ pub fn atomic_gain<RU: Rules>(p: &Pos, m: &Move, vals: &[i32; 16]) -> i32 {
     let (x, y) = g.xy(m.ts as usize);
     for dx in -1..=1 {
         for dy in -1..=1 {
-            if (dx == 0 && dy == 0) || !g.on_xy(x + dx, y + dy) {
+            if (dx == 0 && dy == 0) || !g.on_xy(x + dx, y + dy) || (p.plus_blast && dx != 0 && dy != 0) {
                 continue;
             }
             let j = g.idx(x + dx, y + dy);

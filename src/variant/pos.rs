@@ -374,6 +374,8 @@ pub struct Pos {
     pub branch_spares: bool,
     /// Atomic (proposed shield rule): a capture on a created timeline's first board spares kings.
     pub young_spares: bool,
+    /// Atomic: the blast is a plus (the capture square and its 4 orthogonal neighbours), not 3x3.
+    pub plus_blast: bool,
     pub hash: u64,
 }
 
@@ -468,6 +470,7 @@ impl Pos {
             pending: Vec::new(),
             branch_spares: true,
             young_spares: false,
+            plus_blast: false,
             hash: 0,
         };
         for (l, start, creator, mut boards) in lines {
@@ -816,7 +819,7 @@ impl Pos {
         let (x2, y2) = g.xy(m.ts as usize);
         for dx in -1..=1 {
             for dy in -1..=1 {
-                if (dx == 0 && dy == 0) || !g.on_xy(x2 + dx, y2 + dy) {
+                if (dx == 0 && dy == 0) || !g.on_xy(x2 + dx, y2 + dy) || (self.plus_blast && dx != 0 && dy != 0) {
                     continue;
                 }
                 let q = target.sq[g.idx(x2 + dx, y2 + dy)];
@@ -1044,12 +1047,13 @@ impl Pos {
     /// capture square and its neighbours lose every piece but neighbouring pawns; a branching
     /// capture (`spare`) spares kings. Returns the seats whose kings died (a bit each).
     fn explode(&self, b: &mut Board, m: &Move, spare: bool) -> u8 {
+        let plus = self.plus_blast;
         let g = &*self.geo;
         let (x, y) = g.xy(m.ts as usize);
         let mut kills = 0u8;
         for dx in -1..=1 {
             for dy in -1..=1 {
-                if !g.on_xy(x + dx, y + dy) {
+                if !g.on_xy(x + dx, y + dy) || (plus && dx != 0 && dy != 0) {
                     continue;
                 }
                 let i = g.idx(x + dx, y + dy);
@@ -1427,3 +1431,4 @@ pub enum Legal {
 
 /// The core's SEARCH_BUDGET: past it a legal turn is assumed.
 pub const LEGAL_BUDGET: usize = 40000;
+

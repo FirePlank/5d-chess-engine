@@ -89,6 +89,8 @@ pub fn start(kind: Kind) -> Pos {
     // VYOUNG=1: Atomic's proposed shield rule (a capture on a new timeline's first board spares
     // kings), for testing it.
     p.young_spares = std::env::var("VYOUNG").is_ok();
+    // The site's Atomic: the plus-shaped blast (VBLAST3=1: the old 3x3 blast).
+    p.plus_blast = std::env::var("VBLAST3").is_err();
     p
 }
 
