@@ -116,19 +116,3 @@ pub fn values_from(material: &[f32]) -> Values {
     v[ROYAL_QUEEN_W as usize] = ROYAL_VALUE;
     v
 }
-
-/// Piece values for a lone active 8x8 timeline, where the evaluation's material is mostly the
-/// chess terms' (`hce` ch_mat on the fitted chess table, mid- and endgame averaged, and chm_*)
-/// rather than the 5D weights alone (which value a rook below a bishop and a knight at a third).
-pub fn values_lone(w: &super::hce::Weights) -> Values {
-    use super::hce::fi;
-    let mut v = values_from(&w[fi::MAT_A..fi::MAT_A + 10]);
-    let fade = w[fi::FADE];
-    for (j, (k, p)) in [(0, PAWN_W), (2, KNIGHT_W), (3, BISHOP_W), (4, ROOK_W), (5, QUEEN_W)].into_iter().enumerate() {
-        let tab = super::chess_tab::TAB[super::chess::t::MAT + j];
-        let cp = (tab[0] as f32 + tab[1] as f32) / 16.0;
-        let x = w[fi::MAT_A + k] + fade * (w[fi::CH_MF + j] + w[fi::CH + super::chess::g::MAT] * cp);
-        v[p as usize] = (x.round() as i32).max(100);
-    }
-    v
-}
