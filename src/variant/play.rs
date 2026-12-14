@@ -155,7 +155,8 @@ fn random_turn<RU: Rules>(p: &mut Pos, rng: &mut Rng) -> Option<Vec<Step>> {
 /// A player: Kairos at a level with a node budget per turn, or random turns.
 #[derive(Clone, Copy, Debug)]
 pub enum Player {
-    Kairos { level: u8, nodes: u64 },
+    /// `tw`: the eval's timeline weights (slot, board to move), None for the defaults.
+    Kairos { level: u8, nodes: u64, tw: Option<(i32, i32)> },
     Random,
 }
 
@@ -163,9 +164,15 @@ fn parse_player(s: &str) -> Player {
     if s == "random" {
         return Player::Random;
     }
-    // "L8:20000" (level 8, 20000 nodes a turn) or "20000".
-    let (lv, n) = s.split_once(':').map(|(a, b)| (a.trim_start_matches('L').parse().unwrap_or(8), b)).unwrap_or((8, s));
-    Player::Kairos { level: lv, nodes: n.parse().unwrap_or(20000) }
+    // "L8:20000" (level 8, 20000 nodes a turn) or "20000"; "L8:20000:150,40" sets the eval's
+    // timeline weights (slot, board to move).
+    let parts: Vec<&str> = s.split(':').collect();
+    let (lv, n) = if parts.len() >= 2 { (parts[0].trim_start_matches('L').parse().unwrap_or(8), parts[1]) } else { (8, s) };
+    let tw = parts.get(2).map(|w| {
+        let v: Vec<i32> = w.split(',').filter_map(|x| x.parse().ok()).collect();
+        (v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0))
+    });
+    Player::Kairos { level: lv, nodes: n.parse().unwrap_or(20000), tw }
 }
 
 /// One game from the start: `white`/`black` players; returns 1 (White wins), 0 draw, -1.
@@ -177,9 +184,13 @@ pub fn play_game<RU: Rules>(start: &Pos, players: [Player; 2], seed: u64, max_tu
             break;
         }
         let mover = p.to_move();
-        let steps = match players[mover] {
+        // VOPEN: the first turns random (engine against engine: varied openings).
+        let open: usize = std::env::var("VOPEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let player = if turn < open { Player::Random } else { players[mover] };
+        let steps = match player {
             Player::Random => random_turn::<RU>(&mut p, &mut rng),
-            Player::Kairos { level, nodes } => {
+            Player::Kairos { level, nodes, tw } => {
+                super::eval::set_tl_weights(tw);
                 let mut s = Search::<RU>::new(p.clone(), 8);
                 let lim = Limits { depth: 64, nodes, movetime: Some(Duration::from_secs(30)), level, multipv: 1 };
                 let t = s.think(&lim, &mut |_| {});
@@ -269,7 +280,7 @@ pub fn vmatch_cli(args: &[String]) {
                 }
                 let a_white = g % 2 == 0;
                 let players = if a_white { [a, b] } else { [b, a] };
-                let r = with_rules!(kind, RU, play_game::<RU>(&start, players, 0x9e37 + g as u64 * 7919, max_turns, verbose));
+                let r = with_rules!(kind, RU, play_game::<RU>(&start, players, 0x9e37 + (g / 2) as u64 * 7919, max_turns, verbose));
                 let ra = if a_white { r } else { -r };
                 let mut t = res.lock().unwrap();
                 t[(1 - ra) as usize] += 1;

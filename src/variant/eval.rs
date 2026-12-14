@@ -59,10 +59,21 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
     let maxc = g.centre[..n].iter().zip(g.on.iter()).filter(|p| *p.1).map(|p| *p.0).max().unwrap_or(4);
     let mut sc = [0i32; 2];
     let (a, b) = p.active_range();
+    let tw = tl_weights();
+    let mut created = [0i32; 2];
     for l in p.lmin..=p.lmax {
         let Some(line) = p.line(l) else { continue };
+        if line.creator >= 0 {
+            created[line.creator as usize & 1] += 1;
+        }
         let brd = line.last();
-        let wt = if l >= a && l <= b { 2 } else { 1 };
+        let active = l >= a && l <= b;
+        let wt = if active { 2 } else { 1 };
+        if active {
+            // Kairos's "boards to move": every active board the seat moves next on.
+            let v = line.start + line.boards.len() as i32 - 1;
+            sc[((v + 1) & 1) as usize] += 2 * tw.1;
+        }
         let mut side = [0i32; 2];
         let mut kings = [usize::MAX; 2];
         for i in 0..n {
@@ -95,7 +106,28 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
         sc[0] += side[0] * wt;
         sc[1] += side[1] * wt;
     }
+    // Kairos's timeline slots: each seat may lead the other by one timeline and keep it active,
+    // so a spare slot is a threat (a new active board) the other side can't answer in kind.
+    for t in 0..2 {
+        sc[t] += 2 * tw.0 * (1 + created[1 - t] - created[t]).clamp(0, 4);
+    }
     (sc[s] - sc[1 - s]) / 2
+}
+
+/// The default timeline weights (slot, board to move), in centipawns.
+const TL_WEIGHTS: (i32, i32) = (1000, 150);
+
+thread_local! {
+    static TW: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tuning (ktools vmatch): this thread's timeline weights, None for the defaults.
+pub fn set_tl_weights(w: Option<(i32, i32)>) {
+    TW.with(|c| c.set(w));
+}
+
+fn tl_weights() -> (i32, i32) {
+    TW.with(|c| c.get()).unwrap_or(TL_WEIGHTS)
 }
 
 #[inline]
