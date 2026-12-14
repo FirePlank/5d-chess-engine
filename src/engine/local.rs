@@ -132,3 +132,13 @@ pub fn values_lone(w: &super::hce::Weights) -> Values {
     }
     v
 }
+
+/// `values_from` with knights and rooks raised and bishops lowered: searched from leaves on
+/// several timelines, their captures are worth 1.17, 1.30 and 0.73 times a queen's, per weight unit.
+pub fn values_5d(material: &[f32]) -> Values {
+    let mut v = values_from(material);
+    v[KNIGHT_W as usize] = v[KNIGHT_W as usize] * 7 / 6;
+    v[BISHOP_W as usize] = v[BISHOP_W as usize] * 3 / 4;
+    v[ROOK_W as usize] = v[ROOK_W as usize] * 4 / 3;
+    v
+}
