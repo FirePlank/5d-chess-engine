@@ -8,7 +8,7 @@ use crate::core::hypercuboid::has_physical_check;
 use crate::core::piece::*;
 
 /// Capture plies searched per board.
-const LOCAL_DEPTH: i32 = 8;
+const LOCAL_DEPTH: i32 = 6;
 const ROYAL_VALUE: i32 = 20_000;
 
 /// Piece values (eval units), indexed by white-normalized piece code.
