@@ -3521,9 +3521,10 @@ impl AlphaBeta {
             return self.static_eval(s);
         }
         if !in_check {
-            // (No cutoff on the bare evaluation: the gains only add, and the resolved value is
-            // the tighter bound to return.)
             let stand = self.static_eval(s);
+            if stand >= beta {
+                return stand;
+            }
             alpha = alpha.max(stand);
             // Moves on different boards don't interact (barring jumps between boards), so
             // the pending captures resolve board by board and their gains add up.
