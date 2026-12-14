@@ -3960,19 +3960,31 @@ impl AlphaBeta {
             // Right after a move that created a timeline: half the margin (no pruning there
             // lost -29.5; the new timeline's lines are mostly bad for the side that made it).
             let fresh = ply > 0 && ply <= MAX_PLY && self.lines_at[ply] > self.lines_at[ply - 1];
+            // The static evaluation, moved to the TT's score when that is a bound on the right
+            // side of it (Stockfish): a searched value is a better guess than the evaluation.
+            let stat = self.static_eval(s);
+            let eval = self.tt.probe(key, |e| {
+                let sc = mate_from_tt(e.score, ply);
+                match e.bound {
+                    Bound::Exact => Some(sc),
+                    Bound::Lower if sc > stat => Some(sc),
+                    Bound::Upper if sc < stat => Some(sc),
+                    _ => None,
+                }
+            }).flatten().filter(|sc| sc.abs() < MATE - 1000).unwrap_or(stat);
             if depth <= RFP_DEPTH {
-                let e = self.static_eval(s);
+                let e = stat;
                 // The evaluation sums over boards: its error grows with the timelines in play.
                 let (amin, amax) = s.get_active_range();
                 let tl = (amax - amin + 1).max(3);
                 // Improving (the evaluation above its value two plies up, same side to move):
                 // the margin of one ply less (Stockfish).
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
-                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
-                    return e;
+                if eval - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
+                    return eval;
                 }
             }
-            if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
+            if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && eval >= beta {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
