@@ -110,7 +110,7 @@ const COMBO_MARGIN: i32 = RFP_MARGIN;
 /// index on, and re-searched at full depth if they beat alpha.
 const ROOT_LMR_MIN_INDEX: usize = 6;
 /// Moves kept on a board an action creating a timeline activates (`future_parts`).
-const ACTIVATED_MOVES: usize = 6;
+const ACTIVATED_MOVES: usize = 4;
 /// Mate-threat extensions (a pass gets mated) along one line, at most.
 const THREAT_EXT_MAX: u8 = 2;
 /// Ordering weight of such a move: its score divided by this (a tie-break).
