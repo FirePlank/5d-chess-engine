@@ -3481,7 +3481,8 @@ impl AlphaBeta {
             }
             // (The gains of many boards are summed: kept within the evaluation range, never a
             // mate score.)
-            let resolved = (stand + gain).clamp(-EVAL_MAX, EVAL_MAX);
+            // (Five quarters: the gains miss the follow-up captures the side to move gets.)
+            let resolved = (stand + gain * 5 / 4).clamp(-EVAL_MAX, EVAL_MAX);
             // At the first level, a checking sacrifice by time travel (an f7/f2 sac) is searched
             // with the evasions that answer it: such an attack at the horizon is invisible to
             // the static evaluation and the capture gains.
