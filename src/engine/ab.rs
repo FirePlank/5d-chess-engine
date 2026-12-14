@@ -217,8 +217,6 @@ const RFP_MARGIN: i32 = 250;
 const NMP_MIN_DEPTH: i32 = 2;
 const NMP_R: i32 = 2;
 const NMP_DIV: i32 = 4;
-/// Null move: a ply more reduction per this much static eval past beta (Stockfish's ~237).
-const NMP_EVAL_DIV: i32 = 3200;
 const DEFAULT_HASH_MB: usize = 64;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
@@ -3996,7 +3994,7 @@ impl AlphaBeta {
                 }
             }
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
-                let r = NMP_R + depth / NMP_DIV + ((self.static_eval(s) - beta) / NMP_EVAL_DIV).clamp(0, 3); // the further past beta, the deeper the cut (Stockfish)
+                let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
                 self.prior_quiet[ply].clear();
