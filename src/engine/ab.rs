@@ -205,9 +205,6 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 const RFP_DEPTH: i32 = 2;
 /// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
 const PROBCUT_MARGIN: i32 = 2500;
-/// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
-const FUT_BASE: i32 = 600;
-const FUT_PER_PLY: i32 = 1500;
 const RFP_MARGIN: i32 = 250;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
 /// eval is at least beta, search the pass with depth reduced by NMP_R + depth / NMP_DIV.
@@ -4266,13 +4263,6 @@ impl AlphaBeta {
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
-        // Futility of quiet actions (Stockfish): the node's static evaluation, out of check at
-        // non-PV nodes, and the margin's timeline scale (as reverse futility's).
-        let fut_eval = if !pv && !node_check && !excl_node { Some(self.static_eval(s)) } else { None };
-        let fut_tl = {
-            let (amin, amax) = s.get_active_range();
-            (amax - amin + 1).max(3)
-        };
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
         let outcome: Option<i32> = 'search: {
@@ -4472,21 +4462,6 @@ impl AlphaBeta {
                         s.unmake(mark);
                         skipped = true;
                         continue;
-                    }
-                    // Futile: a quiet action whose static evaluation plus a margin growing with its
-                    // reduced depth cannot reach alpha (Stockfish's margins in this evaluation's
-                    // units). The node's best is raised to the futility value, so a fail-low
-                    // still bounds it.
-                    if let Some(e) = fut_eval
-                        && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) {
-                        let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
-                        let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3;
-                        if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
-                            s.unmake(mark);
-                            best = best.max(fut);
-                            all_proven = false;
-                            continue;
-                        }
                     }
                     let mut v;
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
