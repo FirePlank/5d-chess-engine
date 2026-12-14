@@ -3,12 +3,19 @@
 //! (`TimePlan::free`) and spends base time on top.
 
 use super::Limits;
+use crate::core::state::State;
 
 /// Charged per action for process and protocol latency (ms).
 const MOVE_OVERHEAD: u64 = 20;
 /// Own actions expected to remain. 5D games are short: self-play games end after a median of
 /// 38 actions (19 per side) and only one in ten lasts past 34 per side.
 const MOVES_TO_GO: u64 = 24;
+/// Fewer own actions remain the further a game has gone (10+0.1 SPRT games, own actions after
+/// the opening: 24 left at the start, a median 13 at the 20th, 9.5 at the 30th), while a fixed
+/// horizon left the loser a median fifth of its clock unused at the end and never flagged:
+/// from turn `MTG_FALL_FROM` the horizon falls by one action per two turns, to `MTG_MIN`.
+const MTG_FALL_FROM: i32 = 4;
+const MTG_MIN: u64 = 14;
 /// Own actions the base time is spread over on a delay clock: every later action also gets
 /// its delay, so running the base low costs much less than on a plain clock.
 const DELAY_MOVES_TO_GO: u64 = 16;
@@ -32,8 +39,9 @@ pub struct TimePlan {
 
 impl TimePlan {
     /// `boards`: boards the side to move must play this action. `timelines`: active
-    /// timelines at the root (for `Limits::delay_per_timeline`).
-    pub fn new(limits: &Limits, boards: usize, timelines: usize) -> Option<TimePlan> {
+    /// timelines at the root (for `Limits::delay_per_timeline`). `turn`: how far the game has
+    /// gone (`furthest_turn`), which shortens a plain clock's horizon (`MTG_FALL_FROM`).
+    pub fn new(limits: &Limits, boards: usize, timelines: usize, turn: i32) -> Option<TimePlan> {
         if let Some(mt) = limits.movetime {
             return Some(TimePlan { optimum: mt, maximum: mt, clock: false, free: 0 });
         }
@@ -46,8 +54,9 @@ impl TimePlan {
         if delay > 0 {
             return Some(Self::with_delay(remaining, inc, delay, scale));
         }
-        let left = (remaining + inc * (MOVES_TO_GO - 1)).saturating_sub(MOVE_OVERHEAD * (MOVES_TO_GO + 2)).max(1);
-        let mut optimum = (left as f64 * scale / MOVES_TO_GO as f64) as u64;
+        let mtg = MOVES_TO_GO.saturating_sub((turn - MTG_FALL_FROM).max(0) as u64 / 2).max(MTG_MIN);
+        let left = (remaining + inc * (mtg - 1)).saturating_sub(MOVE_OVERHEAD * (mtg + 2)).max(1);
+        let mut optimum = (left as f64 * scale / mtg as f64) as u64;
         let mut maximum = (optimum * 4).min((remaining / 3).saturating_sub(MOVE_OVERHEAD));
         if inc > 0 && remaining < inc * LOW_CLOCK_INCS {
             // Live on the increment instead of draining the last of the clock.
@@ -86,6 +95,13 @@ impl TimePlan {
     }
 }
 
+/// How far a game has gone: the latest turn of any timeline (unlike the present, a travel
+/// back never lowers it).
+pub fn furthest_turn(s: &State) -> i32 {
+    let (lmin, lmax) = s.get_lines_range();
+    (lmin..=lmax).map(|l| s.get_timeline_end(l).0).max().unwrap_or(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,19 +113,19 @@ mod tests {
     #[test]
     fn tiny_base_uses_the_delay() {
         // 1 s on the clock and a 3 s delay (one timeline): ~95% of the delay is used.
-        let p = TimePlan::new(&delay_clock(1000, 0, 3000), 1, 1).unwrap();
+        let p = TimePlan::new(&delay_clock(1000, 0, 3000), 1, 1, 1).unwrap();
         assert!(p.free >= 2850 && p.free < 3000, "{:?}", p);
         assert!(p.target(0.6, 0.6) >= 2850.0);
         assert!(p.maximum <= 3000 + 1000 - 120, "{:?}", p);
         // Nothing left on the clock at all.
-        let p = TimePlan::new(&delay_clock(0, 3000, 0), 1, 1).unwrap();
+        let p = TimePlan::new(&delay_clock(0, 3000, 0), 1, 1, 1).unwrap();
         assert!(p.free >= 2850 && p.maximum < 3000, "{:?}", p);
     }
 
     #[test]
     fn timelines_scale_the_delay() {
-        let one = TimePlan::new(&delay_clock(300_000, 0, 3000), 1, 1).unwrap();
-        let ten = TimePlan::new(&delay_clock(300_000, 0, 3000), 1, 10).unwrap();
+        let one = TimePlan::new(&delay_clock(300_000, 0, 3000), 1, 1, 1).unwrap();
+        let ten = TimePlan::new(&delay_clock(300_000, 0, 3000), 1, 10, 1).unwrap();
         assert!(ten.free >= 28_500 && ten.free < 30_000, "{:?}", ten);
         assert!(ten.optimum >= ten.free + (one.optimum - one.free), "{:?} {:?}", one, ten);
         assert!(ten.target(0.6, 0.6) >= 28_500.0);
@@ -122,7 +138,7 @@ mod tests {
         for left in [0, 50, 500, 2000, 10_000, 60_000, 300_000] {
             for (d, t, tl) in [(0, 3000, 1), (0, 3000, 10), (1000, 0, 1), (500, 500, 3), (10, 0, 1)] {
                 for boards in [1, 4] {
-                    let p = TimePlan::new(&delay_clock(left, d, t), boards, tl).unwrap();
+                    let p = TimePlan::new(&delay_clock(left, d, t), boards, tl, 1).unwrap();
                     let delay = d + t * tl as u64;
                     assert!(p.maximum <= (delay + left).max(5), "{} {} {:?}", left, delay, p);
                     assert!(delay < 100 || p.maximum + delay / 25 <= delay + left, "{} {} {:?}", left, delay, p);
@@ -136,11 +152,11 @@ mod tests {
     #[test]
     fn no_delay_is_unchanged() {
         let l = Limits { time_left: Some(10_000), increment: Some(100), ..Default::default() };
-        let p = TimePlan::new(&l, 1, 5).unwrap();
+        let p = TimePlan::new(&l, 1, 5, 1).unwrap();
         assert_eq!(p.free, 0);
         let left = 10_000 + 100 * 23 - 20 * 26;
         assert_eq!(p.optimum, left / 24);
         let l = Limits { time_left: Some(10_000), delay: Some(0), delay_per_timeline: Some(0), ..Default::default() };
-        assert_eq!(TimePlan::new(&l, 1, 5).unwrap().free, 0);
+        assert_eq!(TimePlan::new(&l, 1, 5, 1).unwrap().free, 0);
     }
 }
