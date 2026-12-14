@@ -79,7 +79,7 @@ const QCAP_LAST: usize = 2;
 const GAIN_MEMO_BITS: u32 = 12;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
 /// travel): actions looked at in node order, and searched.
-const QT_GEN: usize = 12;
+const QT_GEN: usize = 8;
 const QT_CAP: usize = 1;
 /// Ordering bonus of a quiet move of a piece the null move's refutation captures.
 const NULL_THREAT_ESCAPE: i32 = 2000;
