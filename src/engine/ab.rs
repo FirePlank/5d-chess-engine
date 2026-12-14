@@ -203,6 +203,8 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// Reverse futility pruning: at non-PV nodes up to this depth, return the static eval when
 /// it beats beta by RFP_MARGIN per ply.
 const RFP_DEPTH: i32 = 2;
+/// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
+const PROBCUT_MARGIN: i32 = 2500;
 const RFP_MARGIN: i32 = 250;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
 /// eval is at least beta, search the pass with depth reduced by NMP_R + depth / NMP_DIV.
@@ -3993,6 +3995,29 @@ impl AlphaBeta {
                     return if v > MATE - 1000 { beta } else { v };
                 }
                 threat = v < -(MATE - 1000);
+            }
+            // ProbCut (Stockfish): the TT's capture, searched four plies shallower, beating beta
+            // by a wide margin cuts here (unless a TT entry almost as deep already says it
+            // doesn't). The margin is Stockfish's in this evaluation's scale.
+            if depth >= 4 && !threat
+                && let Some(ta) = tt_action.clone() && Self::is_tactical(s, &ta) {
+                let pb = beta + PROBCUT_MARGIN;
+                let known_low = self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && mate_from_tt(e.score, ply) < pb).unwrap_or(false);
+                if !known_low && pb < MATE - 1000 {
+                    self.prev_keys[ply] = remembered_key(s, &ta);
+                    self.note_prior(s, &ta, ply, self.prev_keys[ply] != NO_KEY);
+                    if let Some(mark) = Self::make_checked(s, &ta) {
+                        let v = -self.negamax(s, depth - 4, ply + 1, -pb, -pb + 1, false);
+                        s.unmake(mark);
+                        if self.aborted {
+                            return 0;
+                        }
+                        if v >= pb && v < MATE - 1000 {
+                            self.proven = false;
+                            return v - PROBCUT_MARGIN;
+                        }
+                    }
+                }
             }
         }
         let depth = if threat && self.threat_ext[..ply].iter().sum::<u8>() < THREAT_EXT_MAX {
