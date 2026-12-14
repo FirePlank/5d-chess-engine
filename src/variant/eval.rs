@@ -115,7 +115,7 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
 }
 
 /// The default timeline weights (slot, board to move), in centipawns.
-const TL_WEIGHTS: (i32, i32) = (1000, 150);
+const TL_WEIGHTS: (i32, i32) = (1000, 0);
 
 thread_local! {
     static TW: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };

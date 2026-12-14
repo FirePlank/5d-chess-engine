@@ -952,7 +952,14 @@ impl Pos {
         if kind(mv) == P && g.promo[s][m.ts as usize] {
             mv = (mv & !15) | Q;
         }
-        let cap = if m.ep != NO_SQ { self.board_at(m.tl, m.tv).unwrap().sq[m.ep as usize] } else { self.board_at(m.tl, m.tv).unwrap().sq[m.ts as usize] };
+        // Castling never captures (on a small board the king's square may be its own rook's).
+        let cap = if m.rook_from != NO_SQ {
+            0
+        } else if m.ep != NO_SQ {
+            self.board_at(m.tl, m.tv).unwrap().sq[m.ep as usize]
+        } else {
+            self.board_at(m.tl, m.tv).unwrap().sq[m.ts as usize]
+        };
         let last_l;
         let mut kills = 0u8; // Atomic: seats whose kings the blast killed (a bit each)
         if m.same_board() {
@@ -969,7 +976,9 @@ impl Pos {
             nb.set(m.ts as usize, mv);
             last_l = m.fl;
             if RU::ATOMIC && cap != 0 {
-                kills = self.explode(&mut nb, m, false);
+                // The shield: a capture on a young timeline's first board spares kings.
+                let spare = self.young_spares && self.spares_kings(m);
+                kills = self.explode(&mut nb, m, spare);
             }
             self.append(m.fl, nb, &mut u);
         } else {
