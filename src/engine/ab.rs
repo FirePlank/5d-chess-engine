@@ -204,6 +204,8 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// it beats beta by RFP_MARGIN per ply.
 const RFP_DEPTH: i32 = 2;
 /// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
+/// Small ProbCut: the margin above beta of a shallower TT lower bound that cuts.
+const SMALL_PROBCUT: i32 = 4000;
 const PROBCUT_MARGIN: i32 = 2500;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 600;
@@ -3902,6 +3904,12 @@ impl AlphaBeta {
                     let cutter = (sc >= beta && !e.action.is_empty()).then(|| e.action.clone());
                     return Ok((sc, e.proven, cutter));
                 }
+            }
+            // Small ProbCut (Stockfish): a lower bound up to four plies shallower, far above
+            // beta, cuts too (no mate scores either side).
+            if !pv && trusted && !excl_node && e.bound == Bound::Lower && e.depth as i32 >= depth - 4
+                && sc >= beta + SMALL_PROBCUT && sc.abs() < MATE - 1000 && beta.abs() < MATE - 1000 {
+                return Ok((beta + SMALL_PROBCUT, false, None));
             }
             Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv))
         });
