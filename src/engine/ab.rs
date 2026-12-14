@@ -3501,34 +3501,6 @@ impl AlphaBeta {
         v
     }
 
-    /// The side to move's pending capture gains, summed over the present boards. Moves on
-    /// different boards don't interact (barring jumps between boards), so the pending captures
-    /// resolve board by board and their gains add up.
-    fn capture_gains(&mut self, s: &State) -> i32 {
-        let present = s.get_present();
-        let height = s.get_board_size().1;
-        let (amin, amax) = s.get_active_range();
-        let mut gain = 0;
-        for l in amin..=amax {
-            let (t, c) = s.get_timeline_end(l);
-            if (t, c) == present {
-                let b = s.board(l, t, c);
-                // (The key's `l` slot holds the board height: promotions depend on it.)
-                let k = crate::core::multiverse::board_key(height, c as i32, b) | 1;
-                let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
-                gain += match self.gain_memo[i] {
-                    (key, g) if key == k => g,
-                    _ => {
-                        let g = super::local::capture_gain(b, c, height, &self.local_vals);
-                        self.gain_memo[i] = (k, g);
-                        g
-                    }
-                };
-            }
-        }
-        gain
-    }
-
     fn qsearch_inner(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
         self.nodes += 1;
         self.pv_clear(ply);
@@ -3543,8 +3515,7 @@ impl AlphaBeta {
         // Royal captures are threatened: standing pat is unsound, so search evasions (the
         // static evaluation only matters at the depth limit).
         if in_check && leaf {
-            // As the stand-pat below: capturing the checker is often the answer.
-            return (self.static_eval(s) + self.capture_gains(s) * 5 / 4).clamp(-EVAL_MAX, EVAL_MAX);
+            return self.static_eval(s);
         }
         if !in_check {
             let stand = self.static_eval(s);
@@ -3552,7 +3523,30 @@ impl AlphaBeta {
                 return stand;
             }
             alpha = alpha.max(stand);
-            let gain = self.capture_gains(s);
+            // Moves on different boards don't interact (barring jumps between boards), so
+            // the pending captures resolve board by board and their gains add up.
+            let present = s.get_present();
+            let height = s.get_board_size().1;
+            let (amin, amax) = s.get_active_range();
+            let mut gain = 0;
+            for l in amin..=amax {
+                let (t, c) = s.get_timeline_end(l);
+                if (t, c) == present {
+                    let b = s.board(l, t, c);
+                    gain += {
+                    // (The key's `l` slot holds the board height: promotions depend on it.)
+                    let k = crate::core::multiverse::board_key(height, c as i32, b) | 1;
+                    let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
+                    match self.gain_memo[i] {
+                        (key, g) if key == k => g,
+                        _ => {
+                            let g = super::local::capture_gain(b, c, height, &self.local_vals);
+                            self.gain_memo[i] = (k, g);
+                            g
+                        }
+                    } };
+                }
+            }
             // (The gains of many boards are summed: kept within the evaluation range, never a
             // mate score.)
             // (Five quarters: the gains miss the follow-up captures the side to move gets.)
