@@ -75,6 +75,8 @@ const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
 const QCAP: usize = 3;
 const QCAP_LAST: usize = 2;
+/// Subtracted from the evaluation of a position in check at quiescence's depth limit.
+const CHECK_LEAF_PENALTY: i32 = 150;
 /// Slots of `AlphaBeta::gain_memo`, log2.
 const GAIN_MEMO_BITS: u32 = 12;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
@@ -3518,7 +3520,9 @@ impl AlphaBeta {
         // Royal captures are threatened: standing pat is unsound, so search evasions (the
         // static evaluation only matters at the depth limit).
         if in_check && leaf {
-            return self.static_eval(s);
+            // In check at the horizon: worse than the evaluation says (no stand-pat, and the
+            // check is often the start of a forcing line the horizon cuts off).
+            return (self.static_eval(s) - CHECK_LEAF_PENALTY).max(-EVAL_MAX);
         }
         if !in_check {
             let stand = self.static_eval(s);
