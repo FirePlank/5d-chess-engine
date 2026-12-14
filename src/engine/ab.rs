@@ -5381,7 +5381,7 @@ impl AlphaBeta {
             }
         }
         let start = Instant::now();
-        let plan = TimePlan::new(limits, Self::mandatory_boards(root), root.active_timelines(), super::time::furthest_turn(root));
+        let plan = TimePlan::new(limits, Self::mandatory_boards(root), root.active_timelines());
         let deadline = plan.as_ref().map(|p| start + Duration::from_millis(p.maximum.saturating_sub(5).max(1)));
         self.begin_search(stop, limits.nodes, deadline);
         // Enumerating actions stops at the deadline or when told to stop (see `interrupted`).
