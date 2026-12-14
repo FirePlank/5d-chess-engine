@@ -4405,6 +4405,14 @@ impl AlphaBeta {
                         (!caps.is_empty()).then(|| caps.iter().sum::<i32>() / caps.len() as i32)
                     };
                     let bad_capture = !reducible && !pv && cap_stat.is_some_and(|c| c < -CAP_LMR);
+                    // The victims' values in the evaluation's units (capture futility below).
+                    let cap_vals: i32 = if cap_stat.is_some() && fut_eval.is_some() {
+                        let lone = { let (amin, amax) = s.get_active_range(); amin == amax } && s.get_board_size() == (8, 8);
+                        let vals = if lone { &self.local_vals1 } else { &self.local_vals };
+                        act.iter().map(|m| { let v = mover_victim(s, m).1; if v == NO_PIECE { 0 } else { vals[v as usize] } }).sum()
+                    } else {
+                        0
+                    };
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4481,6 +4489,20 @@ impl AlphaBeta {
                         && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) {
                         let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3;
+                        if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                            s.unmake(mark);
+                            best = best.max(fut);
+                            all_proven = false;
+                            continue;
+                        }
+                    }
+                    // Futile capture (Stockfish): the static evaluation plus the victims' values (in
+                    // the evaluation's units, as the capture gains') and a margin growing with depth
+                    // cannot reach alpha. (The December test added SEE values, about a fifth of
+                    // these, and lost -55.)
+                    if let Some(e) = fut_eval
+                        && cap_stat.is_some() && !pv && !pressure && !threat && searched >= 1 && best > -(MATE - 1000) {
+                        let fut = e + cap_vals + (FUT_BASE + FUT_PER_PLY * depth) * fut_tl / 3;
                         if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                             s.unmake(mark);
                             best = best.max(fut);
