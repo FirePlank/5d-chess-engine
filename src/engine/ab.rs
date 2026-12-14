@@ -3559,15 +3559,7 @@ impl AlphaBeta {
             // mate score.)
             // (Five quarters: the gains miss the follow-up captures the side to move gets.)
             // (Three halves with several timelines: their leaves' searches credit the gains more.)
-            // By active timelines, as measured against searches from these leaves: two
-            // timelines credit the gains most, five or more about as one.
-            let scaled = match amax - amin + 1 {
-                _ if lone => gain * 5 / 4,
-                2 => gain * 2,
-                3 | 4 => gain * 3 / 2,
-                _ => gain * 5 / 4,
-            };
-            let resolved = (stand + scaled).clamp(-EVAL_MAX, EVAL_MAX);
+            let resolved = (stand + if lone { gain * 5 / 4 } else { gain * 3 / 2 }).clamp(-EVAL_MAX, EVAL_MAX);
             // At the first level, a checking sacrifice by time travel (an f7/f2 sac) is searched
             // with the evasions that answer it: such an attack at the horizon is invisible to
             // the static evaluation and the capture gains.
