@@ -383,6 +383,8 @@ const DEFENCE_STEPS: u32 = 64;
 /// The clock's instability factor where most root actions are mated but not the best.
 /// The clock's instability factor when the root is in check at two moves in a row.
 const CHECK_STREAK_TIME: f64 = 1.3;
+/// The clock's instability factor while the best root action creates a timeline.
+const BRANCH_TIME: f64 = 1.2;
 
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
@@ -5940,6 +5942,15 @@ impl AlphaBeta {
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
                 let instability = if narrow { instability * NARROW_TIME } else { instability };
                 let instability = if check_streak { instability * CHECK_STREAK_TIME } else { instability };
+                // The best action branches (travels to a board that is not its timeline's
+                // playable end, or to one an earlier move of the action left): a new timeline
+                // changes the present and every board's threats, a volatile choice that is hard
+                // to take back, worth more time while it stays best.
+                let player = root.get_present().1;
+                let branches = best.iter().enumerate().any(|(i, m)| {
+                    root.get_timeline_end(m.to.l()) != (m.to.t(), player) || best[..i].iter().any(|p| p.from.l() == m.to.l())
+                });
+                let instability = if branches { instability * BRANCH_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.

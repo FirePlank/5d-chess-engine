@@ -82,10 +82,16 @@ pub fn hex_start() -> Pos {
 }
 
 pub fn start(kind: Kind) -> Pos {
-    match kind {
+    let mut p = match kind {
         Kind::Hex => hex_start(),
         _ => classic_start(),
-    }
+    };
+    // VYOUNG=1: Atomic's proposed shield rule (a capture on a new timeline's first board spares
+    // kings), for testing it.
+    p.young_spares = std::env::var("VYOUNG").is_ok();
+    // The site's Atomic: the plus-shaped blast (VBLAST3=1: the old 3x3 blast).
+    p.plus_blast = std::env::var("VBLAST3").is_err();
+    p
 }
 
 struct Rng(u64);
@@ -237,18 +243,29 @@ pub fn play_game<RU: Rules>(start: &Pos, players: [Player; 2], seed: u64, max_tu
 /// turn was or was not found.
 pub fn vthink_cli(args: &[String]) {
     let kind = Kind::parse(&args[0]).expect("variant");
-    let text = std::fs::read_to_string(&args[1]).expect("state file");
     let nodes: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(40000);
-    let j = crate::web::json::Json::parse(&text).expect("json");
-    let p = super::parse_state(&j).expect("state");
+    // "start": the variant's start position; VTW=slot,move sets the eval's timeline weights.
+    let p = if args[1] == "start" {
+        start(kind)
+    } else {
+        let text = std::fs::read_to_string(&args[1]).expect("state file");
+        let j = crate::web::json::Json::parse(&text).expect("json");
+        super::parse_state(&j).expect("state")
+    };
+    if let Ok(w) = std::env::var("VTW") {
+        let v: Vec<i32> = w.split(',').filter_map(|x| x.parse().ok()).collect();
+        super::eval::set_tl_weights(Some((v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0))));
+    }
     with_rules!(kind, RU, {
         let mover = p.to_move();
         eprintln!("lines {} present {} mover {} must {:?} check {}", p.line_ids().count(), p.present_v(), mover, p.must(mover), p.in_check::<RU>(mover));
         let mut s = Search::<RU>::new(p.clone(), 16);
         let t = s.think(&Limits { depth: 64, nodes, movetime: Some(Duration::from_secs(60)), level: 8, multipv: 1 }, &mut |it| eprintln!("depth {} score {} nodes {}", it.depth, it.lines[0].0, it.nodes));
         eprintln!("turn {} steps, score {}, depth {}, nodes {}, pv {}", t.turn.len(), t.score, t.depth, t.nodes, t.pv.len());
-        for st in &t.pv {
-            eprintln!("  pv {st:?}");
+        if std::env::var("VPV").is_ok() {
+            for st in &t.pv {
+                eprintln!("  pv {st:?}");
+            }
         }
         let mut s2 = Search::<RU>::new(p.clone(), 4);
         eprintln!("legal_path cut: {:?}", s2.debug_legal(true));

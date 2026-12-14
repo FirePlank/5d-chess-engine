@@ -372,6 +372,13 @@ pub struct Pos {
     pub pending: Vec<(i32, i32)>,
     /// Atomic: a branching capture spares kings (games from 2026-12-13 on).
     pub branch_spares: bool,
+    /// Atomic (proposed shield rule): a capture on a created timeline's first board spares kings.
+    pub young_spares: bool,
+    /// Atomic: the blast is a plus (the capture square and its 4 orthogonal neighbours), not 3x3.
+    pub plus_blast: bool,
+    /// Games created before kings taken on inactive timelines counted at once: such a loss waits
+    /// ("sleeping") until its timeline is active. Off: a king taken anywhere ends the game.
+    pub royals_sleep: bool,
     pub hash: u64,
 }
 
@@ -465,6 +472,9 @@ impl Pos {
             sleeping: Vec::new(),
             pending: Vec::new(),
             branch_spares: true,
+            young_spares: false,
+            plus_blast: false,
+            royals_sleep: false,
             hash: 0,
         };
         for (l, start, creator, mut boards) in lines {
@@ -786,6 +796,14 @@ impl Pos {
         self.line_end(m.tl) != m.tv
     }
 
+    /// Atomic: whether capture `m`'s blast spares kings (and it may not take one): it branches,
+    /// or (the shield rule) it lands on the first board of a timeline a move created.
+    #[inline]
+    pub fn spares_kings(&self, m: &Move) -> bool {
+        (self.branch_spares && self.branches(m))
+            || (self.young_spares && self.line(m.tl).is_some_and(|l| l.creator >= 0 && l.start == m.tv))
+    }
+
     /// The variant's filter (the ruleset's `filterMove`): Atomic's kings never capture, and no
     /// capture may blow up the mover's own king.
     #[inline]
@@ -797,7 +815,7 @@ impl Pos {
         if kind(pc) == K {
             return false;
         }
-        if self.branch_spares && self.branches(m) {
+        if self.spares_kings(m) {
             return kind(m.cap) != K;
         }
         let g = &*self.geo;
@@ -805,7 +823,7 @@ impl Pos {
         let (x2, y2) = g.xy(m.ts as usize);
         for dx in -1..=1 {
             for dy in -1..=1 {
-                if (dx == 0 && dy == 0) || !g.on_xy(x2 + dx, y2 + dy) {
+                if (dx == 0 && dy == 0) || !g.on_xy(x2 + dx, y2 + dy) || (self.plus_blast && dx != 0 && dy != 0) {
                     continue;
                 }
                 let q = target.sq[g.idx(x2 + dx, y2 + dy)];
@@ -941,7 +959,14 @@ impl Pos {
         if kind(mv) == P && g.promo[s][m.ts as usize] {
             mv = (mv & !15) | Q;
         }
-        let cap = if m.ep != NO_SQ { self.board_at(m.tl, m.tv).unwrap().sq[m.ep as usize] } else { self.board_at(m.tl, m.tv).unwrap().sq[m.ts as usize] };
+        // Castling never captures (on a small board the king's square may be its own rook's).
+        let cap = if m.rook_from != NO_SQ {
+            0
+        } else if m.ep != NO_SQ {
+            self.board_at(m.tl, m.tv).unwrap().sq[m.ep as usize]
+        } else {
+            self.board_at(m.tl, m.tv).unwrap().sq[m.ts as usize]
+        };
         let last_l;
         let mut kills = 0u8; // Atomic: seats whose kings the blast killed (a bit each)
         if m.same_board() {
@@ -958,7 +983,9 @@ impl Pos {
             nb.set(m.ts as usize, mv);
             last_l = m.fl;
             if RU::ATOMIC && cap != 0 {
-                kills = self.explode(&mut nb, m, false);
+                // The shield: a capture on a young timeline's first board spares kings.
+                let spare = self.young_spares && self.spares_kings(m);
+                kills = self.explode(&mut nb, m, spare);
             }
             self.append(m.fl, nb, &mut u);
         } else {
@@ -971,7 +998,8 @@ impl Pos {
             if on_end {
                 last_l = m.tl;
                 if RU::ATOMIC && cap != 0 {
-                    kills = self.explode(&mut arr, m, false);
+                    let spare = self.young_spares && self.spares_kings(m);
+                    kills = self.explode(&mut arr, m, spare);
                 }
                 self.append(m.tl, arr, &mut u);
             } else {
@@ -1023,12 +1051,13 @@ impl Pos {
     /// capture square and its neighbours lose every piece but neighbouring pawns; a branching
     /// capture (`spare`) spares kings. Returns the seats whose kings died (a bit each).
     fn explode(&self, b: &mut Board, m: &Move, spare: bool) -> u8 {
+        let plus = self.plus_blast;
         let g = &*self.geo;
         let (x, y) = g.xy(m.ts as usize);
         let mut kills = 0u8;
         for dx in -1..=1 {
             for dy in -1..=1 {
-                if !g.on_xy(x + dx, y + dy) {
+                if !g.on_xy(x + dx, y + dy) || (plus && dx != 0 && dy != 0) {
                     continue;
                 }
                 let i = g.idx(x + dx, y + dy);
@@ -1052,7 +1081,7 @@ impl Pos {
             return;
         }
         if let Some(l) = l {
-            if !self.is_active(l) {
+            if self.royals_sleep && !self.is_active(l) {
                 self.sleeping.push(Sleep { seat: s as u8, by: by as u8, l });
                 return;
             }
@@ -1084,7 +1113,7 @@ impl Pos {
         if !self.alive[cs] {
             return;
         }
-        if !self.is_active(l) {
+        if self.royals_sleep && !self.is_active(l) {
             self.sleeping.push(Sleep { seat: cs as u8, by: s as u8, l });
             return;
         }
@@ -1406,3 +1435,4 @@ pub enum Legal {
 
 /// The core's SEARCH_BUDGET: past it a legal turn is assumed.
 pub const LEGAL_BUDGET: usize = 40000;
+

@@ -115,7 +115,7 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
 }
 
 /// The default timeline weights (slot, board to move), in centipawns.
-const TL_WEIGHTS: (i32, i32) = (1000, 150);
+const TL_WEIGHTS: (i32, i32) = (500, 0);
 
 thread_local! {
     static TW: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
@@ -247,12 +247,12 @@ pub fn atomic_gain<RU: Rules>(p: &Pos, m: &Move, vals: &[i32; 16]) -> i32 {
     let pc = src.sq[m.fs as usize];
     let s = seat(pc);
     let tb = p.board_at(m.tl, m.tv).unwrap();
-    let spare = p.branch_spares && p.branches(m);
+    let spare = p.spares_kings(m);
     let mut gain = order_value(vals, m.cap) - order_value(vals, pc);
     let (x, y) = g.xy(m.ts as usize);
     for dx in -1..=1 {
         for dy in -1..=1 {
-            if (dx == 0 && dy == 0) || !g.on_xy(x + dx, y + dy) {
+            if (dx == 0 && dy == 0) || !g.on_xy(x + dx, y + dy) || (p.plus_blast && dx != 0 && dy != 0) {
                 continue;
             }
             let j = g.idx(x + dx, y + dy);

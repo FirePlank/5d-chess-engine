@@ -179,6 +179,9 @@ pub fn parse_state(j: &Json) -> Result<Pos, String> {
     }
     let mut p = Pos::new(geo, j.get("even").bool().unwrap_or(false), lines);
     p.branch_spares = j.get("branchSpares").bool().unwrap_or(true);
+    p.young_spares = j.get("youngSpares").bool().unwrap_or(false);
+    p.plus_blast = j.get("plusBlast").bool().unwrap_or(false);
+    p.royals_sleep = j.get("royalsSleep").bool().unwrap_or(false);
     let alive = j.get("alive").arr();
     for s in 0..2 {
         p.alive[s] = alive.get(s).and_then(|a| a.bool()).unwrap_or(true);
@@ -224,6 +227,9 @@ pub fn state_json(p: &Pos) -> Json {
         ("promo", Json::Arr(vec![mask_str(&g.promo[0], n).into(), mask_str(&g.promo[1], n).into()])),
         ("home", Json::Arr(vec![mask_str(&g.home[0], n).into(), mask_str(&g.home[1], n).into()])),
         ("branchSpares", p.branch_spares),
+        ("youngSpares", p.young_spares),
+        ("plusBlast", p.plus_blast),
+        ("royalsSleep", p.royals_sleep),
         ("lines", Json::Arr(lines)),
         ("alive", Json::Arr(vec![p.alive[0].into(), p.alive[1].into()])),
         ("over", over),
@@ -329,6 +335,45 @@ pub fn perft<RU: Rules>(p: &mut Pos, s: usize, depth: u32) -> u64 {
     n
 }
 
+/// Debugging: perft that checks every undo gives the position back (state and hash).
+fn undo_check<RU: Rules>(p: &mut Pos, s: usize, depth: u32) -> Option<(Vec<Json>, Json, Json)> {
+    if depth == 0 || p.over.is_some() {
+        return None;
+    }
+    let (st, sub) = steps::<RU>(p, s);
+    let before = state_json(p);
+    let h = p.hash;
+    for x in &st {
+        let rec = step_json(p, x);
+        let u = play_step::<RU>(p, x);
+        let deeper = undo_check::<RU>(p, s, depth - 1);
+        p.undo(u);
+        if let Some((mut path, b, a)) = deeper {
+            path.insert(0, rec);
+            return Some((path, b, a));
+        }
+        let after = state_json(p);
+        if after.to_string() != before.to_string() || p.hash != h {
+            return Some((vec![rec], before, after));
+        }
+    }
+    if sub {
+        let u = p.begin_turn::<RU>();
+        let next = if p.over.is_some() { s } else { p.to_move() };
+        let deeper = undo_check::<RU>(p, next, depth - 1);
+        p.undo(u);
+        if let Some((mut path, b, a)) = deeper {
+            path.insert(0, Json::from("submit"));
+            return Some((path, b, a));
+        }
+        let after = state_json(p);
+        if after.to_string() != before.to_string() || p.hash != h {
+            return Some((vec![Json::from("submit")], before, after));
+        }
+    }
+    None
+}
+
 /// The rules commands of the JSON API (`vmoves`, `vplay`, `vperft`, `vsearch`).
 pub fn command(cmd: &str, j: &Json, info: &mut dyn FnMut(&str)) -> Result<Json, String> {
     let kind = Kind::parse(j.get("variant").str().unwrap_or("")).ok_or("unknown variant")?;
@@ -371,6 +416,13 @@ fn command_for<RU: Rules>(cmd: &str, j: &Json, p: &mut Pos, info: &mut dyn FnMut
         }
         "vperft" => {
             let d = j.get("depth").int().unwrap_or(1).max(0) as u32;
+            if j.get("check").bool() == Some(true) {
+                // Debugging: the first step whose undo does not give the position back.
+                return Ok(match undo_check::<RU>(p, seat, d) {
+                    Some((path, before, after)) => obj![("path", Json::Arr(path)), ("before", before), ("after", after)],
+                    None => obj![("ok", true)],
+                });
+            }
             Ok(obj![("count", perft::<RU>(p, seat, d) as f64)])
         }
         "vsearch" => search::search_json::<RU>(p, j, info),
