@@ -23,6 +23,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Which root actions a restricted search may play (`AlphaBeta::set_root_require`): every move
+/// of `moves`, and, if `from` is given, one more move from one of its squares.
+#[derive(Clone, Debug, Default)]
+pub struct RootRequire {
+    pub moves: Vec<FullMove>,
+    pub from: Option<Vec<crate::core::vec4::Vec4>>,
+}
+
+impl RootRequire {
+    pub fn allows(&self, act: &MoveSeq) -> bool {
+        self.moves.iter().all(|m| act.iter().any(|a| a == m))
+            && self.from.as_ref().is_none_or(|sq| act.iter().any(|a| !self.moves.contains(a) && sq.contains(&a.from)))
+    }
+}
+
 pub const MATE: i32 = 30000;
 
 /// Diagnostics (`ktools matescan` with MREGION_VERIFY): every region `no_mate_region` returns
@@ -58,11 +73,14 @@ const ROOT_CAP: usize = 1000;
 /// batch holds one action and each next one twice as many, up to this.
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
-const QCAP: usize = 4;
+const QCAP: usize = 3;
+const QCAP_LAST: usize = 2;
+/// Slots of `AlphaBeta::gain_memo`, log2.
+const GAIN_MEMO_BITS: u32 = 12;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
 /// travel): actions looked at in node order, and searched.
 const QT_GEN: usize = 8;
-const QT_CAP: usize = 2;
+const QT_CAP: usize = 1;
 /// Ordering bonus of a quiet move of a piece the null move's refutation captures.
 const NULL_THREAT_ESCAPE: i32 = 2000;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
@@ -116,7 +134,11 @@ const MATE_RECHECK_STEPS: u32 = 4096;
 const MATE_CHUNK_STEPS: u32 = 256;
 /// Escapes found last, replayed (checked for legality) before a new escape search is built:
 /// the replies to a scan's checks are mostly the same few actions.
-const ESCAPE_MEMO: usize = 4;
+const ESCAPE_MEMO: usize = 16;
+/// Hypercuboids `near_escape` searches around one remembered escape.
+const NEAR_ESCAPE_STEPS: u32 = 8;
+/// Remembered escapes `near_escape` searches around before the full escape search, at most.
+const NEAR_ESCAPE_TRIES: usize = 3;
 /// Positions whose escape search result is remembered (see `MateMemo`) before it is cleared.
 const MATE_MEMO_CAP: usize = 1 << 18;
 /// A root action's region (`no_mate_region`) is looked for only when at least two of its axes
@@ -360,6 +382,16 @@ const CHECK_STREAK_TIME: f64 = 1.3;
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
 
+/// SEE pruning of quiet actions: the exchange loss allowed per squared ply of reduced depth,
+/// and at least (see `negamax`).
+const SEE_QUIET: i32 = 30;
+const SEE_QUIET_MIN: i32 = 100;
+
+/// Capture history below which a new capture set is reduced a ply (see `negamax`).
+const CAP_LMR: i32 = 4000;
+/// Capture history per ply of late-move reduction of a repeated capture set.
+const CAP_HIST_LMR_DIV: i32 = 5000;
+
 const NARROW_TIME: f64 = 1.7;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
@@ -506,6 +538,17 @@ impl TtTable {
         None
     }
 
+    /// Store `action` in an entry: a heap block an earlier long action left is freed when this
+    /// one fits inline, or the table's memory grew past Hash by a block per slot that ever held
+    /// a long action (every slot, over a long many-timeline analysis).
+    #[inline]
+    fn set_action(dst: &mut MoveSeq, action: &MoveSeq) {
+        if dst.spilled() && action.len() <= crate::core::action::SEQ_INLINE {
+            *dst = MoveSeq::new();
+        }
+        dst.assign_seq(action);
+    }
+
     fn store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, helper: bool, was_pv: bool) {
         let generation = self.generation.load(Ordering::Relaxed);
         let bucket = self.bucket(key);
@@ -549,7 +592,7 @@ impl TtTable {
         if proof_kept {
         } else if keep {
             e.was_pv |= was_pv;
-            e.action.assign_seq(action);
+            Self::set_action(&mut e.action, action);
             if e.action.spilled() && !self.spilled.load(Ordering::Relaxed) {
                 self.spilled.store(true, Ordering::Relaxed);
             }
@@ -565,7 +608,7 @@ impl TtTable {
             e.helper = helper;
             e.was_pv = was_pv;
             e.score = score;
-            e.action.assign_seq(action);
+            Self::set_action(&mut e.action, action);
             if e.action.spilled() && !self.spilled.load(Ordering::Relaxed) {
                 self.spilled.store(true, Ordering::Relaxed);
             }
@@ -759,8 +802,9 @@ pub struct AlphaBeta {
     excl_key: u64,
     /// The ply right after a null move (no second null move there).
     null_child: usize,
-    /// Quiet actions searched at each ply's node so far (penalized when another one cuts).
-    quiets: Vec<Vec<MoveSeq>>,
+    /// The semimoves of the quiet actions searched at each ply's node so far (penalized when
+    /// another action cuts; see `TriedQuiets`).
+    quiets: Vec<TriedQuiets>,
     /// Capture history (indexed as `history`): how often a capture cut, for ordering captures.
     cap_history: Vec<i32>,
     /// The butterfly history's half for the node being searched: 1 << 17 in check (evasions
@@ -780,8 +824,9 @@ pub struct AlphaBeta {
     pv_flag: Vec<bool>,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
-    /// Tactical actions searched at each ply's node so far (penalized when another one cuts).
-    tacticals: Vec<Vec<MoveSeq>>,
+    /// The capture-history slots of the tactical actions searched at each ply's node so far, with
+    /// how many times (penalized when another one cuts; see `TriedCaptures`).
+    tacticals: Vec<TriedCaptures>,
     /// Per-node buffers, reused down the recursion.
     #[allow(clippy::vec_box)] // popped and pushed per node: moving a pointer, not the buffers
     bufs: Vec<Box<NodeBufs>>,
@@ -791,6 +836,9 @@ pub struct AlphaBeta {
     known_check: Option<bool>,
     /// Static evaluations and in-check status of recently seen positions.
     known: KnownCache,
+    /// `local::capture_gain` of recently seen boards, by `board_key(height, side, board)`
+    /// (direct-mapped; a hit is a full key match).
+    gain_memo: Vec<(u64, i32)>,
     /// The board NNUE that replaces the handcrafted evaluation at full strength (`EvalFile`),
     /// and its board embeddings.
     nnue: Option<Arc<super::nnue::Model>>,
@@ -813,6 +861,8 @@ pub struct AlphaBeta {
     own_book: bool,
     /// Root actions playing any of these moves are not searched (`set_root_exclude`).
     root_exclude: Vec<FullMove>,
+    /// Only root actions this allows are searched (`set_root_require`).
+    root_require: Option<RootRequire>,
     /// How far the search for a checkmate in one goes (`MateVerify`).
     mate_verify: MateVerify,
     /// Hypercuboids an escape search that ran out of `TRAVEL_MATE_STEPS` may go on to (0: none;
@@ -941,6 +991,63 @@ fn check_lines(s: &State) -> Vec<i32> {
         }
     }
     lines
+}
+
+/// Entries a node's tried semimoves or capture slots grow to before duplicates are merged.
+const TRIED_COMPACT: usize = 4096;
+
+/// The semimoves of a node's searched quiet actions, for the malus of a later cutoff. Only
+/// which semimoves were tried counts, so duplicates are merged as the list grows: a node at
+/// high depth (no action cap) can search millions of actions, and keeping each one grew the
+/// list, whose capacity stays, to tens of megabytes per ply and thread. (The length at which
+/// to merge next.)
+#[derive(Clone, Default)]
+struct TriedQuiets(Vec<FullMove>, usize);
+
+impl TriedQuiets {
+    fn push(&mut self, act: &MoveSeq) {
+        self.0.extend_from_slice(act);
+        if self.0.len() >= self.1.max(TRIED_COMPACT) {
+            self.compact();
+            self.1 = 2 * self.0.len();
+        }
+    }
+
+    /// Each semimove once.
+    fn compact(&mut self) {
+        self.0.sort_unstable();
+        self.0.dedup();
+    }
+}
+
+/// Capture-history slots of a node's searched tactical actions, each with how many times
+/// (merged as in `TriedQuiets`).
+#[derive(Clone, Default)]
+struct TriedCaptures(Vec<(usize, u32)>, usize);
+
+impl TriedCaptures {
+    fn push(&mut self, i: usize) {
+        self.0.push((i, 1));
+        if self.0.len() >= self.1.max(TRIED_COMPACT) {
+            self.compact();
+            self.1 = 2 * self.0.len();
+        }
+    }
+
+    /// Merge the entries of the same slot.
+    fn compact(&mut self) {
+        self.0.sort_unstable_by_key(|e| e.0);
+        let mut out = 0;
+        for k in 0..self.0.len() {
+            if out > 0 && self.0[out - 1].0 == self.0[k].0 {
+                self.0[out - 1].1 += self.0[k].1;
+            } else {
+                self.0[out] = self.0[k];
+                out += 1;
+            }
+        }
+        self.0.truncate(out);
+    }
 }
 
 fn mover_victim(s: &State, m: &FullMove) -> (Piece, Piece) {
@@ -1292,7 +1399,7 @@ impl AlphaBeta {
             excluded: None,
             excl_key: 0,
             null_child: usize::MAX,
-            quiets: vec![Vec::new(); MAX_PLY + 1],
+            quiets: vec![TriedQuiets::default(); MAX_PLY + 1],
             cap_history: vec![0; 2 << 16],
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
@@ -1300,12 +1407,13 @@ impl AlphaBeta {
             hind_r: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
-            tacticals: vec![Vec::new(); MAX_PLY + 1],
+            tacticals: vec![TriedCaptures::default(); MAX_PLY + 1],
             bufs: Vec::new(),
             terms: Box::default(),
             phys_static: std::cell::RefCell::new(Vec::new()),
             known_check: None,
             known: KnownCache::new(),
+            gain_memo: vec![(0, 0); 1 << GAIN_MEMO_BITS],
             nnue: super::nnue::embedded(),
             nnue_cache: Box::default(),
             nnue_blend: 75,
@@ -1316,6 +1424,7 @@ impl AlphaBeta {
             multipv: 1,
             own_book: false,
             root_exclude: Vec::new(),
+            root_require: None,
             mate_verify: MateVerify::Auto,
             mate_recheck: 0,
             escapes: Vec::new(),
@@ -1942,7 +2051,11 @@ impl AlphaBeta {
                 probe.set_branch_pending(false);
                 probe.restart(info, SearchSpace::from_vec(space));
             } else {
-                self.start_actions(s, info, &mut probe, scratch, SearchSpace::from_vec(space), false);
+                // Every branch axis is a single coordinate in every travel's space (the other
+                // branches are null): only those coordinates' scores are ever read, so only
+                // they are scored (the branch order lists its coordinates naturally).
+                let needed: Vec<Index> = kept.iter().filter(|t| t.0.2 >= fba).map(|t| t.0.3).collect();
+                self.start_travel_probe(s, info, &mut probe, scratch, SearchSpace::from_vec(space), &needed);
                 ordered = true;
             }
             probe.set_budget(steps);
@@ -2183,7 +2296,20 @@ impl AlphaBeta {
             let NodeBufs { info, evasions, .. } = &mut *nb;
             // Branch entries are built only once a hypercuboid needs them: an escape is mostly
             // found before any (building them took half of each escape search).
-            evasions.ss = info.rebuild(s, true);
+            let ss = info.rebuild(s, true);
+            // Mostly a remembered escape with one board's move changed (see `near_escape`): its
+            // search takes a few hypercuboids where the full one takes dozens. Any legal action
+            // answers the question the same way; only which escape is remembered differs.
+            let mut tries = 0;
+            if let Some(act) = self.escapes.iter().find_map(|e| (tries < NEAR_ESCAPE_TRIES).then(|| Self::near_escape(info, s, evasions, e, &mut tries)).flatten()) {
+                self.escapes.retain(|e| *e != act);
+                self.escapes.insert(0, act);
+                self.escapes.truncate(ESCAPE_MEMO);
+                evasions.budget = u32::MAX;
+                self.bufs.push(nb);
+                return (Evasion::Yes, 0);
+            }
+            evasions.ss = ss;
             evasions.forget();
             evasions.order = HcOrdering::Natural;
             evasions.branch_pending = false;
@@ -2226,6 +2352,57 @@ impl AlphaBeta {
         };
         self.bufs.push(nb);
         r
+    }
+
+    /// A legal action that plays `escape`'s moves on every board but one, the one board where
+    /// its move is no longer among the moves (a sibling position's escape whose board changed),
+    /// found within `NEAR_ESCAPE_STEPS` hypercuboids; none when more boards changed or it
+    /// travels. Leaves `cursor` forgotten.
+    fn near_escape(info: &HcInfo, s: &State, cursor: &mut HcCursor, escape: &MoveSeq, tries: &mut usize) -> Option<MoveSeq> {
+        let fba = info.first_branch_axis();
+        if fba > 64 {
+            return None;
+        }
+        let u = info.get_universe();
+        // (axis, coordinate) of each move found, and the axis of the one not found.
+        let mut coords: Vec<(usize, Index)> = Vec::with_capacity(escape.len());
+        let mut free = None;
+        for (k, &m) in escape.iter().enumerate() {
+            if m.from.tl() != m.to.tl() {
+                return None;
+            }
+            let n = info.line_to_axis(m.from.l()).filter(|&n| n < fba)?;
+            let promo = escape.promo(k);
+            match u[n].iter().find(|&i| matches!(info.entry(n, i), Entry::Physical { m: e, promo: p, .. } if *e == m && *p == promo)) {
+                Some(i) => coords.push((n, i)),
+                None if free.is_none() => free = Some(n),
+                None => return None,
+            }
+        }
+        let free = free?;
+        let fixed = coords.iter().fold(1u64 << free, |f, &(n, _)| f | 1 << n);
+        if (0..u.dimension()).any(|n| (n >= fba || fixed >> n & 1 == 0) && !u[n].contains(0)) {
+            return None;
+        }
+        let mut hc = u.clone();
+        for n in 0..u.dimension() {
+            if n >= fba || fixed >> n & 1 == 0 {
+                hc[n].assign_singleton(0);
+            }
+        }
+        for &(n, i) in &coords {
+            hc[n].assign_singleton(i);
+        }
+        *tries += 1;
+        cursor.ss = SearchSpace::from_vec(vec![hc]);
+        cursor.forget();
+        cursor.order = HcOrdering::Natural;
+        cursor.branch_pending = false;
+        cursor.regions = true;
+        cursor.budget = NEAR_ESCAPE_STEPS;
+        let found = cursor.next_with(info, s, &mut |_| {}).ok().flatten();
+        cursor.forget();
+        found
     }
 
     /// Whether `act` is a legal action of the side to move in `s` (any legal action: wasted
@@ -2853,6 +3030,43 @@ impl AlphaBeta {
         cursor.restart(info, ss);
     }
 
+    /// `start_actions` (not deferred) for `travel_mate`'s probe, whose spaces hold a single
+    /// coordinate on every branch axis: the branch axis scores only its null coordinate and
+    /// the `needed` ones.
+    fn start_travel_probe(&self, s: &State, info: &HcInfo, cursor: &mut BestFirstCursor, scratch: &mut OrderScratch, ss: SearchSpace, needed: &[Index]) {
+        let (orders, scores) = cursor.ordering_mut();
+        let fba = info.first_branch_axis();
+        scratch.skipped.clear();
+        self.node_ordering(s, info, true, scratch, orders, scores, 0..fba, BranchOrder::Now);
+        let u = info.get_universe();
+        if fba < u.dimension() {
+            let cont = scratch.cont;
+            let threat = std::mem::take(&mut scratch.threat);
+            let mut detector = Some(CheckDetector::new(info, s, scratch));
+            let filler = Self::activated_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).any(|n| n == fba);
+            let sc = &mut scores[fba];
+            sc.clear();
+            sc.resize(u[fba].max().map(|i| i as usize + 1).unwrap_or(0), 0);
+            for i in std::iter::once(0).chain(needed.iter().copied()) {
+                if u[fba].contains(i) {
+                    let score = self.coord_score(s, info, fba, i, &mut detector, None, cont, &threat);
+                    sc[i as usize] = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
+                }
+            }
+            let o = &mut orders.lists[fba];
+            o.clear();
+            o.extend(u[fba].iter());
+            info.split_order(fba, o, &mut orders.splits[fba]);
+            if let Some(d) = detector {
+                d.finish(scratch);
+            }
+            scratch.threat = threat;
+        }
+        cursor.forget();
+        cursor.set_branch_pending(false);
+        cursor.restart(info, ss);
+    }
+
     /// Score the axes `start_actions` skipped, before the cursor is restarted on a space that
     /// may vary them.
     fn order_skipped(&self, s: &State, info: &HcInfo, scratch: &mut OrderScratch, cursor: &mut BestFirstCursor) {
@@ -3001,6 +3215,21 @@ impl AlphaBeta {
     /// their boards' orders sum to `RANK_PER_BOARD` per board or more.
     /// The checking semimoves of the last action `cursor` found (marked by their ordering
     /// scores' lowest bit), when it also plays other boards; empty otherwise.
+    /// The largest exchange loss (`exchange_loss` on its result board) of the last action's
+    /// physical and arriving semimoves: what its most exposed moved piece stands to lose.
+    fn see_loss(cursor: &BestFirstCursor, info: &HcInfo, player: bool) -> i32 {
+        let mut worst = 0;
+        for (n, &c) in cursor.last_point().iter().enumerate() {
+            if c == 0 || n >= info.first_branch_axis() {
+                continue;
+            }
+            if let Entry::Physical { m, b, mover, .. } | Entry::Arriving { m, b, mover, .. } = info.entry(n, c) {
+                worst = worst.max(exchange_loss(b, m.to.xy(), player, piece_value(*mover)));
+            }
+        }
+        worst
+    }
+
     fn check_part(cursor: &BestFirstCursor) -> Vec<(usize, Index)> {
         let scores = cursor.scores();
         let (mut part, mut played) = (Vec::new(), 0);
@@ -3135,9 +3364,6 @@ impl AlphaBeta {
         // A remembered action that wastes a move here is not one the search would generate.
         let wasted = |s: &State| branching != 0 && plays_wasted_move(s, act, |i| i >= 64 || branching >> i & 1 != 0);
         if ok && !wasted(s) && s.submit::<false>() && !s.royal_capturable(s.get_present().1) {
-            s.unmake(mark);
-                for (i, &m) in act.iter().enumerate() { s.apply_promo::<false>(m, act.promo(i)); }
-            s.submit::<false>();
             return Some(mark);
         }
         s.unmake(mark);
@@ -3306,12 +3532,25 @@ impl AlphaBeta {
             for l in amin..=amax {
                 let (t, c) = s.get_timeline_end(l);
                 if (t, c) == present {
-                    gain += super::local::capture_gain(s.board(l, t, c), c, height, &self.local_vals);
+                    let b = s.board(l, t, c);
+                    gain += {
+                    // (The key's `l` slot holds the board height: promotions depend on it.)
+                    let k = crate::core::multiverse::board_key(height, c as i32, b) | 1;
+                    let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
+                    match self.gain_memo[i] {
+                        (key, g) if key == k => g,
+                        _ => {
+                            let g = super::local::capture_gain(b, c, height, &self.local_vals);
+                            self.gain_memo[i] = (k, g);
+                            g
+                        }
+                    } };
                 }
             }
             // (The gains of many boards are summed: kept within the evaluation range, never a
             // mate score.)
-            let resolved = (stand + gain).clamp(-EVAL_MAX, EVAL_MAX);
+            // (Five quarters: the gains miss the follow-up captures the side to move gets.)
+            let resolved = (stand + gain * 5 / 4).clamp(-EVAL_MAX, EVAL_MAX);
             // At the first level, a checking sacrifice by time travel (an f7/f2 sac) is searched
             // with the evasions that answer it: such an attack at the horizon is invisible to
             // the static evaluation and the capture gains.
@@ -3429,13 +3668,13 @@ impl AlphaBeta {
         // The axes of the check's boards (the checked royals' and the checkers' lines): a
         // searched evasion's coordinates on them are its defence. The evasions differing from it
         // only on other boards are left out, so the `QCAP` evasions are distinct defences.
-        let defence_axes: Vec<usize> = {
-            let info = &nb.info;
-            check_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect()
-        };
+        // (Built at the first exclusion: a mated node never needs them.)
+        let mut defence_axes: Option<Vec<usize>> = None;
         let mut excluded_any = false;
+        // At the last quiescence ply the evasions' children are leaves: fewer defences there.
+        let cap = if qd <= 1 { QCAP_LAST } else { QCAP };
         let aborted = 'search: {
-            while tried < QCAP {
+            while tried < cap {
                 if self.check_abort() {
                     break 'search true;
                 }
@@ -3478,10 +3717,11 @@ impl AlphaBeta {
                     qkiller2 = None;
                     continue;
                 }
-                if tried + 1 < QCAP {
+                if tried + 1 < cap {
+                    let defence_axes = defence_axes.get_or_insert_with(|| check_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect());
                     let pt = evasions.last_point();
                     let mut region = Slice::with_capacity(defence_axes.len());
-                    for &n in &defence_axes {
+                    for &n in defence_axes.iter() {
                         region.fix_axis(n, IntegerSet::singleton(pt[n]));
                     }
                     evasions.exclude(region);
@@ -3600,8 +3840,8 @@ impl AlphaBeta {
             // In check the static evaluation means nothing: a draw score, as Stockfish.
             return if known_check.unwrap_or_else(|| self.in_check(s)) { 0 } else { self.static_eval(s) };
         }
-        self.quiets[ply].clear();
-        self.tacticals[ply].clear();
+        self.quiets[ply].0.clear();
+        self.tacticals[ply].0.clear();
         let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
         self.hist_chk = (known_check == Some(true)) as usize * (1 << 17) | Self::multi_board_bit(s);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
@@ -3748,6 +3988,8 @@ impl AlphaBeta {
         self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
+            // In check near the leaves, fewer evasions (as quiescence's distinct defences).
+            let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
@@ -3982,7 +4224,7 @@ impl AlphaBeta {
                     break;
                 }
                 // (ordering score, action, weak on boards, from the star, moves off the best)
-                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>)> = Vec::with_capacity(BATCH);
+                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, i32)> = Vec::with_capacity(BATCH);
                 let size = batch_size;
                 batch_size = (2 * batch_size).min(BATCH);
                 while batch.len() < size {
@@ -4041,12 +4283,13 @@ impl AlphaBeta {
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
                             let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
-                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart));
+                            let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
+                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, sloss));
                         }
                     }
                 }
                 batch.sort_by(|a, b| b.0.cmp(&a.0));
-                for (sc, act, weak, in_star, off, cpart) in batch {
+                for (sc, act, weak, in_star, off, cpart, sloss) in batch {
                     if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         break;
@@ -4096,6 +4339,15 @@ impl AlphaBeta {
                     } else {
                         0
                     };
+                    // A new capture set whose captures have mostly failed before (capture history
+                    // well below zero): reduced a ply, as a refuted one (Stockfish reduces
+                    // captures by their history).
+                    // (The average capture history of its captures, None without any.)
+                    let cap_stat = if quiet { None } else {
+                        let caps: Vec<i32> = act.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| self.cap_history[cap_index(s, m)]).collect();
+                        (!caps.is_empty()).then(|| caps.iter().sum::<i32>() / caps.len() as i32)
+                    };
+                    let bad_capture = !reducible && !pv && cap_stat.is_some_and(|c| c < -CAP_LMR);
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4106,12 +4358,13 @@ impl AlphaBeta {
                     // refuted (see `cutoff_cnt`): at 2+ boards these are the largest class of
                     // late actions searched at full depth.
                     let refuted = self.cutoff_cnt[ply + 1] > 2;
-                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || refuted) {
+                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || refuted || bad_capture) {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
                         if !reducible {
                             if !ic && !pv {
-                                r = 1.min(depth - 2).max(0);
+                                // A bad capture set: the late-move formula, as a quiet action's.
+                                r = if bad_capture { lmr(depth, searched) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
                             }
                         } else if !ic || check_variant {
                             r = lmr(depth, searched) - tt_pv as i32;
@@ -4132,17 +4385,33 @@ impl AlphaBeta {
                                 r = 0;
                             }
                             r -= (stat / HIST_LMR_DIV).clamp(-2, 2);
+                            // A repeated capture set: by its capture history (as `stat` for quiets).
+                            r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
                             r += (quiet && tt_cap) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
-                            r = r.clamp(0, depth - 2);
+                            // (To a quiescence search only where the formula alone reaches the
+                            // whole depth, as at the root.)
+                            let deep = lmr(depth, searched) - 1 >= depth - 1;
+                            r = r.clamp(0, if deep { depth - 1 } else { depth - 2 });
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
                     if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                        s.unmake(mark);
+                        skipped = true;
+                        continue;
+                    }
+                    // SEE pruning (Stockfish): a quiet action hanging a moved piece by more than a
+                    // margin growing with its reduced depth (squared), giving no check, is not
+                    // searched; the margin grows with depth, so it converges.
+                    if quiet && !pv && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
+                        let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
+                    } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         skipped = true;
                         continue;
@@ -4173,9 +4442,12 @@ impl AlphaBeta {
                         singles.extend(off.iter().map(|&c| (c, v)));
                     }
                     if quiet {
-                        self.quiets[ply].push(act.clone());
+                        self.quiets[ply].push(&act);
                     } else {
-                        self.tacticals[ply].push(act.clone());
+                        let t = &mut self.tacticals[ply];
+                        for m in act.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE) {
+                            t.push(cap_index(s, m));
+                        }
                     }
                     searched += 1;
                     all_proven &= self.proven;
@@ -4401,14 +4673,14 @@ impl AlphaBeta {
             for i in captures(s, act) {
                 gravity(&mut self.cap_history[i], bonus);
             }
-            let tried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
+            let mut tried = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
             // Only what differs from the cutting action: a capture it shares did not fail.
+            // (Each time it was tried: the same update repeated, in any order.)
             let cut_caps = captures(s, act);
-            for q in tried.iter().filter(|q| *q != act) {
-                for i in captures(s, q) {
-                    if !cut_caps.contains(&i) {
-                        gravity(&mut self.cap_history[i], -malus);
-                    }
+            tried.compact();
+            for &(i, n) in tried.0.iter().filter(|(i, _)| !cut_caps.contains(i)) {
+                for _ in 0..n {
+                    gravity(&mut self.cap_history[i], -malus);
                 }
             }
             self.tacticals[ply.min(MAX_PLY)] = tried;
@@ -4431,19 +4703,14 @@ impl AlphaBeta {
         for m in act {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
         }
-        let tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
+        let mut tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
         // share: a filler move on another board, common to both, did not fail. Each once: a
         // board's best move is in most failed combinations, and a malus per combination drove
-        // it to the floor in one cutoff.
-        let mut failed: Vec<FullMove> = Vec::new();
-        for q in tried.iter().filter(|q| *q != act) {
-            for m in q.iter().filter(|m| !act.contains(m)) {
-                if !failed.contains(m) {
-                    failed.push(*m);
-                }
-            }
-        }
+        // it to the floor in one cutoff. (The updates are the same per slot, so their order
+        // does not matter.)
+        tried.compact();
+        let failed: Vec<FullMove> = tried.0.iter().filter(|m| !act.contains(m)).copied().collect();
         for m in &failed {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], -malus);
         }
@@ -4923,8 +5190,16 @@ impl AlphaBeta {
         self.root_exclude = moves.to_vec();
     }
 
+    /// Search only the root actions `req` allows (Hand and Brain: the rest of a turn whose
+    /// first moves are played, with its next move from a square the brain named); `None`
+    /// restores every action. A search with nothing allowed returns no action.
+    pub fn set_root_require(&mut self, req: Option<RootRequire>) {
+        self.root_require = req;
+    }
+
     fn root_excluded(&self, act: &MoveSeq) -> bool {
-        !self.root_exclude.is_empty() && act.iter().any(|m| self.root_exclude.contains(m))
+        (!self.root_exclude.is_empty() && act.iter().any(|m| self.root_exclude.contains(m)))
+            || self.root_require.as_ref().is_some_and(|r| !r.allows(act))
     }
 
     pub fn last_search_nodes(&self) -> u64 {
@@ -5009,7 +5284,9 @@ impl AlphaBeta {
 
     fn find_best_move_full(&mut self, root: &State, limits: &Limits, stop: &AtomicBool, info: &mut dyn FnMut(String)) -> Option<Action> {
         self.tt.new_search();
-        if self.own_book {
+        // A restricted root is not the position the book or the signature travels know.
+        let restricted = self.root_require.is_some();
+        if self.own_book && !restricted {
             let book = super::book::Book::theory();
             if let Some(m) = book.choose(root, super::book::random_seed()) {
                 info(format!("string book {} ; {} (weight {} of {})", m.lan, m.pgn, m.weight, book.play_weight(root)));
@@ -5018,7 +5295,7 @@ impl AlphaBeta {
                 return Some(m.action.clone());
             }
         }
-        if self.sac_bot {
+        if self.sac_bot && !restricted {
             let mut work = root.clone();
             work.enable_undo();
             for fm in super::sac::signature_travels(root) {
@@ -5148,6 +5425,10 @@ impl AlphaBeta {
             match next {
                 Some(a) => {
                     unclocked = None;
+                    // Restricted: the cap counts only the actions that may be searched.
+                    if restricted && self.root_excluded(&a) {
+                        continue;
+                    }
                     if full.is_some() && Self::travel_class(&mut agen, travels) {
                         travel_acts.push(a.clone());
                         roots.push((self.action_score(root, &a, 0), a));
@@ -5415,8 +5696,13 @@ impl AlphaBeta {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
                             // Late root actions are reduced, never pruned.
-                            let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
-                            let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
+                            let child_check = if depth >= 2 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
+                            // Where the formula alone reaches the whole depth (very late actions
+                            // at many-board roots: index 76+ at depth 2, 235+ at depth 3), the
+                            // child is a quiescence search (re-searched at full depth if it
+                            // beats alpha).
+                            let base = lmr(depth, k) - 1;
+                            let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else { 0 };
                             self.known_check = child_check;
                             let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
                             if !self.aborted && v > alpha && r > 0 {

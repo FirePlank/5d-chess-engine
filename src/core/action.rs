@@ -11,7 +11,8 @@ pub struct FullMove {
     pub to: Vec4,
 }
 
-const SEQ_INLINE: usize = 3;
+/// Moves a `MoveSeq` holds without a heap block.
+pub const SEQ_INLINE: usize = 3;
 /// Moves of a `MoveSeq` that can carry a promotion piece other than the default.
 pub const PROMO_MOVES: usize = 6;
 const COUNT_MASK: u32 = 0xff;
