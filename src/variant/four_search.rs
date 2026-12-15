@@ -833,9 +833,11 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     let mut s = Search::new(p.clone(), mb);
     let t = s.think(&lim, &mut |d, v, nodes, ms, pv| {
         let nps = if ms > 0 { nodes * 1000 / ms } else { 0 };
-        let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("pv", Json::Arr(pv.iter().map(|x| Json::from(x.as_str())).collect()))];
+        let line = obj![("score", v.clamp(-MATE, MATE)), ("mate", Json::Null), ("pv", pv_turns(pv))];
+        let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("lines", Json::Arr(vec![line]))];
         info(&format!("vinfo {}", o));
     });
+    let line = obj![("score", t.score.clamp(-MATE, MATE)), ("mate", Json::Null), ("pv", pv_turns(&t.pv))];
     Ok(obj![
         ("turn", Json::Arr(t.turn.iter().map(super::four_api::step_json).collect())),
         ("score", t.score.clamp(-MATE, MATE)),
@@ -843,7 +845,32 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
         ("nodes", t.nodes as f64),
         ("time", t.millis as f64),
         ("seat", mover as i32),
+        ("lines", Json::Arr(vec![line])),
     ])
+}
+
+/// A search line (pv_text's steps) as the analysis board reads it: turns of step records, up to
+/// the first opponent turn Best-Reply Search played cheaply (not searched, so not shown).
+fn pv_turns(pv: &[String]) -> Json {
+    let mut turns = Vec::new();
+    let mut cur = Vec::new();
+    for st in pv {
+        match st.as_str() {
+            "submit" => turns.push(Json::Arr(std::mem::take(&mut cur))),
+            "cheap" => break,
+            m => {
+                let n: Vec<i64> = m.split(['>', ',']).filter_map(|x| x.parse().ok()).collect();
+                if n.len() != 8 {
+                    break;
+                }
+                cur.push(Json::Arr(n.into_iter().map(|x| Json::from(x as i32)).collect()));
+            }
+        }
+    }
+    if !cur.is_empty() {
+        turns.push(Json::Arr(cur));
+    }
+    Json::Arr(turns)
 }
 
 /// `ktools v4 think|play <ffa|teams> [movetime-ms] [turns] [paranoid-seats]`: a search from the
