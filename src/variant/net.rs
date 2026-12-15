@@ -21,6 +21,9 @@ pub struct Net {
     b3: f32,
     scale: f32,
     cap: f32,
+    /// KNET0002: antisymmetric, r(x) = (f(x) - f(swap(x))) / 2 (the sides' blocks exchanged,
+    /// the base score negated), so a position's correction for one side is minus the other's.
+    anti: bool,
 }
 
 const MAX_H: usize = 256;
@@ -38,9 +41,10 @@ fn transpose(w: &[f32], rows: usize, cols: usize) -> Vec<f32> {
 impl Net {
     /// Kairos's KNET0001 format (src/engine/evalnet.rs) with NI inputs.
     pub fn from_bytes(bytes: &[u8]) -> Option<Net> {
-        if bytes.len() < 28 || &bytes[..8] != b"KNET0001" {
+        if bytes.len() < 28 || (&bytes[..8] != b"KNET0001" && &bytes[..8] != b"KNET0002") {
             return None;
         }
+        let anti = &bytes[..8] == b"KNET0002";
         let u = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
         let (ni, h1, h2) = (u(8), u(12), u(16));
         if ni != NI || h1 > MAX_H || h2 > MAX_H {
@@ -57,11 +61,25 @@ impl Net {
         let w1 = take(h1 * ni)?;
         let b1 = take(h1)?;
         let w2 = take(h2 * h1)?;
-        Some(Net { h1, h2, w1t: transpose(&w1, h1, ni), b1, w2t: transpose(&w2, h2, h1), b2: take(h2)?, w3: take(h2)?, b3: take(1)?[0], scale: sc[0], cap: sc[1] })
+        Some(Net { h1, h2, w1t: transpose(&w1, h1, ni), b1, w2t: transpose(&w2, h2, h1), b2: take(h2)?, w3: take(h2)?, b3: take(1)?[0], scale: sc[0], cap: sc[1], anti })
     }
 
     /// The correction in centipawns (for the inputs' side).
     pub fn residual(&self, x: &[f32; NI]) -> i32 {
+        let out = if self.anti {
+            use super::eval::NS;
+            let mut xs = *x;
+            xs[..NS].copy_from_slice(&x[NS..2 * NS]);
+            xs[NS..2 * NS].copy_from_slice(&x[..NS]);
+            xs[2 * NS + 2] = -x[2 * NS + 2];
+            (self.forward(x) - self.forward(&xs)) / 2.0
+        } else {
+            self.forward(x)
+        };
+        (out * self.scale).clamp(-self.cap, self.cap) as i32
+    }
+
+    fn forward(&self, x: &[f32; NI]) -> f32 {
         let (h1, h2) = (self.h1, self.h2);
         let mut a1 = [0f32; MAX_H];
         a1[..h1].copy_from_slice(&self.b1);
@@ -88,7 +106,7 @@ impl Net {
         for k in 0..h2 {
             out += self.w3[k] * a2[k].clamp(0.0, 1.0);
         }
-        (out * self.scale).clamp(-self.cap, self.cap) as i32
+        out
     }
 }
 

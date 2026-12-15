@@ -64,9 +64,13 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
     match super::net::get::<RU>() {
         None => eval_full::<RU>(p, s, None),
         Some(net) => {
+            // The net knows positions from the side to move's view (its records are turn
+            // starts): a finished turn not yet handed over is valued as the next seat's.
+            let stm = p.to_move();
             let mut x = [0f32; NI];
-            let base = eval_full::<RU>(p, s, Some(&mut x));
-            base + net.residual(&x)
+            let base = eval_full::<RU>(p, stm, Some(&mut x));
+            let v = base + net.residual(&x);
+            if stm == s { v } else { -v }
         }
     }
 }
