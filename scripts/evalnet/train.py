@@ -56,6 +56,7 @@ class Net(torch.nn.Module):
 
 
 def main():
+    global NI
     ap = argparse.ArgumentParser()
     ap.add_argument('files', nargs='+')
     ap.add_argument('--out', default='data/evalnet.bin')
@@ -72,9 +73,9 @@ def main():
     ap.add_argument('--peras-w', type=float, default=0.0, help='weight of the Peras label (<file>.peras.npy, scripts/chess/peras_align.py) in the target of single-timeline records')
     ap.add_argument('--peras-k', type=float, default=0.0, help='Peras label from its cp through 1/(1+exp(-cp/K)) instead of its own WDL')
     ap.add_argument('--half', action='store_true', help='keep the inputs as float16 on the device')
+    ap.add_argument('--anti', type=int, default=0, help='antisymmetric net with this many features per side (the rule variants: 17): r(x) = (f(x) - f(swap(x))) / 2, swap = the two sides\' blocks exchanged and the base score (input 2 * anti + 2) negated; written as KNET0002')
     ap.add_argument('--ni', type=int, default=NI, help='inputs per record (the rule variants\' nets: 39, src/variant/eval.rs)')
     a = ap.parse_args()
-    global NI
     NI = a.ni
     torch.manual_seed(a.seed)
     rng = np.random.default_rng(a.seed)
@@ -133,6 +134,21 @@ def main():
         n += len(xx)
     mean = (s1 / n).astype(np.float32)
     std = np.maximum(np.sqrt(np.maximum(s2 / n - (s1 / n) ** 2, 0)), 0.05).astype(np.float32)
+    NSA = a.anti
+    if NSA:
+        # Symmetric normalization: a side's feature has the same statistics in either block,
+        # and the base score is centred on 0, so swapping normalized inputs = normalizing
+        # swapped ones.
+        m1, m2 = s1 / n, s2 / n
+        for i in range(NSA):
+            mm = (m1[i] + m1[NSA + i]) / 2
+            ss = (m2[i] + m2[NSA + i]) / 2
+            sd = max(np.sqrt(max(ss - mm * mm, 0)), 0.05)
+            mean[i] = mean[NSA + i] = mm
+            std[i] = std[NSA + i] = sd
+        bi = 2 * NSA + 2
+        mean[bi] = 0.0
+        std[bi] = max(np.sqrt(m2[bi]), 0.05)
 
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     T = lambda v: torch.tensor(v, dtype=torch.float32, device=dev)
@@ -151,8 +167,16 @@ def main():
     steps = a.epochs * (len(tr) // a.batch + 1)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=steps, pct_start=0.1)
 
+    def raw(x):
+        if not NSA:
+            return net(x)
+        xs = x.clone()
+        xs[:, :NSA], xs[:, NSA:2 * NSA] = x[:, NSA:2 * NSA], x[:, :NSA]
+        xs[:, 2 * NSA + 2] = -x[:, 2 * NSA + 2]
+        return (net(x) - net(xs)) / 2
+
     def predict(idx):
-        r = torch.clamp(net(X[idx].float()) * a.scale, -a.cap, a.cap)
+        r = torch.clamp(raw(X[idx].float()) * a.scale, -a.cap, a.cap)
         return torch.sigmoid((B[idx] + r) / k)
 
     def evaluate(idx):
@@ -185,14 +209,14 @@ def main():
     w3 = net.l3.weight.detach().cpu().numpy().reshape(-1)
     b3 = net.l3.bias.detach().cpu().numpy().reshape(-1)
     with open(a.out, 'wb') as f:
-        f.write(b'KNET0001')
+        f.write(b'KNET0002' if NSA else b'KNET0001')
         f.write(struct.pack('<III', NI, a.h1, a.h2))
         f.write(struct.pack('<ff', a.scale, a.cap))
         for arr in (w1, b1, w2, b2, w3, b3):
             f.write(np.ascontiguousarray(arr, dtype='<f4').tobytes())
     # Reference outputs for the Rust forward pass check.
     with torch.no_grad():
-        r = torch.clamp(net(X[:4].float()) * a.scale, -a.cap, a.cap).cpu().numpy()
+        r = torch.clamp(raw(X[:4].float()) * a.scale, -a.cap, a.cap).cpu().numpy()
     print('first residuals', np.round(r, 1).tolist())
     print(f'wrote {a.out}')
 
