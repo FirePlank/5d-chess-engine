@@ -4025,7 +4025,10 @@ impl AlphaBeta {
             // doesn't). The margin is Stockfish's in this evaluation's scale.
             if depth >= 4 && !threat
                 && let Some(ta) = tt_action.clone() && Self::is_tactical(s, &ta) {
-                let pb = beta + PROBCUT_MARGIN;
+                // (The margin grows with the timelines in play, as reverse futility's: the evaluation's
+                // error does.)
+                let pc_margin = { let (amin, amax) = s.get_active_range(); PROBCUT_MARGIN * (amax - amin + 1).max(3) / 3 };
+                let pb = beta + pc_margin;
                 let known_low = self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && mate_from_tt(e.score, ply) < pb).unwrap_or(false);
                 if !known_low && pb < MATE - 1000 {
                     self.prev_keys[ply] = remembered_key(s, &ta);
@@ -4038,7 +4041,7 @@ impl AlphaBeta {
                         }
                         if v >= pb && v < MATE - 1000 {
                             self.proven = false;
-                            return v - PROBCUT_MARGIN;
+                            return v - pc_margin;
                         }
                     }
                 }
