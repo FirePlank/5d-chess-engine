@@ -72,7 +72,10 @@ def main():
     ap.add_argument('--peras-w', type=float, default=0.0, help='weight of the Peras label (<file>.peras.npy, scripts/chess/peras_align.py) in the target of single-timeline records')
     ap.add_argument('--peras-k', type=float, default=0.0, help='Peras label from its cp through 1/(1+exp(-cp/K)) instead of its own WDL')
     ap.add_argument('--half', action='store_true', help='keep the inputs as float16 on the device')
+    ap.add_argument('--ni', type=int, default=NI, help='inputs per record (the rule variants\' nets: 39, src/variant/eval.rs)')
     a = ap.parse_args()
+    global NI
+    NI = a.ni
     torch.manual_seed(a.seed)
     rng = np.random.default_rng(a.seed)
 

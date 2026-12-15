@@ -1,0 +1,83 @@
+# Self-play records for the rule variants' residual nets (src/variant/net.rs) on GitHub-hosted
+# runners: push a commit to the `vdata` branch with .github/vdata.json
+# {"variants", "games", "nodes", "shards", "max_seconds", "seed_base"}; every shard runs
+# `ktools vdata` and uploads its records (artifact vdata-<shard>).
+name: VDATA remote
+
+on:
+  push:
+    branches: [vdata]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vdata
+  cancel-in-progress: false
+
+env:
+  RUSTFLAGS: -C target-cpu=x86-64-v3
+
+jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      shards: ${{ steps.cfg.outputs.shards }}
+      variants: ${{ steps.cfg.outputs.variants }}
+      games: ${{ steps.cfg.outputs.games }}
+      nodes: ${{ steps.cfg.outputs.nodes }}
+      max_seconds: ${{ steps.cfg.outputs.max_seconds }}
+      seed_base: ${{ steps.cfg.outputs.seed_base }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read config
+        id: cfg
+        run: |
+          c=.github/vdata.json
+          {
+            echo "shards=$(jq -nc --argjson n "$(jq -r '.shards // 40' $c)" '[range(1; $n + 1)]')"
+            echo "variants=$(jq -r '.variants // "atomic,duck,hex"' $c)"
+            echo "games=$(jq -r '.games // 100000' $c)"
+            echo "nodes=$(jq -r '.nodes // 20000' $c)"
+            echo "max_seconds=$(jq -r '.max_seconds // 900' $c)"
+            echo "seed_base=$(jq -r '.seed_base // 0' $c)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: vsprt-bin
+      - name: Build
+        run: |
+          cargo build --release --features variants --bin ktools
+          mkdir -p bins && cp target/release/ktools bins/ktools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vdata-bins
+          path: bins/
+          retention-days: 1
+
+  play:
+    needs: setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.setup.outputs.shards) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vdata-bins
+          path: bins
+      - name: Self-play
+        run: |
+          chmod +x bins/ktools
+          mkdir -p out
+          ./bins/ktools vdata "${{ needs.setup.outputs.variants }}" "${{ needs.setup.outputs.games }}" "${{ needs.setup.outputs.nodes }}" \
+            "$(( ${{ matrix.shard }} + ${{ needs.setup.outputs.seed_base }} ))" out "$(nproc)" "${{ needs.setup.outputs.max_seconds }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vdata-${{ matrix.shard }}
+          path: out/
+          retention-days: 7
