@@ -335,6 +335,7 @@ impl<RU: Rules> Search<RU> {
             return if turn_start { self.no_turn(ply) } else { NONE };
         }
         let alpha0 = alpha;
+        let pv_node = beta > alpha + 1;
         let mut best = NONE;
         let mut best_code = 0;
         for (i, (st, _)) in kids.iter().enumerate() {
@@ -345,16 +346,31 @@ impl<RU: Rules> Search<RU> {
             let cost = if matches!(st, Step::Move(_)) { 1 } else { 0 };
             let u = self.play(st);
             let next = self.mover_after(st, mover);
+            // Principal variation search: the first step with the full window, the rest with a
+            // null window first, searched again in full only when one beats alpha.
             let v = if let Step::Submit = st {
-                -self.negamax(depth, -beta, -alpha, next, ply + 1, true)
+                if i == 0 || !pv_node {
+                    -self.negamax(depth, -beta, -alpha, next, ply + 1, true)
+                } else {
+                    let mut v = -self.negamax(depth, -alpha - 1, -alpha, next, ply + 1, true);
+                    if v > alpha && v < beta && !self.stopped {
+                        v = -self.negamax(depth, -beta, -alpha, next, ply + 1, true);
+                    }
+                    v
+                }
+            } else if i == 0 {
+                self.negamax(depth - cost, alpha, beta, next, ply + 1, false)
             } else {
                 // Late quiet moves first at a reduced depth.
                 let mut r = 0;
                 if quiet && depth >= 3 && i >= 3 && !in_check {
                     r = if i >= 8 { 2 } else { 1 };
                 }
-                let mut v = self.negamax(depth - cost - r, alpha, beta, next, ply + 1, false);
+                let mut v = self.negamax(depth - cost - r, alpha, alpha + 1, next, ply + 1, false);
                 if r > 0 && v > alpha && v != NONE && !self.stopped {
+                    v = self.negamax(depth - cost, alpha, alpha + 1, next, ply + 1, false);
+                }
+                if pv_node && v > alpha && v < beta && v != NONE && !self.stopped {
                     v = self.negamax(depth - cost, alpha, beta, next, ply + 1, false);
                 }
                 v
