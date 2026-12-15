@@ -22,6 +22,10 @@ pub const INF: i32 = 31000;
 pub const NONE: i32 = -32000;
 const MAXPLY: usize = 120;
 const MATE_BOUND: i32 = MATE - 1000;
+/// Root aspiration window (centipawns), doubled on every fail.
+const ASP_WINDOW: i32 = 40;
+/// Reverse futility margin per depth step (centipawns).
+const RFP_MARGIN: i32 = 120;
 /// Static values stay well inside the mate scores (many timelines add up).
 const EVAL_MAX: i32 = 20000;
 
@@ -105,10 +109,16 @@ pub struct Search<RU: Rules> {
     killers: Vec<[u64; 2]>,
     history: Vec<i32>,
     pv: Vec<Vec<Step>>,
-    noise: i32,
+    /// Kairos's levels (super::skill): percent of the multiverse terms understood, and extra
+    /// plies a move to another board costs.
+    understanding: i32,
+    travel_red: i32,
     vals: [i32; 16],
     /// MultiPV: first steps the root skips (the lines found already at this depth).
     excluded: Vec<u64>,
+    /// Royal-capture answers by position (check variants: `can_submit`, `in_check_fast`
+    /// test every piece's captures, most of the search's time): (key, answer).
+    royal: Vec<(u64, bool)>,
     _r: PhantomData<RU>,
 }
 
@@ -132,9 +142,11 @@ impl<RU: Rules> Search<RU> {
             killers: vec![[0; 2]; MAXPLY + 2],
             history: vec![0; 2 * 16 * MAXSQ],
             pv: vec![Vec::new(); MAXPLY + 2],
-            noise: 0,
+            understanding: 100,
+            travel_red: 0,
             vals: values::<RU>(),
             excluded: Vec::new(),
+            royal: if RU::CHECK { vec![(0, false); 1 << 16] } else { Vec::new() },
             _r: PhantomData,
         }
     }
@@ -150,14 +162,39 @@ impl<RU: Rules> Search<RU> {
         k
     }
 
-    fn eval(&self, mover: usize) -> i32 {
-        let e = eval::<RU>(&self.p, mover).clamp(-EVAL_MAX, EVAL_MAX);
-        if self.noise > 0 {
-            // Weaker levels: a fixed random error per position.
-            let r = (mix(self.p.hash) % (2 * self.noise as u64 + 1)) as i32 - self.noise;
-            return e + if mover == 0 { r } else { -r };
+    /// `p.can_submit(s)`, remembered by position.
+    fn can_submit(&mut self, s: usize) -> bool {
+        let p = &self.p;
+        if !RU::CHECK || p.over.is_some() || !p.pending.is_empty() || p.to_move() == s {
+            return p.can_submit::<RU>(s);
         }
-        e
+        let key = self.key(s) ^ 0x5b_d1e9_955a_2b3f;
+        let slot = (key as usize) & (self.royal.len() - 1);
+        if self.royal[slot].0 == key {
+            return self.royal[slot].1;
+        }
+        let r = self.p.can_submit::<RU>(s);
+        self.royal[slot] = (key, r);
+        r
+    }
+
+    /// `p.in_check_fast(s)`, remembered by position.
+    fn in_check(&mut self, s: usize) -> bool {
+        if !RU::CHECK || self.p.over.is_some() {
+            return false;
+        }
+        let key = self.key(s) ^ 0x1c4e_c7a3_0f6d_8b21;
+        let slot = (key as usize) & (self.royal.len() - 1);
+        if self.royal[slot].0 == key {
+            return self.royal[slot].1;
+        }
+        let r = self.p.in_check_fast::<RU>(s);
+        self.royal[slot] = (key, r);
+        r
+    }
+
+    fn eval(&self, mover: usize) -> i32 {
+        super::eval::eval_skill::<RU>(&self.p, mover, self.understanding).clamp(-EVAL_MAX, EVAL_MAX)
     }
 
     fn terminal(&self, mover: usize, ply: usize) -> i32 {
@@ -223,7 +260,8 @@ impl<RU: Rules> Search<RU> {
     }
 
     /// The children of a node with their order scores, best first.
-    fn children(&mut self, mover: usize, depth: i32, ply: usize, tt_step: u64, qs: bool) -> Vec<(Step, i32)> {
+    /// `caps`: quiescence out of check, which plays only captures: only they are generated.
+    fn children(&mut self, mover: usize, depth: i32, ply: usize, tt_step: u64, qs: bool, caps: bool) -> Vec<(Step, i32)> {
         let mut out: Vec<(Step, i32)> = Vec::new();
         if !self.p.pending.is_empty() {
             let mut opts = Vec::new();
@@ -243,12 +281,12 @@ impl<RU: Rules> Search<RU> {
         let mut ms = Vec::new();
         if self.p.to_move() == mover {
             let Some(first) = self.p.first_must(mover) else { return out };
-            self.p.candidates::<RU>(mover, first, &mut ms);
+            self.p.candidates_f::<RU>(mover, first, &mut ms, caps);
             if !qs {
                 self.p.shifts::<RU>(mover, Some(first), &mut ms);
             }
         } else {
-            if self.p.can_submit::<RU>(mover) {
+            if self.can_submit(mover) {
                 let bonus = if tt_step == 1 || tt_step == 0 { 1 << 30 } else { 1 << 28 };
                 out.push((Step::Submit, bonus));
             }
@@ -303,7 +341,7 @@ impl<RU: Rules> Search<RU> {
             return self.eval(mover);
         }
         let mut depth = depth;
-        let in_check = RU::CHECK && turn_start && self.p.in_check_fast::<RU>(mover);
+        let in_check = RU::CHECK && turn_start && self.in_check(mover);
         if in_check {
             depth += 1;
         }
@@ -323,7 +361,16 @@ impl<RU: Rules> Search<RU> {
                 }
             }
         }
-        let mut kids = self.children(mover, depth, ply, tt_step, false);
+        // Reverse futility: at a turn start far enough above beta that a few steps won't bring
+        // it back, the static value stands. Not in Duck chess (no check: a static value says
+        // little about the open lines a duck can't cover).
+        if !RU::DUCK && ply > 0 && turn_start && !in_check && beta - alpha == 1 && depth <= 4 && beta.abs() < MATE_BOUND {
+            let e = self.eval(mover);
+            if e - RFP_MARGIN * depth >= beta {
+                return e;
+            }
+        }
+        let mut kids = self.children(mover, depth, ply, tt_step, false, false);
         if ply == 0 && !self.excluded.is_empty() {
             let ex = &self.excluded;
             kids.retain(|(st, _)| !ex.contains(&pack(st)));
@@ -335,6 +382,7 @@ impl<RU: Rules> Search<RU> {
             return if turn_start { self.no_turn(ply) } else { NONE };
         }
         let alpha0 = alpha;
+        let pv_node = beta > alpha + 1;
         let mut best = NONE;
         let mut best_code = 0;
         for (i, (st, _)) in kids.iter().enumerate() {
@@ -342,19 +390,38 @@ impl<RU: Rules> Search<RU> {
                 Step::Move(m) => m.cap == 0,
                 _ => false,
             };
-            let cost = if matches!(st, Step::Move(_)) { 1 } else { 0 };
+            let cost = match st {
+                // Weaker levels reason less far through a move to another board.
+                Step::Move(m) => 1 + if m.same_board() { 0 } else { self.travel_red },
+                _ => 0,
+            };
             let u = self.play(st);
             let next = self.mover_after(st, mover);
+            // Principal variation search: the first step with the full window, the rest with a
+            // null window first, searched again in full only when one beats alpha.
             let v = if let Step::Submit = st {
-                -self.negamax(depth, -beta, -alpha, next, ply + 1, true)
+                if i == 0 || !pv_node {
+                    -self.negamax(depth, -beta, -alpha, next, ply + 1, true)
+                } else {
+                    let mut v = -self.negamax(depth, -alpha - 1, -alpha, next, ply + 1, true);
+                    if v > alpha && v < beta && !self.stopped {
+                        v = -self.negamax(depth, -beta, -alpha, next, ply + 1, true);
+                    }
+                    v
+                }
+            } else if i == 0 {
+                self.negamax(depth - cost, alpha, beta, next, ply + 1, false)
             } else {
                 // Late quiet moves first at a reduced depth.
                 let mut r = 0;
                 if quiet && depth >= 3 && i >= 3 && !in_check {
                     r = if i >= 8 { 2 } else { 1 };
                 }
-                let mut v = self.negamax(depth - cost - r, alpha, beta, next, ply + 1, false);
+                let mut v = self.negamax(depth - cost - r, alpha, alpha + 1, next, ply + 1, false);
                 if r > 0 && v > alpha && v != NONE && !self.stopped {
+                    v = self.negamax(depth - cost, alpha, alpha + 1, next, ply + 1, false);
+                }
+                if pv_node && v > alpha && v < beta && v != NONE && !self.stopped {
                     v = self.negamax(depth - cost, alpha, beta, next, ply + 1, false);
                 }
                 v
@@ -426,7 +493,7 @@ impl<RU: Rules> Search<RU> {
             return self.eval(mover);
         }
         if !self.p.pending.is_empty() {
-            let kids = self.children(mover, 0, ply, 0, true);
+            let kids = self.children(mover, 0, ply, 0, true, false);
             let Some((st, _)) = kids.first().copied() else { return NONE };
             let u = self.play(&st);
             let v = self.qsearch_caps(alpha, beta, mover, ply + 1, qd, false, caps);
@@ -434,7 +501,7 @@ impl<RU: Rules> Search<RU> {
             return v;
         }
         if self.p.to_move() != mover {
-            if RU::CHECK && !self.p.can_submit::<RU>(mover) {
+            if RU::CHECK && !self.can_submit(mover) {
                 // The royal is left to be taken.
                 return -(MATE - ply as i32 - 1);
             }
@@ -444,7 +511,7 @@ impl<RU: Rules> Search<RU> {
             self.p.undo(u);
             return v;
         }
-        let in_check = RU::CHECK && turn_start && self.p.in_check_fast::<RU>(mover);
+        let in_check = RU::CHECK && turn_start && self.in_check(mover);
         let mut best = NONE;
         if !in_check {
             best = self.eval(mover);
@@ -458,7 +525,7 @@ impl<RU: Rules> Search<RU> {
         if caps >= 2 && !in_check {
             return best;
         }
-        let kids = self.children(mover, 0, ply, 0, true);
+        let kids = self.children(mover, 0, ply, 0, true, !in_check);
         for (st, sc) in kids {
             let Step::Move(m) = st else { continue };
             if !in_check && (m.cap == 0 || sc < (1 << 20)) {
@@ -506,7 +573,7 @@ impl<RU: Rules> Search<RU> {
             return self.p.alive[mover];
         }
         if !self.p.pending.is_empty() {
-            let kids = self.children(mover, 2, 0, 0, false);
+            let kids = self.children(mover, 2, 0, 0, false, false);
             for (st, _) in kids {
                 let u = self.play(&st);
                 out.push(st);
@@ -519,7 +586,7 @@ impl<RU: Rules> Search<RU> {
             }
             return false;
         }
-        if self.p.to_move() != mover && self.p.can_submit::<RU>(mover) {
+        if self.p.to_move() != mover && self.can_submit(mover) {
             return true;
         }
         let mut ms = Vec::new();
@@ -612,8 +679,17 @@ impl<RU: Rules> Search<RU> {
         let t0 = Instant::now();
         let mover = self.p.to_move();
         let level = lim.level.clamp(1, 8);
-        self.noise = [0, 260, 200, 150, 110, 75, 45, 20, 0][level as usize];
-        let max_depth = lim.depth.min([0, 1, 1, 2, 2, 3, 4, 6, 99][level as usize]).max(1);
+        // Levels 1 to 7 (super::skill, as standard 5D's): limited depth and nodes, part of the
+        // multiverse understood, and a few candidate turns to sample a plausible one from.
+        let skill = (level < 8).then(|| super::skill::config(level));
+        self.understanding = skill.map_or(100, |c| c.understanding);
+        self.travel_red = skill.map_or(0, |c| c.travel_reduction);
+        let max_depth = skill.map_or(lim.depth, |c| lim.depth.min(c.depth)).max(1);
+        let lim_nodes = match skill {
+            Some(c) if lim.nodes == 0 || lim.nodes > c.nodes => c.nodes,
+            _ => lim.nodes,
+        };
+        let multipv = skill.map_or(lim.multipv, |c| lim.multipv.max(c.candidates));
         self.deadline = lim.movetime.map(|d| t0 + d);
         self.stopped = false;
         self.nodes = 0;
@@ -621,9 +697,34 @@ impl<RU: Rules> Search<RU> {
         let mut have = false;
         for d in 1..=max_depth {
             // Depth 1 always finishes (only the clock stops it): its line is the turn's base.
-            self.lim_nodes = if have { lim.nodes } else { 0 };
+            self.lim_nodes = if have { lim_nodes } else { 0 };
             self.excluded.clear();
-            let v = self.negamax(d, -INF, INF, mover, 0, true);
+            // Aspiration: a window around the last depth's score, widened on a fail.
+            let mut v;
+            if have && d >= 4 && best.score.abs() < MATE_BOUND {
+                let mut w = ASP_WINDOW;
+                let (mut lo, mut hi) = (best.score - w, best.score + w);
+                loop {
+                    v = self.negamax(d, lo, hi, mover, 0, true);
+                    if self.stopped {
+                        break;
+                    }
+                    w *= 2;
+                    if v <= lo && lo > -INF {
+                        lo = (v - w).max(-INF);
+                    } else if v >= hi && hi < INF {
+                        hi = (v + w).min(INF);
+                    } else {
+                        break;
+                    }
+                    if w > 1000 {
+                        lo = -INF;
+                        hi = INF;
+                    }
+                }
+            } else {
+                v = self.negamax(d, -INF, INF, mover, 0, true);
+            }
             if self.stopped && have {
                 break;
             }
@@ -636,7 +737,7 @@ impl<RU: Rules> Search<RU> {
             have = true;
             let mut lines = vec![(v, best.pv.clone())];
             // MultiPV: the next best turns, each without the first steps found before it.
-            while lines.len() < lim.multipv.max(1) && !self.stopped {
+            while lines.len() < multipv.max(1) && !self.stopped {
                 let Some(first) = lines.last().and_then(|l| l.1.first()).copied() else { break };
                 self.excluded.push(pack(&first));
                 let v2 = self.negamax(d, -INF, INF, mover, 0, true);
@@ -659,6 +760,36 @@ impl<RU: Rules> Search<RU> {
                 if t0.elapsed() * 2 > mt {
                     break;
                 }
+            }
+        }
+        // Levels 1 to 7: a plausible turn among the candidates, not always the best.
+        if skill.is_some() && best.lines.len() > 1 {
+            let mut risks = Vec::with_capacity(best.lines.len());
+            let vals = self.vals;
+            for (_, pv) in &best.lines {
+                let before = super::skill::material(&self.p, &vals, 2);
+                let mut undos = Vec::new();
+                for st in pv {
+                    match st {
+                        Step::Submit => break,
+                        st => undos.push(self.play(st)),
+                    }
+                    if self.p.over.is_some() {
+                        break;
+                    }
+                }
+                let after = super::skill::material(&self.p, &vals, 2);
+                let won = (before[1 - mover] - after[1 - mover]) - (before[mover] - after[mover]);
+                let risk = if self.p.over.is_some() { 0 } else { super::skill::material_risk::<RU>(&mut self.p, mover) };
+                while let Some(u) = undos.pop() {
+                    self.p.undo(u);
+                }
+                risks.push((risk - won).max(0));
+            }
+            let scores: Vec<i32> = best.lines.iter().map(|l| l.0).collect();
+            if let Some(k) = super::skill::pick(&scores, &risks, level, MATE_BOUND, super::skill::seed(self.p.hash)) {
+                best.pv = best.lines[k].1.clone();
+                best.score = best.lines[k].0;
             }
         }
         let lines0 = self.p.line_ids().count();

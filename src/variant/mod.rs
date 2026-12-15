@@ -8,9 +8,14 @@
 //! is compiled for it alone (as Peras compiles its variants), with no runtime switches.
 
 pub mod eval;
+pub mod four;
+pub mod four_api;
+pub mod four_search;
+pub mod net;
 pub mod play;
 pub mod pos;
 pub mod search;
+pub mod skill;
 #[cfg(test)]
 mod tests;
 
@@ -376,6 +381,9 @@ fn undo_check<RU: Rules>(p: &mut Pos, s: usize, depth: u32) -> Option<(Vec<Json>
 
 /// The rules commands of the JSON API (`vmoves`, `vplay`, `vperft`, `vsearch`).
 pub fn command(cmd: &str, j: &Json, info: &mut dyn FnMut(&str)) -> Result<Json, String> {
+    if j.get("variant").str() == Some("four") {
+        return four_api::command(cmd, j, info);
+    }
     let kind = Kind::parse(j.get("variant").str().unwrap_or("")).ok_or("unknown variant")?;
     let mut p = parse_state(j.get("state"))?;
     with_rules!(kind, RU, command_for::<RU>(cmd, j, &mut p, info))

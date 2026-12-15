@@ -51,9 +51,61 @@ const CENTRE_W: [i32; 16] = [0, 2, 8, 4, 1, 2, 0, 4, 4, 4, 2, 0, 0, 0, 0, 0];
 /// Hex: large for knights and kings, linear for rooks and queens, near zero for bishops.
 const CENTRE_HEX: [i32; 16] = [0, 2, 10, 1, 4, 3, 0, 4, 4, 4, 2, 0, 0, 0, 0, 0];
 
-/// The position's value for seat `s` (centipawns).
+/// Features per side of the residual net (src/variant/net.rs), in [`eval_full`]'s order.
+pub const NS: usize = 17;
+/// Global features.
+pub const NG: usize = 5;
+/// Net inputs: the side to move's block, the other side's, the globals.
+pub const NI: usize = 2 * NS + NG;
+
+/// The position's value for seat `s` (centipawns): the handcrafted value plus the variant's
+/// residual net, if one is embedded.
 pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
+    match super::net::get::<RU>() {
+        None => eval_full::<RU>(p, s, None),
+        Some(net) => {
+            // The net knows positions from the side to move's view (its records are turn
+            // starts): a finished turn not yet handed over is valued as the next seat's.
+            let stm = p.to_move();
+            let mut x = [0f32; NI];
+            let base = eval_full::<RU>(p, stm, Some(&mut x));
+            let v = base + net.residual(&x);
+            if stm == s { v } else { -v }
+        }
+    }
+}
+
+/// The handcrafted value for seat `s`, and with `feats` the net's inputs from `s`'s view
+/// (`s` is the seat to move whenever the search evaluates).
+pub fn eval_full<RU: Rules>(p: &Pos, s: usize, feats: Option<&mut [f32; NI]>) -> i32 {
+    eval_parts::<RU>(p, s, feats).0
+}
+
+/// Kairos's weaker levels: the value as a player who understands only `understanding` percent
+/// of the multiverse sees it. The board-local part (material, centralisation, pawn progress,
+/// king safety, every timeline's board at full weight) is always seen; the rest (timeline slots,
+/// boards to move, inactive timelines counting half, the residual net) only in part.
+pub fn eval_skill<RU: Rules>(p: &Pos, s: usize, understanding: i32) -> i32 {
+    let full = eval::<RU>(p, s);
+    if understanding >= 100 {
+        return full;
+    }
+    let local = eval_parts::<RU>(p, s, None).1;
+    local + ((full as i64 - local as i64) * understanding as i64 / 100) as i32
+}
+
+/// The handcrafted value for seat `s` and its board-local part (see [`eval_skill`]).
+fn eval_parts<RU: Rules>(p: &Pos, s: usize, feats: Option<&mut [f32; NI]>) -> (i32, i32) {
     let g = &*p.geo;
+    let mut local = [0i32; 2];
+    // Per seat: [0..5) material counts P N B R Q on active boards, [5..10) on inactive ones,
+    // 10 other pieces (active), 11 centralisation, 12 pawn progress, 13 king terms (pawns,
+    // active), 14 active boards without its king, 15 timelines it created, 16 active boards it
+    // moves next on.
+    let mut f = [[0f32; NS]; 2];
+    let want = feats.is_some();
+    let mut n_active = 0;
+    let mut n_inactive = 0;
     let vals = values::<RU>();
     let n = (g.w * g.h) as usize;
     let maxc = g.centre[..n].iter().zip(g.on.iter()).filter(|p| *p.1).map(|p| *p.0).max().unwrap_or(4);
@@ -73,6 +125,12 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
             // Kairos's "boards to move": every active board the seat moves next on.
             let v = line.start + line.boards.len() as i32 - 1;
             sc[((v + 1) & 1) as usize] += 2 * tw.1;
+            n_active += 1;
+            if want {
+                f[((v + 1) & 1) as usize][16] += 1.0;
+            }
+        } else {
+            n_inactive += 1;
         }
         let mut side = [0i32; 2];
         let mut kings = [usize::MAX; 2];
@@ -85,17 +143,39 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
             let t = seat(c);
             let cw = if RU::HEX { CENTRE_HEX[k] } else { CENTRE_W[k] };
             let mut v = vals[k] + cw * (maxc - g.centre[i]);
+            let mut prog = 0;
             if k == P as usize {
                 // Progress towards promotion.
                 let (_, y) = g.xy(i);
                 let adv = if t == 0 { y } else { g.h - 1 - y };
-                v += adv * adv * 2;
+                prog = adv * adv * 2;
+                v += prog;
+            }
+            if want && k != K as usize {
+                let slot = match kind(c) {
+                    P => Some(0),
+                    N => Some(1),
+                    B => Some(2),
+                    R => Some(3),
+                    Q => Some(4),
+                    _ => None,
+                };
+                match slot {
+                    Some(j) => f[t][j + if active { 0 } else { 5 }] += 1.0,
+                    None if active => f[t][10] += 1.0,
+                    None => {}
+                }
+                if active {
+                    f[t][11] += (cw * (maxc - g.centre[i])) as f32 / 100.0;
+                    f[t][12] += prog as f32 / 100.0;
+                }
             }
             if k == K as usize {
                 kings[t] = i;
             }
             side[t] += v;
         }
+        let before = side;
         if RU::ATOMIC {
             atomic_kings(brd, g, &kings, &mut side);
         } else if RU::DUCK {
@@ -103,15 +183,44 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
         } else {
             hex_kings(brd, g, &kings, &mut side);
         }
+        if want && active {
+            for t in 0..2 {
+                f[t][13] += (side[t] - before[t]) as f32 / 100.0;
+                if kings[t] == usize::MAX {
+                    f[t][14] += 1.0;
+                }
+            }
+        }
         sc[0] += side[0] * wt;
         sc[1] += side[1] * wt;
+        local[0] += side[0];
+        local[1] += side[1];
     }
     // Kairos's timeline slots: each seat may lead the other by one timeline and keep it active,
     // so a spare slot is a threat (a new active board) the other side can't answer in kind.
     for t in 0..2 {
         sc[t] += 2 * tw.0 * (1 + created[1 - t] - created[t]).clamp(0, 4);
     }
-    (sc[s] - sc[1 - s]) / 2
+    // Tempo: the side to move's next step is worth something (without it, a search ending on
+    // the mover's own step reads higher than one ending on the reply: scores flip by depth).
+    // Half the score swing between odd and even depths from the start position; not in Duck
+    // chess, where it lost (-18).
+    let tempo = if RU::HEX { 25 } else if RU::ATOMIC { 13 } else { 0 };
+    let base = (sc[s] - sc[1 - s]) / 2 + if p.to_move() == s { tempo } else { -tempo };
+    if let Some(x) = feats {
+        for t in 0..2 {
+            f[t][15] = created[t] as f32;
+        }
+        x[..NS].copy_from_slice(&f[s]);
+        x[NS..2 * NS].copy_from_slice(&f[1 - s]);
+        let gl = &mut x[2 * NS..];
+        gl[0] = n_active as f32;
+        gl[1] = n_inactive as f32;
+        gl[2] = (base as f32 / 100.0).clamp(-30.0, 30.0);
+        gl[3] = p.must(s).len() as f32;
+        gl[4] = if p.to_move() == s { 1.0 } else { 0.0 };
+    }
+    (base, local[s] - local[1 - s] + if p.to_move() == s { tempo } else { -tempo })
 }
 
 /// The default timeline weights (slot, board to move), in centipawns.

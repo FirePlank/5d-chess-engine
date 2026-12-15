@@ -1,0 +1,129 @@
+# Sharded SPRT of the rule-variant search (Atomic, Duck, Hex: feature `variants`) on
+# GitHub-hosted runners. Every test is a `test: <name>` commit on the `vsprt` branch carrying
+# .github/vsprt.json; old = the config's ref, new = that commit. Shards play with
+# `ktools vsprt` (two Kairos processes asked with 5DUCI vsearch, as the site asks) and post
+# their pentanomial pair counts as commit statuses; scripts/vsprt_run.sh sums them.
+name: VSPRT remote
+
+on:
+  push:
+    branches: [vsprt]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: vsprt
+  cancel-in-progress: false
+
+env:
+  RUSTFLAGS: -C target-cpu=x86-64-v3
+
+jobs:
+  setup:
+    if: "github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'test: ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      shards: ${{ steps.cfg.outputs.shards }}
+      per_shard: ${{ steps.cfg.outputs.per_shard }}
+      movetime: ${{ steps.cfg.outputs.movetime }}
+      variants: ${{ steps.cfg.outputs.variants }}
+      max_seconds: ${{ steps.cfg.outputs.max_seconds }}
+      seed_base: ${{ steps.cfg.outputs.seed_base }}
+      vopen: ${{ steps.cfg.outputs.vopen }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read config
+        id: cfg
+        run: |
+          c=.github/vsprt.json
+          shards=$(jq -r '.shards // 40' $c)
+          pairs=$(jq -r '.pairs' $c)
+          {
+            echo "shards=$(jq -nc --argjson n $shards '[range(1; $n + 1)]')"
+            echo "per_shard=$(( (pairs + shards - 1) / shards ))"
+            echo "old=$(jq -r '.old' $c)"
+            echo "movetime=$(jq -r '.movetime // 100' $c)"
+            echo "variants=$(jq -r '.variants // "atomic,duck,hex"' $c)"
+            echo "max_seconds=$(jq -r '.max_seconds // 0' $c)"
+            echo "seed_base=$(jq -r '.seed_base // 0' $c)"
+            echo "vopen=$(jq -r '.vopen // 2' $c)"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: vsprt-bin
+          cache-directories: target-old
+
+      - name: Build new
+        run: |
+          mkdir -p bins
+          cargo build --release --features variants --bin kairos --bin ktools
+          cp target/release/kairos bins/new-kairos
+          cp target/release/ktools bins/ktools
+
+      - name: Build old
+        run: |
+          git worktree add ../old "${{ steps.cfg.outputs.old }}"
+          (cd ../old && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target-old" cargo build --release --features variants --bin kairos)
+          cp target-old/release/kairos bins/old-kairos
+          if cmp -s bins/old-kairos bins/new-kairos; then echo "::error::Null test: new and old engine are identical"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bins
+          path: bins/
+          retention-days: 1
+
+  play:
+    needs: setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.setup.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/sprt_merge.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bins
+          path: bins
+
+      - name: Play shard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOPEN: ${{ needs.setup.outputs.vopen }}
+        run: |
+          chmod +x bins/*
+          G="shard_${{ matrix.shard }}.jsonl"
+          touch "$G"
+          report() {
+            gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$1" \
+              -f context="vsprt/shard-${{ matrix.shard }}" -f description="$(python3 scripts/sprt_merge.py --counts "$G")" \
+              > /dev/null || true
+          }
+          ( while sleep 120; do report pending; done ) &
+          ./bins/ktools vsprt "${{ needs.setup.outputs.variants }}" "$PWD/bins/old-kairos" "$PWD/bins/new-kairos" \
+            "${{ needs.setup.outputs.per_shard }}" "${{ needs.setup.outputs.movetime }}" \
+            "$(( ${{ matrix.shard }} + ${{ needs.setup.outputs.seed_base }} ))" "$G" "$(nproc)" "${{ needs.setup.outputs.max_seconds }}"
+          kill %1 2> /dev/null || true
+          report success
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: shard_${{ matrix.shard }}.jsonl
+          retention-days: 3

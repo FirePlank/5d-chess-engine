@@ -106,6 +106,19 @@ fn main() {
         // The site's rule variants: engine matches (`vmatch <variant> <games> <A> <B> [threads]`).
         #[cfg(feature = "variants")]
         "vmatch" => kairos::variant::play::vmatch_cli(&args[2..]),
+        // Old against new over engine processes (the variant SPRT's shards: scripts/vsprt_run.sh).
+        #[cfg(feature = "variants")]
+        "vsprt" => kairos::variant::play::vsprt_cli(&args[2..]),
+        // 4-player 5D: a search or a self-play game (`v4 think|play ffa|teams [ms] [turns]`).
+        #[cfg(feature = "variants")]
+        "v4" => kairos::variant::four_search::cli(&args[2..]),
+        #[cfg(feature = "variants")]
+        "v4json" => kairos::variant::four_search::json_cli(&args[2..]),
+        #[cfg(feature = "variants")]
+        "v4match" => kairos::variant::four_search::match_cli(&args[2..]),
+        // Self-play records for the variants' residual nets.
+        #[cfg(feature = "variants")]
+        "vdata" => kairos::variant::play::vdata_cli(&args[2..]),
         #[cfg(feature = "variants")]
         "vthink" => kairos::variant::play::vthink_cli(&args[2..]),
         "dump" => {
