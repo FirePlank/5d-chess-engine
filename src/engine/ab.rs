@@ -3971,9 +3971,10 @@ impl AlphaBeta {
                 let (amin, amax) = s.get_active_range();
                 let tl = (amax - amin + 1).max(3);
                 // Improving (the evaluation above its value two plies up, same side to move):
-                // the margin of one ply less (Stockfish).
+                // the margin of one ply less (Stockfish), never below one ply's: at depth 1 a
+                // zero margin returned the bare static evaluation, blind to a hanging piece.
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
-                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
+                if e - RFP_MARGIN * (depth - improving as i32).max(1) * tl / 3 / (1 + fresh as i32) >= beta {
                     return e;
                 }
             }
