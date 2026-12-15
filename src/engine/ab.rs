@@ -4031,7 +4031,11 @@ impl AlphaBeta {
                     self.prev_keys[ply] = remembered_key(s, &ta);
                     self.note_prior(s, &ta, ply, self.prev_keys[ply] != NO_KEY);
                     if let Some(mark) = Self::make_checked(s, &ta) {
-                        let v = -self.negamax(s, depth - 4, ply + 1, -pb, -pb + 1, false);
+                        // Quiescence first (Stockfish): only a capture that holds there gets the deeper search.
+                        let mut v = -self.qsearch(s, ply + 1, -pb, -pb + 1, QDEPTH, None);
+                        if v >= pb && !self.aborted && depth - 4 > 0 {
+                            v = -self.negamax(s, depth - 4, ply + 1, -pb, -pb + 1, false);
+                        }
                         s.unmake(mark);
                         if self.aborted {
                             return 0;
