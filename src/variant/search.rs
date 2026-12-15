@@ -22,6 +22,8 @@ pub const INF: i32 = 31000;
 pub const NONE: i32 = -32000;
 const MAXPLY: usize = 120;
 const MATE_BOUND: i32 = MATE - 1000;
+/// Reverse futility margin per depth step (centipawns).
+const RFP_MARGIN: i32 = 120;
 /// Static values stay well inside the mate scores (many timelines add up).
 const EVAL_MAX: i32 = 20000;
 
@@ -321,6 +323,14 @@ impl<RU: Rules> Search<RU> {
                 if e.bound == EXACT || (e.bound == LOWER && s >= beta) || (e.bound == UPPER && s <= alpha) {
                     return s;
                 }
+            }
+        }
+        // Reverse futility: at a turn start far enough above beta that a few steps won't bring
+        // it back, the static value stands.
+        if ply > 0 && turn_start && !in_check && beta - alpha == 1 && depth <= 4 && beta.abs() < MATE_BOUND {
+            let e = self.eval(mover);
+            if e - RFP_MARGIN * depth >= beta {
+                return e;
             }
         }
         let mut kids = self.children(mover, depth, ply, tt_step, false);
