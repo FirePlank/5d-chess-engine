@@ -5791,7 +5791,19 @@ impl AlphaBeta {
                         // A late action that beat the best at full depth with a null window.
                         let mut nw_high = false;
                         let v = if k == 0 {
-                            -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
+                            let mut v = -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true);
+                            // The last best failed low: it is searched again at once with no lower
+                            // bound, before the other actions. Searched at the old lower edge,
+                            // they could only tell they were no better than it, and a depth
+                            // interrupted there kept the failing action.
+                            if !self.aborted && v <= alpha && alpha > -INF {
+                                lo = -INF;
+                                alpha = lo;
+                                tries += 1;
+                                fail_high = None;
+                                v = -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true);
+                            }
+                            v
                         } else {
                             // Late root actions are reduced, never pruned.
                             let child_check = if depth >= 2 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
