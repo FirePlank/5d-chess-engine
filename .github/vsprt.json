@@ -1,0 +1,11 @@
+{
+  "name": "pvs",
+  "old": "50a46f817bb64a575660c5206b72cb2f5d4f3718",
+  "pairs": 8000,
+  "shards": 40,
+  "movetime": 100,
+  "variants": "atomic,duck,hex",
+  "max_seconds": 780,
+  "seed_base": 0,
+  "vopen": 2
+}
