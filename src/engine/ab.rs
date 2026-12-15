@@ -4024,7 +4024,7 @@ impl AlphaBeta {
             // by a wide margin cuts here (unless a TT entry almost as deep already says it
             // doesn't). The margin is Stockfish's in this evaluation's scale.
             if depth >= 4 && !threat
-                && let Some(ta) = tt_action.clone() && Self::is_tactical(s, &ta) {
+                && let Some(ta) = tt_action.clone() {
                 let pb = beta + PROBCUT_MARGIN;
                 let known_low = self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && mate_from_tt(e.score, ply) < pb).unwrap_or(false);
                 if !known_low && pb < MATE - 1000 {
