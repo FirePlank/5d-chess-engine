@@ -3973,7 +3973,10 @@ impl AlphaBeta {
                 // Improving (the evaluation above its value two plies up, same side to move):
                 // the margin of one ply less (Stockfish).
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
-                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
+                // Not where the table holds an upper bound below beta: a search already refuted
+                // the static evaluation here.
+                let known_low = self.tt.probe(key, |t| matches!(t.bound, Bound::Upper | Bound::Exact) && mate_from_tt(t.score, ply) < beta).unwrap_or(false);
+                if !known_low && e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
                     return e;
                 }
             }
