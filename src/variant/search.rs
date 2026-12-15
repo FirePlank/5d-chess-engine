@@ -362,8 +362,9 @@ impl<RU: Rules> Search<RU> {
             }
         }
         // Reverse futility: at a turn start far enough above beta that a few steps won't bring
-        // it back, the static value stands.
-        if ply > 0 && turn_start && !in_check && beta - alpha == 1 && depth <= 4 && beta.abs() < MATE_BOUND {
+        // it back, the static value stands. Not in Duck chess (no check: a static value says
+        // little about the open lines a duck can't cover).
+        if !RU::DUCK && ply > 0 && turn_start && !in_check && beta - alpha == 1 && depth <= 4 && beta.abs() < MATE_BOUND {
             let e = self.eval(mover);
             if e - RFP_MARGIN * depth >= beta {
                 return e;
