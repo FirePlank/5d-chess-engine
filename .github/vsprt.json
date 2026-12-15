@@ -1,6 +1,6 @@
 {
-  "name": "rfp",
-  "old": "515d98e",
+  "name": "rfp_noduck",
+  "old": "67d3787",
   "pairs": 8000,
   "shards": 40,
   "movetime": 100,
