@@ -833,11 +833,11 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     let mut s = Search::new(p.clone(), mb);
     let t = s.think(&lim, &mut |d, v, nodes, ms, pv| {
         let nps = if ms > 0 { nodes * 1000 / ms } else { 0 };
-        let line = obj![("score", v.clamp(-MATE, MATE)), ("mate", Json::Null), ("pv", pv_turns(pv))];
+        let line = obj![("score", v.clamp(-MATE, MATE)), ("mate", mate_json(v)), ("pv", pv_turns(pv))];
         let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("lines", Json::Arr(vec![line]))];
         info(&format!("vinfo {}", o));
     });
-    let line = obj![("score", t.score.clamp(-MATE, MATE)), ("mate", Json::Null), ("pv", pv_turns(&t.pv))];
+    let line = obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score)), ("pv", pv_turns(&t.pv))];
     Ok(obj![
         ("turn", Json::Arr(t.turn.iter().map(super::four_api::step_json).collect())),
         ("score", t.score.clamp(-MATE, MATE)),
@@ -847,6 +847,16 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
         ("seat", mover as i32),
         ("lines", Json::Arr(vec![line])),
     ])
+}
+
+/// A won or lost game's score as turns to its end (each player's turn is one), signed for the
+/// side to move (the analysis board shows it as #N); null for any other score.
+fn mate_json(v: i32) -> Json {
+    if v.abs() < MATE_BOUND {
+        return Json::Null;
+    }
+    let n = (MATE - v.abs()).max(1);
+    Json::from(if v > 0 { n } else { -n })
 }
 
 /// A search line (pv_text's steps) as the analysis board reads it: turns of step records, up to
