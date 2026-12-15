@@ -176,7 +176,11 @@ pub fn eval_full<RU: Rules>(p: &Pos, s: usize, feats: Option<&mut [f32; NI]>) ->
     for t in 0..2 {
         sc[t] += 2 * tw.0 * (1 + created[1 - t] - created[t]).clamp(0, 4);
     }
-    let base = (sc[s] - sc[1 - s]) / 2;
+    // Tempo: the side to move's next step is worth something (without it, a search ending on
+    // the mover's own step reads higher than one ending on the reply: scores flip by depth).
+    // Half the score swing between odd and even depths from the start position.
+    let tempo = if RU::HEX { 25 } else if RU::ATOMIC { 13 } else { 9 };
+    let base = (sc[s] - sc[1 - s]) / 2 + if p.to_move() == s { tempo } else { -tempo };
     if let Some(x) = feats {
         for t in 0..2 {
             f[t][15] = created[t] as f32;

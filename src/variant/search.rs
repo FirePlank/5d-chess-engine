@@ -111,6 +111,9 @@ pub struct Search<RU: Rules> {
     vals: [i32; 16],
     /// MultiPV: first steps the root skips (the lines found already at this depth).
     excluded: Vec<u64>,
+    /// Royal-capture answers by position (check variants: `can_submit`, `in_check_fast`
+    /// test every piece's captures, most of the search's time): (key, answer).
+    royal: Vec<(u64, bool)>,
     _r: PhantomData<RU>,
 }
 
@@ -137,6 +140,7 @@ impl<RU: Rules> Search<RU> {
             noise: 0,
             vals: values::<RU>(),
             excluded: Vec::new(),
+            royal: if RU::CHECK { vec![(0, false); 1 << 16] } else { Vec::new() },
             _r: PhantomData,
         }
     }
@@ -150,6 +154,37 @@ impl<RU: Rules> Search<RU> {
             k ^= mix(self.p.sleeping.len() as u64 ^ 0x5eef);
         }
         k
+    }
+
+    /// `p.can_submit(s)`, remembered by position.
+    fn can_submit(&mut self, s: usize) -> bool {
+        let p = &self.p;
+        if !RU::CHECK || p.over.is_some() || !p.pending.is_empty() || p.to_move() == s {
+            return p.can_submit::<RU>(s);
+        }
+        let key = self.key(s) ^ 0x5b_d1e9_955a_2b3f;
+        let slot = (key as usize) & (self.royal.len() - 1);
+        if self.royal[slot].0 == key {
+            return self.royal[slot].1;
+        }
+        let r = self.p.can_submit::<RU>(s);
+        self.royal[slot] = (key, r);
+        r
+    }
+
+    /// `p.in_check_fast(s)`, remembered by position.
+    fn in_check(&mut self, s: usize) -> bool {
+        if !RU::CHECK || self.p.over.is_some() {
+            return false;
+        }
+        let key = self.key(s) ^ 0x1c4e_c7a3_0f6d_8b21;
+        let slot = (key as usize) & (self.royal.len() - 1);
+        if self.royal[slot].0 == key {
+            return self.royal[slot].1;
+        }
+        let r = self.p.in_check_fast::<RU>(s);
+        self.royal[slot] = (key, r);
+        r
     }
 
     fn eval(&self, mover: usize) -> i32 {
@@ -225,7 +260,8 @@ impl<RU: Rules> Search<RU> {
     }
 
     /// The children of a node with their order scores, best first.
-    fn children(&mut self, mover: usize, depth: i32, ply: usize, tt_step: u64, qs: bool) -> Vec<(Step, i32)> {
+    /// `caps`: quiescence out of check, which plays only captures: only they are generated.
+    fn children(&mut self, mover: usize, depth: i32, ply: usize, tt_step: u64, qs: bool, caps: bool) -> Vec<(Step, i32)> {
         let mut out: Vec<(Step, i32)> = Vec::new();
         if !self.p.pending.is_empty() {
             let mut opts = Vec::new();
@@ -245,12 +281,12 @@ impl<RU: Rules> Search<RU> {
         let mut ms = Vec::new();
         if self.p.to_move() == mover {
             let Some(first) = self.p.first_must(mover) else { return out };
-            self.p.candidates::<RU>(mover, first, &mut ms);
+            self.p.candidates_f::<RU>(mover, first, &mut ms, caps);
             if !qs {
                 self.p.shifts::<RU>(mover, Some(first), &mut ms);
             }
         } else {
-            if self.p.can_submit::<RU>(mover) {
+            if self.can_submit(mover) {
                 let bonus = if tt_step == 1 || tt_step == 0 { 1 << 30 } else { 1 << 28 };
                 out.push((Step::Submit, bonus));
             }
@@ -305,7 +341,7 @@ impl<RU: Rules> Search<RU> {
             return self.eval(mover);
         }
         let mut depth = depth;
-        let in_check = RU::CHECK && turn_start && self.p.in_check_fast::<RU>(mover);
+        let in_check = RU::CHECK && turn_start && self.in_check(mover);
         if in_check {
             depth += 1;
         }
@@ -334,7 +370,7 @@ impl<RU: Rules> Search<RU> {
                 return e;
             }
         }
-        let mut kids = self.children(mover, depth, ply, tt_step, false);
+        let mut kids = self.children(mover, depth, ply, tt_step, false, false);
         if ply == 0 && !self.excluded.is_empty() {
             let ex = &self.excluded;
             kids.retain(|(st, _)| !ex.contains(&pack(st)));
@@ -453,7 +489,7 @@ impl<RU: Rules> Search<RU> {
             return self.eval(mover);
         }
         if !self.p.pending.is_empty() {
-            let kids = self.children(mover, 0, ply, 0, true);
+            let kids = self.children(mover, 0, ply, 0, true, false);
             let Some((st, _)) = kids.first().copied() else { return NONE };
             let u = self.play(&st);
             let v = self.qsearch_caps(alpha, beta, mover, ply + 1, qd, false, caps);
@@ -461,7 +497,7 @@ impl<RU: Rules> Search<RU> {
             return v;
         }
         if self.p.to_move() != mover {
-            if RU::CHECK && !self.p.can_submit::<RU>(mover) {
+            if RU::CHECK && !self.can_submit(mover) {
                 // The royal is left to be taken.
                 return -(MATE - ply as i32 - 1);
             }
@@ -471,7 +507,7 @@ impl<RU: Rules> Search<RU> {
             self.p.undo(u);
             return v;
         }
-        let in_check = RU::CHECK && turn_start && self.p.in_check_fast::<RU>(mover);
+        let in_check = RU::CHECK && turn_start && self.in_check(mover);
         let mut best = NONE;
         if !in_check {
             best = self.eval(mover);
@@ -485,7 +521,7 @@ impl<RU: Rules> Search<RU> {
         if caps >= 2 && !in_check {
             return best;
         }
-        let kids = self.children(mover, 0, ply, 0, true);
+        let kids = self.children(mover, 0, ply, 0, true, !in_check);
         for (st, sc) in kids {
             let Step::Move(m) = st else { continue };
             if !in_check && (m.cap == 0 || sc < (1 << 20)) {
@@ -533,7 +569,7 @@ impl<RU: Rules> Search<RU> {
             return self.p.alive[mover];
         }
         if !self.p.pending.is_empty() {
-            let kids = self.children(mover, 2, 0, 0, false);
+            let kids = self.children(mover, 2, 0, 0, false, false);
             for (st, _) in kids {
                 let u = self.play(&st);
                 out.push(st);
@@ -546,7 +582,7 @@ impl<RU: Rules> Search<RU> {
             }
             return false;
         }
-        if self.p.to_move() != mover && self.p.can_submit::<RU>(mover) {
+        if self.p.to_move() != mover && self.can_submit(mover) {
             return true;
         }
         let mut ms = Vec::new();

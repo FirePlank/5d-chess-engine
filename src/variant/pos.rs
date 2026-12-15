@@ -307,22 +307,47 @@ fn place_hash(h: u64, l: i32, v: i32) -> u64 {
 pub struct Board {
     pub sq: [u8; MAXSQ],
     pub hash: u64,
+    /// Each seat's king square: NO_SQ for none, MANY_KINGS for several (a king that travelled
+    /// to a board with its own king); kept by `set` and `rehash`, for the royal-capture test.
+    pub kings: [u8; 2],
 }
 
 impl Board {
     pub fn empty() -> Board {
-        Board { sq: [0; MAXSQ], hash: 0 }
+        Board { sq: [0; MAXSQ], hash: 0, kings: [NO_SQ; 2] }
     }
     #[inline(always)]
     pub fn set(&mut self, i: usize, c: u8) {
-        self.hash ^= zob(i, self.sq[i]) ^ zob(i, c);
+        let old = self.sq[i];
+        self.hash ^= zob(i, old) ^ zob(i, c);
         self.sq[i] = c;
+        if old != 0 && kind(old) == K {
+            self.find_king(seat(old));
+        }
+        if c != 0 && kind(c) == K {
+            self.find_king(seat(c));
+        }
+    }
+    fn find_king(&mut self, t: usize) {
+        let mut k = NO_SQ;
+        for (i, &q) in self.sq.iter().enumerate() {
+            if q != 0 && kind(q) == K && seat(q) == t {
+                if k != NO_SQ {
+                    self.kings[t] = MANY_KINGS;
+                    return;
+                }
+                k = i as u8;
+            }
+        }
+        self.kings[t] = k;
     }
     pub fn rehash(&mut self) {
         self.hash = 0;
         for i in 0..MAXSQ {
             self.hash ^= zob(i, self.sq[i]);
         }
+        self.find_king(0);
+        self.find_king(1);
     }
 }
 
@@ -401,6 +426,8 @@ pub struct Move {
 }
 
 pub const NO_SQ: u8 = 255;
+/// Board::kings: several kings of the seat on the board.
+pub const MANY_KINGS: u8 = 254;
 
 impl Move {
     #[inline(always)]
@@ -867,6 +894,11 @@ impl Pos {
 
     /// The moves of the pieces on one latest board (allowed ones).
     pub fn board_moves<RU: Rules>(&self, l: i32, out: &mut Vec<Move>) {
+        self.board_moves_f::<RU>(l, out, false);
+    }
+
+    /// `board_moves`, only captures with `caps` (quiescence), in the same order.
+    pub fn board_moves_f<RU: Rules>(&self, l: i32, out: &mut Vec<Move>, caps: bool) {
         let Some(line) = self.line(l) else { return };
         let e = line.end();
         let s = seat_of(e);
@@ -878,26 +910,33 @@ impl Pos {
             }
             let n0 = out.len();
             self.piece_moves::<RU>(l, e, i, out);
-            let mut j = n0;
-            while j < out.len() {
-                if self.allowed::<RU>(&out[j]) {
-                    j += 1;
-                } else {
-                    out.swap_remove(j);
+            // In place, keeping the order (the captures' order doesn't depend on `caps`).
+            let mut w = n0;
+            for j in n0..out.len() {
+                let m = out[j];
+                if (!caps || m.cap != 0) && self.allowed::<RU>(&m) {
+                    out[w] = m;
+                    w += 1;
                 }
             }
+            out.truncate(w);
         }
     }
 
     /// The moves that make timeline `l`'s one move: from its latest board, or onto it from
     /// another board (findLegalTurn's `candidates`).
     pub fn candidates<RU: Rules>(&self, s: usize, l: i32, out: &mut Vec<Move>) {
+        self.candidates_f::<RU>(s, l, out, false);
+    }
+
+    /// `candidates`, only captures with `caps` (quiescence), in the same order.
+    pub fn candidates_f<RU: Rules>(&self, s: usize, l: i32, out: &mut Vec<Move>, caps: bool) {
         let v = self.line_end(l);
         if !self.alive[s] || self.over.is_some() || !self.pending.is_empty() {
             return;
         }
         // From the board itself, then onto it from the seat's other latest boards.
-        self.board_moves::<RU>(l, out);
+        self.board_moves_f::<RU>(l, out, caps);
         let mut buf = Vec::new();
         for l2 in self.lmin..=self.lmax {
             if l2 == l {
@@ -908,7 +947,7 @@ impl Pos {
                 continue;
             }
             buf.clear();
-            self.board_moves::<RU>(l2, &mut buf);
+            self.board_moves_f::<RU>(l2, &mut buf, caps);
             out.extend(buf.iter().filter(|m| m.tl == l && m.tv == v));
         }
     }
@@ -1226,6 +1265,9 @@ impl Pos {
                 if pc == 0 || kind(pc) == DUCK || seat(pc) != a {
                     continue;
                 }
+                if !self.hits_royal::<RU>(l, e, i, d) {
+                    continue;
+                }
                 buf.clear();
                 self.piece_moves::<RU>(l, e, i, &mut buf);
                 if let Some(m) = buf.iter().find(|m| m.cap != 0 && kind(m.cap) == K && seat(m.cap) == d && m.ep == NO_SQ) {
@@ -1234,6 +1276,77 @@ impl Pos {
             }
         }
         None
+    }
+
+    /// Whether the piece on (l, v, i) can capture a royal of `d` (piece_moves' captures without
+    /// building the moves; en passant never takes a royal). A slide along its own board is only
+    /// walked when it points at that board's king; leaps and other slides compare each target
+    /// square with the target board's king square.
+    fn hits_royal<RU: Rules>(&self, l: i32, v: i32, i: usize, d: usize) -> bool {
+        let Some(b) = self.board_at(l, v) else { return false };
+        let pc = b.sq[i];
+        let s = seat(pc);
+        if s == d {
+            return false;
+        }
+        let g = &*self.geo;
+        let (x, y) = g.xy(i);
+        let k = kind(pc);
+        // A king of `d` on board (tl, tv) at (tx, ty)?
+        let king_at = |tl: i32, tv: i32, tx: i32, ty: i32| -> bool {
+            matches!(self.at(tl, tv, tx, ty), Some(q) if q != 0 && kind(q) == K && seat(q) == d)
+        };
+        if k == P {
+            let fy = FWD[s];
+            if RU::HEX {
+                if g.pawn_caps[s].iter().any(|&(cx, cy)| king_at(l, v, x + cx, y + cy)) {
+                    return true;
+                }
+            } else if king_at(l, v, x - 1, y + fy) || king_at(l, v, x + 1, y + fy) {
+                return true;
+            }
+            let dl = LDIR[s];
+            return king_at(l + dl, v - 2, x, y) || king_at(l + dl, v + 2, x, y);
+        }
+        let leaps = &g.leaps[k as usize];
+        if !leaps.is_empty() {
+            return leaps.iter().any(|&[dx, dy, dt, dl]| king_at(l + dl, v + 2 * dt, x + dx, y + dy));
+        }
+        let own = b.kings[d];
+        let (kx, ky) = if own < MANY_KINGS { g.xy(own as usize) } else { (0, 0) };
+        for &[dx, dy, dt, dl] in &g.slides[k as usize] {
+            if dt == 0 && dl == 0 && own != MANY_KINGS {
+                // Along its own board: only towards the king there.
+                if own == NO_SQ {
+                    continue;
+                }
+                let (ex, ey) = (kx - x, ky - y);
+                let j = if dx != 0 { ex / dx } else { ey / dy };
+                if j <= 0 || ex != dx * j || ey != dy * j {
+                    continue;
+                }
+                if (1..j).all(|t| self.at(l, v, x + dx * t, y + dy * t) == Some(0)) {
+                    return true;
+                }
+                continue;
+            }
+            let mut j = 1;
+            loop {
+                let (tl, tv, tx, ty) = (l + dl * j, v + 2 * dt * j, x + dx * j, y + dy * j);
+                match self.at(tl, tv, tx, ty) {
+                    None => break,
+                    Some(0) => {}
+                    Some(q) => {
+                        if kind(q) == K && seat(q) == d {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+                j += 1;
+            }
+        }
+        false
     }
 
     /// A royal capture against `s` once it submits (the core's `nextCaptures`, check 'next').
