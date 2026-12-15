@@ -109,6 +109,9 @@ fn main() {
         // Old against new over engine processes (the variant SPRT's shards: scripts/vsprt_run.sh).
         #[cfg(feature = "variants")]
         "vsprt" => kairos::variant::play::vsprt_cli(&args[2..]),
+        // Self-play records for the variants' residual nets.
+        #[cfg(feature = "variants")]
+        "vdata" => kairos::variant::play::vdata_cli(&args[2..]),
         #[cfg(feature = "variants")]
         "vthink" => kairos::variant::play::vthink_cli(&args[2..]),
         "dump" => {

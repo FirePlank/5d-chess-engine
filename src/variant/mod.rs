@@ -8,6 +8,7 @@
 //! is compiled for it alone (as Peras compiles its variants), with no runtime switches.
 
 pub mod eval;
+pub mod net;
 pub mod play;
 pub mod pos;
 pub mod search;

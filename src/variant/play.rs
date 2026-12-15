@@ -506,3 +506,96 @@ pub fn vsprt_cli(args: &[String]) {
     });
     eprintln!("vsprt: {} pairs in {:.0} s", done.load(Ordering::SeqCst), t0.elapsed().as_secs_f64());
 }
+
+/// `ktools vdata <variants,...> <games> <nodes> <seed> <out-dir> [threads] [max-seconds]`:
+/// self-play records for the residual nets (scripts/evalnet/train.py --ni 39). Every game
+/// starts with 2 to 4 random turns; then, at each turn start where the mover is not in check,
+/// one record: eval_full's inputs for the mover, its handcrafted value, the search's score
+/// (teacher), the result for the mover (1, 0.5, 0) and the game number, as float32. Searches
+/// use `nodes` +-15%. Files: <out-dir>/vdata_<variant>_<seed>.bin.
+pub fn vdata_cli(args: &[String]) {
+    use super::eval::{eval_full, NI};
+    use std::io::Write;
+    let kinds: Vec<(Kind, String)> = args[0].split(',').map(|s| (Kind::parse(s).expect("variant"), s.to_string())).collect();
+    let games: usize = args[1].parse().expect("games");
+    let nodes: u64 = args[2].parse().expect("nodes");
+    let seed: u64 = args[3].parse().expect("seed");
+    let dir = args[4].clone();
+    let threads: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
+    let max_s: u64 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let files: Vec<Mutex<std::io::BufWriter<std::fs::File>>> = kinds
+        .iter()
+        .map(|(_, n)| Mutex::new(std::io::BufWriter::new(std::fs::File::create(format!("{dir}/vdata_{n}_{seed}.bin")).expect("out file"))))
+        .collect();
+    let t0 = std::time::Instant::now();
+    let next = AtomicUsize::new(0);
+    let recs = AtomicUsize::new(0);
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| loop {
+                if max_s > 0 && t0.elapsed().as_secs() >= max_s {
+                    break;
+                }
+                let g = next.fetch_add(1, Ordering::SeqCst);
+                if g >= games {
+                    break;
+                }
+                let vi = g % kinds.len();
+                let kind = kinds[vi].0;
+                let mut rng = Rng((seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (g as u64 + 1).wrapping_mul(104_729)) | 1);
+                let mut out: Vec<([f32; NI], f32, f32, usize)> = Vec::new();
+                let result = with_rules!(kind, RU, {
+                    let mut p = start(kind);
+                    let open = 2 + rng.below(3);
+                    let mut turn = 0;
+                    while p.over.is_none() && turn < 200 {
+                        let mover = p.to_move();
+                        let steps = if turn < open {
+                            random_turn::<RU>(&mut p, &mut rng)
+                        } else {
+                            let n = nodes * (85 + rng.below(31) as u64) / 100;
+                            let mut s = Search::<RU>::new(p.clone(), 8);
+                            let t = s.think(&Limits { depth: 64, nodes: n, movetime: Some(Duration::from_secs(60)), level: 8, multipv: 1 }, &mut |_| {});
+                            if !t.turn.is_empty() && !p.in_check::<RU>(mover) {
+                                let mut x = [0f32; NI];
+                                let base = eval_full::<RU>(&p, mover, Some(&mut x));
+                                out.push((x, base as f32, t.score.clamp(-3000, 3000) as f32, mover));
+                            }
+                            if t.turn.is_empty() { None } else { Some(t.turn) }
+                        };
+                        turn += 1;
+                        let Some(steps) = steps else {
+                            p.no_legal_turn::<RU>(mover);
+                            break;
+                        };
+                        for st in &steps {
+                            std::mem::forget(super::play_step::<RU>(&mut p, st));
+                            if p.over.is_some() {
+                                break;
+                            }
+                        }
+                        if p.over.is_none() {
+                            std::mem::forget(p.begin_turn::<RU>());
+                        }
+                    }
+                    match p.over {
+                        Some(Some(w)) => w as i32,
+                        _ => -1,
+                    }
+                });
+                let mut buf = Vec::with_capacity(out.len() * (NI + 4) * 4);
+                for (x, base, teach, mover) in &out {
+                    let r = if result < 0 { 0.5 } else if result as usize == *mover { 1.0 } else { 0.0 };
+                    for v in x.iter().chain([*base, *teach, r, g as f32].iter()) {
+                        buf.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                recs.fetch_add(out.len(), Ordering::SeqCst);
+                let mut f = files[vi].lock().unwrap();
+                let _ = f.write_all(&buf);
+                let _ = f.flush();
+            });
+        }
+    });
+    eprintln!("vdata: {} games, {} records in {:.0} s", next.load(Ordering::SeqCst).min(games), recs.load(Ordering::SeqCst), t0.elapsed().as_secs_f64());
+}
