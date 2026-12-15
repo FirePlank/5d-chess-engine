@@ -3993,7 +3993,10 @@ impl AlphaBeta {
                     }
                 }
             }
-            if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
+            // Nor where the table already holds a score below beta from a search almost as deep
+            // (ProbCut's test): the pass would cut on the static evaluation the search refuted.
+            if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta
+                && !self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && matches!(e.bound, Bound::Upper | Bound::Exact) && mate_from_tt(e.score, ply) < beta).unwrap_or(false) {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
