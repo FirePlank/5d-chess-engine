@@ -18,7 +18,17 @@ pub const N: usize = (W * H) as usize;
 pub const T: i32 = 4;
 pub const SEATS: usize = 4;
 /// Timelines run from -LOFF to LOFF - 1.
-pub const LOFF: i32 = 128;
+pub const LOFF: i32 = 512;
+/// Timelines as bits by l - lmin (2 * LOFF of them).
+pub type Bits = [u64; (2 * LOFF as usize) / 64];
+#[inline(always)]
+fn bit(b: &Bits, i: i32) -> bool {
+    i >= 0 && (i as usize) < b.len() * 64 && b[i as usize >> 6] >> (i & 63) & 1 != 0
+}
+#[inline(always)]
+fn set_bit(b: &mut Bits, i: i32) {
+    b[i as usize >> 6] |= 1 << (i & 63);
+}
 pub const NO_SQ: u8 = 255;
 pub const MANY_KINGS: u8 = 254;
 
@@ -257,7 +267,7 @@ pub struct Pos {
     pub sleeping: Vec<SleepPts>,
     pub hash: u64,
     /// The active timelines' cache: (lmin, lmax, alive) -> bits by l - lmin.
-    active_cache: Cell<(i64, u128)>,
+    active_cache: Cell<(i64, Bits)>,
 }
 
 /// What a change appended or created, for `undo`.
@@ -317,7 +327,7 @@ impl Pos {
             over: None,
             sleeping: Vec::new(),
             hash: 0,
-            active_cache: Cell::new((i64::MIN, 0)),
+            active_cache: Cell::new((i64::MIN, [0; (2 * LOFF as usize) / 64])),
         };
         for (l, start, creator, mut boards) in lines {
             for b in boards.iter_mut() {
@@ -399,16 +409,16 @@ impl Pos {
     }
 
     /// The active timelines as bits by l - lmin (`extra`: a timeline (l, creator) as if made).
-    fn active_set(&self, extra: Option<(i32, usize)>) -> (i32, u128) {
+    fn active_set(&self, extra: Option<(i32, usize)>) -> (i32, Bits) {
         let lmin = extra.map_or(self.lmin, |e| self.lmin.min(e.0));
         let lmax = extra.map_or(self.lmax, |e| self.lmax.max(e.0));
-        let mut bits = 0u128;
+        let mut bits: Bits = [0; (2 * LOFF as usize) / 64];
         let exists = |l: i32| self.line(l).is_some() || extra.is_some_and(|e| e.0 == l);
         if self.teams {
             let (a, b) = Self::range_of(lmin, lmax);
             for l in a..=b {
                 if exists(l) {
-                    bits |= 1 << (l - lmin);
+                    set_bit(&mut bits, l - lmin);
                 }
             }
             return (lmin, bits);
@@ -427,7 +437,7 @@ impl Pos {
             if c >= 0 {
                 count[c as usize] += 1;
             } else if c == -1 {
-                bits |= 1 << (l - lmin);
+                set_bit(&mut bits, l - lmin);
             }
         }
         for c in 0..4 {
@@ -447,7 +457,7 @@ impl Pos {
                 if l >= lmin && creator(l) == c as i32 {
                     i += 1;
                     if fewest == i32::MAX || i <= fewest + 1 {
-                        bits |= 1 << (l - lmin);
+                        set_bit(&mut bits, l - lmin);
                     }
                 }
             }
@@ -455,7 +465,7 @@ impl Pos {
         (lmin, bits)
     }
 
-    fn active_bits(&self) -> u128 {
+    fn active_bits(&self) -> Bits {
         let key = ((self.lmin as i64) << 40) ^ ((self.lmax as i64) << 8) ^ (self.alive.iter().enumerate().map(|(i, &a)| (a as i64) << i).sum::<i64>());
         let c = self.active_cache.get();
         if c.0 == key {
@@ -468,7 +478,7 @@ impl Pos {
 
     #[inline]
     pub fn is_active(&self, l: i32) -> bool {
-        l >= self.lmin && l <= self.lmax && self.active_bits() >> (l - self.lmin) & 1 != 0
+        l >= self.lmin && l <= self.lmax && bit(&self.active_bits(), l - self.lmin)
     }
 
     /// The present: the earliest latest board among the active timelines.
@@ -476,7 +486,7 @@ impl Pos {
         let bits = self.active_bits();
         let mut p = i32::MAX;
         for l in self.lmin..=self.lmax {
-            if bits >> (l - self.lmin) & 1 != 0 {
+            if bit(&bits, l - self.lmin) {
                 p = p.min(self.line_end(l));
             }
         }
@@ -691,15 +701,15 @@ impl Pos {
         let nl = if SIDE[s] > 0 { self.lmax + 1 } else { self.lmin - 1 };
         let (amin, bits) = self.active_set(Some((nl, s)));
         let mut others = i32::MAX;
-        for j in 0..128 {
-            if bits >> j & 1 != 0 {
+        for j in 0..(2 * LOFF) {
+            if bit(&bits, j) {
                 let l = amin + j;
                 if self.line(l).is_some() {
                     others = others.min(self.line_end(l));
                 }
             }
         }
-        let nl_active = bits >> (nl - amin) & 1 != 0;
+        let nl_active = bit(&bits, nl - amin);
         if others == pv && !nl_active {
             return;
         }
@@ -1471,10 +1481,10 @@ impl Pos {
                 if pc == 0 || seat(pc) != s {
                     continue;
                 }
+                // Every king the piece attacks (a fork counts each), as the core's kingsAttacked.
                 for d in 0..4 {
                     if d != s && self.alive[d] && hit >> d & 1 == 0 && self.hits_royal(l, e, i, d) {
                         hit |= 1 << d;
-                        break;
                     }
                 }
             }

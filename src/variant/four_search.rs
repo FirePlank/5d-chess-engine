@@ -32,6 +32,11 @@ const VAL: [i32; 7] = [0, 100, 300, 330, 500, 950, 0];
 /// FFA: centipawns per point.
 const POINT_CP: i32 = 60;
 const RFP_MARGIN: i32 = 150;
+/// The parameters Kairos plays with (Params::parse).
+/// Measured with `ktools v4match` (50 ms a turn) against the first version ("old"): Teams
+/// 0.89 of the points (tl=400,avg,tlast,tred=2), free-for-all 0.71 of the placement points with
+/// hang=50 (+159 +- 22 Elo over 60 games).
+pub const DEFAULT_PARAMS: &str = "tl=400,avg=1,tlast=1,tred=2,hang=50";
 /// Nodes of the legal-turn search when the search's line ends nowhere legal.
 const FALLBACK_BUDGET: usize = 5_000_000;
 
@@ -72,7 +77,53 @@ fn mix(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The search's switches and weights (`ktools v4match` plays two sets against each other).
+#[derive(Clone, Copy, Debug)]
+pub struct Params {
+    /// Centipawns a seat pays for each active timeline it created (more boards to move and guard).
+    pub tl_cost: i32,
+    /// Material as the mean over timelines (else the sum: a new timeline counts a whole army).
+    pub avg: bool,
+    /// Moves to other boards that capture nothing go after the quiet moves on the board.
+    pub travel_last: bool,
+    /// Extra plies of reduction for those moves.
+    pub travel_red: i32,
+    /// Percent of a piece's value lost when an opponent attacks it on its board and nothing of
+    /// its side guards it (three opponents move before its owner again).
+    pub hang: i32,
+}
+
+impl Default for Params {
+    fn default() -> Params {
+        Params { tl_cost: 0, avg: false, travel_last: false, travel_red: 0, hang: 0 }
+    }
+}
+
+impl Params {
+    /// "old", or comma-separated `tl=150,avg=1,tlast=1,tred=1` over the defaults.
+    pub fn parse(spec: &str) -> Params {
+        let mut p = Params::default();
+        if spec == "old" || spec.is_empty() {
+            return p;
+        }
+        for kv in spec.split(',') {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, "1"));
+            let n: i32 = v.parse().unwrap_or(0);
+            match k {
+                "tl" => p.tl_cost = n,
+                "avg" => p.avg = n != 0,
+                "tlast" => p.travel_last = n != 0,
+                "tred" => p.travel_red = n,
+                "hang" => p.hang = n,
+                _ => eprintln!("unknown parameter {k}"),
+            }
+        }
+        p
+    }
+}
+
 pub struct Limits {
+    pub params: Params,
     pub depth: i32,
     pub nodes: u64,
     pub movetime: Option<Duration>,
@@ -94,6 +145,7 @@ pub struct Search {
     pub p: Pos,
     root: usize,
     paranoid: bool,
+    pp: Params,
     tt: Vec<Tte>,
     pub nodes: u64,
     lim_nodes: u64,
@@ -113,6 +165,7 @@ impl Search {
             p,
             root,
             paranoid: false,
+            pp: Params::default(),
             tt: vec![Tte::default(); n.max(1024)],
             nodes: 0,
             lim_nodes: 0,
@@ -153,9 +206,16 @@ impl Search {
     fn seat_terms(&self) -> [i32; 4] {
         let p = &self.p;
         let mut sc = [0i32; 4];
+        let mut wsum = 0;
+        let mut own = [0i32; 4];
         for l in p.lmin..=p.lmax {
             let Some(line) = p.line(l) else { continue };
-            let wt = if p.is_active(l) { 2 } else { 1 };
+            let active = p.is_active(l);
+            let wt = if active { 2 } else { 1 };
+            wsum += wt;
+            if active && line.creator >= 0 {
+                own[line.creator as usize] += 1;
+            }
             let b = line.last();
             let mut side = [0i32; 4];
             for i in 0..N {
@@ -216,12 +276,40 @@ impl Search {
                 let nc = colors.count_ones() as i32;
                 side[s] += cover.min(4) * 10 - enemies * 12 - nc * nc * 15;
             }
+            // (Free-for-all only: in Teams it lost, -241 Elo, where depth matters more.)
+            if self.pp.hang > 0 && active && !p.teams {
+                let att = attack_maps(b);
+                for i in 0..N {
+                    let c = b.sq[i];
+                    if c == 0 || kind(c) == K {
+                        continue;
+                    }
+                    let s = seat(c);
+                    let (w, bt) = (i >> 6, 1u64 << (i & 63));
+                    let mut hit = false;
+                    let mut guard = att[s][w] & bt != 0;
+                    for t in 0..4 {
+                        if t == s || !p.alive[t] {
+                            continue;
+                        }
+                        if p.partners(s, t) {
+                            guard |= att[t][w] & bt != 0;
+                        } else if att[t][w] & bt != 0 {
+                            hit = true;
+                        }
+                    }
+                    if hit && !guard {
+                        side[s] -= VAL[kind(c) as usize] * self.pp.hang / 100;
+                    }
+                }
+            }
             for s in 0..4 {
                 sc[s] += side[s] * wt;
             }
         }
-        for v in sc.iter_mut() {
-            *v /= 2;
+        let div = if self.pp.avg { wsum.max(1) } else { 2 };
+        for (s, v) in sc.iter_mut().enumerate() {
+            *v = *v / div - self.pp.tl_cost * own[s];
         }
         sc
     }
@@ -294,7 +382,8 @@ impl Search {
             return 1 << 19;
         }
         let pc = self.p.board_at(m.fl, m.fv).map(|b| b.sq[m.fs as usize]).unwrap_or(0);
-        self.history[(seat(pc) * 8 + kind(pc) as usize) * N + m.ts as usize]
+        let h = self.history[(seat(pc) * 8 + kind(pc) as usize) * N + m.ts as usize];
+        if self.pp.travel_last && !m.same_board() { h - (1 << 18) } else { h }
     }
 
     /// The steps of the node, best first.
@@ -331,10 +420,11 @@ impl Search {
     /// the root's pieces first). The undos, or None if it has no legal turn.
     fn play_cheap(&mut self, mover: usize) -> Option<Vec<Undo>> {
         let root = self.root;
+        let tlast = self.pp.travel_last;
         let mut order = |p: &Pos, ms: &mut Vec<Move>| {
             ms.sort_by_key(|m| {
                 if m.cap == 0 {
-                    0
+                    if tlast && !m.same_board() { 1 } else { 0 }
                 } else {
                     -(if kind(m.cap) == K { 20000 } else { VAL[kind(m.cap) as usize] } + if seat(m.cap) == root { 1000 } else { 0 })
                 }
@@ -455,7 +545,10 @@ impl Search {
                 }
                 Step::Move(m) => {
                     let u = self.p.apply(m);
-                    let r = if m.cap == 0 && depth >= 3 && i >= 3 && !in_check { if i >= 8 { 2 } else { 1 } } else { 0 };
+                    let mut r = if m.cap == 0 && depth >= 3 && i >= 3 && !in_check { if i >= 8 { 2 } else { 1 } } else { 0 };
+                    if m.cap == 0 && !m.same_board() && depth >= 2 && i >= 1 && !in_check {
+                        r = (r + self.pp.travel_red).min(depth - 1);
+                    }
                     let v = if i == 0 {
                         self.negamax(depth - 1, alpha, beta, mover, ply + 1, false, brs, searched || ffa_opp)
                     } else {
@@ -638,6 +731,7 @@ impl Search {
         let mover = self.p.to_move();
         self.root = mover;
         self.paranoid = lim.paranoid;
+        self.pp = lim.params;
         let level = lim.level.clamp(1, 8);
         self.noise = [0, 260, 200, 150, 110, 75, 45, 20, 0][level as usize];
         let max_depth = lim.depth.min([0, 1, 1, 2, 2, 3, 4, 6, 99][level as usize]).max(1);
@@ -727,6 +821,7 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
         return Err("the game is over".into());
     }
     let lim = Limits {
+        params: Params::parse(j.get("params").str().unwrap_or(DEFAULT_PARAMS)),
         depth: j.get("depth").int().map(|d| d as i32).unwrap_or(64).clamp(1, 64),
         nodes: j.get("nodes").int().map(|n| n as u64).unwrap_or(0),
         movetime: Some(Duration::from_millis(j.get("movetime").int().unwrap_or(1000).clamp(1, 86_400_000) as u64)),
@@ -767,10 +862,10 @@ pub fn cli(args: &[String]) {
         }
         let mover = p.to_move();
         let mut s = Search::new(p.clone(), 32);
-        let lim = Limits { depth: 64, nodes: 0, movetime: Some(Duration::from_millis(mt)), level: 8, paranoid: para.contains(&mover) };
+        let lim = Limits { params: Params::parse(&std::env::var("V4PARAMS").unwrap_or(DEFAULT_PARAMS.into())), depth: 64, nodes: 0, movetime: Some(Duration::from_millis(mt)), level: 8, paranoid: para.contains(&mover) };
         let t = s.think(&lim, &mut |d, v, n, ms, pv| {
-            if think {
-                eprintln!("depth {d} score {v} nodes {n} time {ms} pv {}", pv.iter().take(8).cloned().collect::<Vec<_>>().join(" "));
+            if think || std::env::var("V4INFO").is_ok() {
+                eprintln!("  depth {d} score {v} nodes {n} time {ms} pv {}", pv.iter().take(8).cloned().collect::<Vec<_>>().join(" "));
             }
         });
         if think {
@@ -808,4 +903,157 @@ pub fn json_cli(args: &[String]) {
     };
     println!("{}", &out[..out.len().min(2000)]);
     eprintln!("{} ms", t0.elapsed().as_millis());
+}
+
+/// `ktools v4match <games> <ms> <ffa|teams|both> <A> <B> [threads]`: Kairos with parameters A
+/// (Params::parse) against B in 4-player games. Free-for-all: A on two opposite seats, B on the
+/// others, swapped every game; placements score 3/2/1/0 and A's share is its seats' points / 6.
+/// Teams: A one team, B the other. Games end at 160 turns (ranking by points, Teams a draw).
+pub fn match_cli(args: &[String]) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let games: usize = args.first().and_then(|x| x.parse().ok()).unwrap_or(100);
+    let ms: u64 = args.get(1).and_then(|x| x.parse().ok()).unwrap_or(100);
+    let mode = args.get(2).cloned().unwrap_or("both".into());
+    let a = Params::parse(args.get(3).map(|x| x.as_str()).unwrap_or("old"));
+    let b = Params::parse(args.get(4).map(|x| x.as_str()).unwrap_or("old"));
+    let threads: usize = args.get(5).and_then(|x| x.parse().ok()).unwrap_or(8);
+    eprintln!("A {a:?}\nB {b:?}");
+    let next = Arc::new(AtomicUsize::new(0));
+    let res: Arc<Mutex<Vec<(bool, f64)>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut hs = Vec::new();
+    for _ in 0..threads {
+        let (next, res, mode) = (next.clone(), res.clone(), mode.clone());
+        hs.push(std::thread::spawn(move || loop {
+            let g = next.fetch_add(1, Ordering::Relaxed);
+            if g >= games {
+                break;
+            }
+            let teams = match mode.as_str() {
+                "teams" => true,
+                "ffa" => false,
+                _ => g % 4 >= 2,
+            };
+            let a_seats = if g % 2 == 0 { [0, 2] } else { [1, 3] };
+            let mut p = Pos::start(teams);
+            let mut turns = 0;
+            while p.over.is_none() && turns < 160 && p.lmax - p.lmin < 2 * LOFF - 40 {
+                let mover = p.to_move();
+                let pp = if a_seats.contains(&mover) { a } else { b };
+                let mut s = Search::new(p.clone(), 8);
+                let lim = Limits { params: pp, depth: 64, nodes: 0, movetime: Some(Duration::from_millis(ms)), level: 8, paranoid: false };
+                let t = s.think(&lim, &mut |_, _, _, _, _| {});
+                if t.turn.is_empty() {
+                    std::mem::forget(p.stuck(mover));
+                } else {
+                    for m in &t.turn {
+                        std::mem::forget(p.apply(m));
+                    }
+                    if !p.can_submit(mover) {
+                        std::mem::forget(p.stuck(mover));
+                    } else {
+                        std::mem::forget(p.submit(mover));
+                    }
+                }
+                turns += 1;
+            }
+            let score = if teams {
+                match p.over {
+                    Some(o) if !o.draw => {
+                        if a_seats.iter().any(|&s| o.winners >> s & 1 != 0) { 1.0 } else { 0.0 }
+                    }
+                    _ => 0.5,
+                }
+            } else {
+                let r = p.ranking();
+                let mut pts = 0.0;
+                for (place, &s) in r.iter().enumerate() {
+                    if a_seats.contains(&s) {
+                        pts += (3 - place) as f64;
+                    }
+                }
+                pts / 6.0
+            };
+            let mut v = res.lock().unwrap();
+            v.push((teams, score));
+            let n = v.len();
+            let mean = v.iter().map(|x| x.1).sum::<f64>() / n as f64;
+            let var = v.iter().map(|x| (x.1 - mean).powi(2)).sum::<f64>() / n.max(2) as f64;
+            let se = (var / n as f64).sqrt();
+            let elo = |x: f64| -400.0 * (1.0 / x.clamp(0.001, 0.999) - 1.0).log10();
+            if n % 10 == 0 || n == games {
+                let ffa: Vec<f64> = v.iter().filter(|x| !x.0).map(|x| x.1).collect();
+                let tm: Vec<f64> = v.iter().filter(|x| x.0).map(|x| x.1).collect();
+                let m = |x: &Vec<f64>| if x.is_empty() { f64::NAN } else { x.iter().sum::<f64>() / x.len() as f64 };
+                eprintln!("{n} games: A {:.3} ({:+.0} +- {:.0} Elo) ffa {:.3} ({}) teams {:.3} ({}) [last: {} turns, {} timelines]", mean, elo(mean), elo(mean + 2.0 * se) - elo(mean), m(&ffa), ffa.len(), m(&tm), tm.len(), turns, p.line_ids().count());
+            }
+        }));
+    }
+    for h in hs {
+        let _ = h.join();
+    }
+}
+
+/// Each seat's attacked squares on board `b` (spatial moves only), as bits by square.
+fn attack_maps(b: &Board) -> [[u64; 4]; 4] {
+    let mut att = [[0u64; 4]; 4];
+    let mark = |att: &mut [[u64; 4]; 4], s: usize, x: i32, y: i32| {
+        let i = idx(x, y);
+        att[s][i >> 6] |= 1 << (i & 63);
+    };
+    for i in 0..N {
+        let c = b.sq[i];
+        if c == 0 {
+            continue;
+        }
+        let s = seat(c);
+        let (x, y) = xy(i);
+        match kind(c) {
+            P => {
+                let (fx, fy) = FWD[s];
+                for side in [-1, 1] {
+                    let (cx, cy) = (x + fx + if fx == 0 { side } else { 0 }, y + fy + if fy == 0 { side } else { 0 });
+                    if on_xy(cx, cy) {
+                        mark(&mut att, s, cx, cy);
+                    }
+                }
+            }
+            NK => {
+                for (dx, dy) in [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)] {
+                    if on_xy(x + dx, y + dy) {
+                        mark(&mut att, s, x + dx, y + dy);
+                    }
+                }
+            }
+            K => {
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        if (dx != 0 || dy != 0) && on_xy(x + dx, y + dy) {
+                            mark(&mut att, s, x + dx, y + dy);
+                        }
+                    }
+                }
+            }
+            k => {
+                const DIRS: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+                let dirs: &[(i32, i32)] = match k {
+                    R => &DIRS[..4],
+                    B => &DIRS[4..],
+                    _ => &DIRS,
+                };
+                for &(dx, dy) in dirs {
+                    let (mut cx, mut cy) = (x + dx, y + dy);
+                    while on_xy(cx, cy) {
+                        mark(&mut att, s, cx, cy);
+                        if b.sq[idx(cx, cy)] != 0 {
+                            break;
+                        }
+                        cx += dx;
+                        cy += dy;
+                    }
+                }
+            }
+        }
+    }
+    att
 }
