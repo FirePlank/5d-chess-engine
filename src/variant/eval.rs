@@ -64,9 +64,13 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
     match super::net::get::<RU>() {
         None => eval_full::<RU>(p, s, None),
         Some(net) => {
+            // The net knows positions from the side to move's view (its records are turn
+            // starts): a finished turn not yet handed over is valued as the next seat's.
+            let stm = p.to_move();
             let mut x = [0f32; NI];
-            let base = eval_full::<RU>(p, s, Some(&mut x));
-            base + net.residual(&x)
+            let base = eval_full::<RU>(p, stm, Some(&mut x));
+            let v = base + net.residual(&x);
+            if stm == s { v } else { -v }
         }
     }
 }
@@ -178,8 +182,9 @@ pub fn eval_full<RU: Rules>(p: &Pos, s: usize, feats: Option<&mut [f32; NI]>) ->
     }
     // Tempo: the side to move's next step is worth something (without it, a search ending on
     // the mover's own step reads higher than one ending on the reply: scores flip by depth).
-    // Half the score swing between odd and even depths from the start position.
-    let tempo = if RU::HEX { 25 } else if RU::ATOMIC { 13 } else { 9 };
+    // Half the score swing between odd and even depths from the start position; not in Duck
+    // chess, where it lost (-18).
+    let tempo = if RU::HEX { 25 } else if RU::ATOMIC { 13 } else { 0 };
     let base = (sc[s] - sc[1 - s]) / 2 + if p.to_move() == s { tempo } else { -tempo };
     if let Some(x) = feats {
         for t in 0..2 {
