@@ -206,7 +206,7 @@ const RFP_DEPTH: i32 = 2;
 /// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
 /// Razoring margin below alpha: base plus per depth squared (Stockfish's scale).
 const RAZOR_BASE: i32 = 7000;
-const RAZOR_SQ: i32 = 2500;
+const RAZOR_SQ: i32 = 4000;
 const PROBCUT_MARGIN: i32 = 2500;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 600;
