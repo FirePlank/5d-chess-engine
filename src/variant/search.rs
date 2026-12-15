@@ -22,6 +22,8 @@ pub const INF: i32 = 31000;
 pub const NONE: i32 = -32000;
 const MAXPLY: usize = 120;
 const MATE_BOUND: i32 = MATE - 1000;
+/// Root aspiration window (centipawns), doubled on every fail.
+const ASP_WINDOW: i32 = 40;
 /// Reverse futility margin per depth step (centipawns).
 const RFP_MARGIN: i32 = 120;
 /// Static values stay well inside the mate scores (many timelines add up).
@@ -686,7 +688,32 @@ impl<RU: Rules> Search<RU> {
             // Depth 1 always finishes (only the clock stops it): its line is the turn's base.
             self.lim_nodes = if have { lim.nodes } else { 0 };
             self.excluded.clear();
-            let v = self.negamax(d, -INF, INF, mover, 0, true);
+            // Aspiration: a window around the last depth's score, widened on a fail.
+            let mut v;
+            if have && d >= 4 && best.score.abs() < MATE_BOUND {
+                let mut w = ASP_WINDOW;
+                let (mut lo, mut hi) = (best.score - w, best.score + w);
+                loop {
+                    v = self.negamax(d, lo, hi, mover, 0, true);
+                    if self.stopped {
+                        break;
+                    }
+                    w *= 2;
+                    if v <= lo && lo > -INF {
+                        lo = (v - w).max(-INF);
+                    } else if v >= hi && hi < INF {
+                        hi = (v + w).min(INF);
+                    } else {
+                        break;
+                    }
+                    if w > 1000 {
+                        lo = -INF;
+                        hi = INF;
+                    }
+                }
+            } else {
+                v = self.negamax(d, -INF, INF, mover, 0, true);
+            }
             if self.stopped && have {
                 break;
             }
