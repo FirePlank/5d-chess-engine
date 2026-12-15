@@ -106,6 +106,9 @@ fn main() {
         // The site's rule variants: engine matches (`vmatch <variant> <games> <A> <B> [threads]`).
         #[cfg(feature = "variants")]
         "vmatch" => kairos::variant::play::vmatch_cli(&args[2..]),
+        // Old against new over engine processes (the variant SPRT's shards: scripts/vsprt_run.sh).
+        #[cfg(feature = "variants")]
+        "vsprt" => kairos::variant::play::vsprt_cli(&args[2..]),
         #[cfg(feature = "variants")]
         "vthink" => kairos::variant::play::vthink_cli(&args[2..]),
         "dump" => {

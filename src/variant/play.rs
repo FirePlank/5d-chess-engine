@@ -312,3 +312,197 @@ pub fn vmatch_cli(args: &[String]) {
     println!("{:?} vs {:?} in {:?}: +{} ={} -{}  score {:.3}  elo {:+.0}", a, b, kind, t[0], t[1], t[2], score, elo);
     let _ = MATE;
 }
+
+/// One engine process of [`vsprt_cli`]: a Kairos build with the `variants` feature, asked
+/// for turns with 5DUCI `vsearch` (as the site and the desktop app ask).
+struct Proc {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    rx: std::sync::mpsc::Receiver<String>,
+}
+
+impl Proc {
+    fn spawn(cmd: &str) -> Result<Proc, String> {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut parts = cmd.split_whitespace();
+        let exe = parts.next().ok_or("empty engine command")?;
+        let mut child = Command::new(exe).args(parts).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("{exe}: {e}"))?;
+        let stdin = child.stdin.take().unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut p = Proc { child, stdin, rx };
+        p.send("5duci")?;
+        p.wait_for("5duciok", Duration::from_secs(30))?;
+        Ok(p)
+    }
+
+    fn send(&mut self, s: &str) -> Result<(), String> {
+        use std::io::Write;
+        writeln!(self.stdin, "{s}").and_then(|_| self.stdin.flush()).map_err(|e| e.to_string())
+    }
+
+    fn wait_for(&mut self, prefix: &str, timeout: Duration) -> Result<String, String> {
+        let end = std::time::Instant::now() + timeout;
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(l) if l.starts_with(prefix) => return Ok(l),
+                Ok(_) => {}
+                Err(_) => return Err(format!("no {prefix} in {timeout:?}")),
+            }
+        }
+    }
+
+    /// The engine's turn for the position: its step records (empty: it found none).
+    fn turn(&mut self, variant: &str, p: &Pos, movetime: u64) -> Result<Vec<crate::web::json::Json>, String> {
+        let req = crate::obj![("variant", variant), ("state", super::state_json(p)), ("movetime", movetime as f64), ("hashMb", 16.0)];
+        self.send(&format!("vsearch {req}"))?;
+        let line = self.wait_for("vresult ", Duration::from_millis(movetime * 10 + 30_000))?;
+        let j = crate::web::json::Json::parse(&line["vresult ".len()..])?;
+        if let Some(e) = j.get("error").str() {
+            return Err(e.to_string());
+        }
+        Ok(j.get("turn").arr().to_vec())
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        let _ = self.send("quit");
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One game of [`vsprt_cli`] from `start`: `engines[seat]` plays that seat. The result for
+/// White (1, 0, -1). A turn that can't be read or played loses for its engine.
+fn vsprt_game<RU: Rules>(variant: &str, start: &Pos, engines: [&mut Proc; 2], movetime: u64, max_turns: usize) -> Result<i32, (usize, String)> {
+    let mut p = start.clone();
+    for _ in 0..max_turns {
+        if p.over.is_some() {
+            break;
+        }
+        let mover = p.to_move();
+        let recs = engines[mover].turn(variant, &p, movetime).map_err(|e| (mover, e))?;
+        if recs.is_empty() {
+            p.no_legal_turn::<RU>(mover);
+            break;
+        }
+        for r in &recs {
+            let st = super::parse_step::<RU>(&p, mover, r).map_err(|e| (mover, format!("illegal step {r}: {e}")))?;
+            std::mem::forget(super::play_step::<RU>(&mut p, &st));
+            if p.over.is_some() {
+                break;
+            }
+        }
+        if p.over.is_none() {
+            if !p.can_submit::<RU>(mover) {
+                return Err((mover, "a turn that may not be submitted".into()));
+            }
+            std::mem::forget(p.begin_turn::<RU>());
+        }
+    }
+    Ok(match p.over {
+        Some(Some(0)) => 1,
+        Some(Some(_)) => -1,
+        _ => 0,
+    })
+}
+
+/// `ktools vsprt <variants,...> <old-cmd> <new-cmd> <pairs> <movetime-ms> <seed> <out.jsonl>
+/// [concurrency] [max-seconds]`: old against new over separate engine processes (the remote
+/// SPRT's shards: scripts/vsprt_run.sh). Each pair is one variant (cycling through the list)
+/// from a random opening of VOPEN turns (default 2), played with each engine on each side; the
+/// out file gets one line per game, `{"pair", "score"}` for new, as scripts/sprt_merge.py reads.
+pub fn vsprt_cli(args: &[String]) {
+    use std::io::Write;
+    let kinds: Vec<(Kind, String)> = args[0].split(',').map(|s| (Kind::parse(s).expect("variant"), s.to_string())).collect();
+    let (old_cmd, new_cmd) = (args[1].clone(), args[2].clone());
+    let pairs: usize = args[3].parse().expect("pairs");
+    let movetime: u64 = args[4].parse().expect("movetime");
+    let seed: u64 = args[5].parse().expect("seed");
+    let out = Mutex::new(std::fs::File::create(&args[6]).expect("out file"));
+    let conc: usize = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
+    let max_s: u64 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let open: usize = std::env::var("VOPEN").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+    let max_turns = 200;
+    let t0 = std::time::Instant::now();
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    std::thread::scope(|sc| {
+        for _ in 0..conc {
+            sc.spawn(|| {
+                let mut old = Proc::spawn(&old_cmd).expect("old engine");
+                let mut new = Proc::spawn(&new_cmd).expect("new engine");
+                loop {
+                    if max_s > 0 && t0.elapsed().as_secs() >= max_s {
+                        break;
+                    }
+                    let k = next.fetch_add(1, Ordering::SeqCst);
+                    if k >= pairs {
+                        break;
+                    }
+                    let (kind, name) = &kinds[k % kinds.len()];
+                    let mut rng = Rng((seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (k as u64 + 1).wrapping_mul(7919)) | 1);
+                    let mut scores = [0.0f64; 2];
+                    with_rules!(*kind, RU, {
+                        let mut st = start(*kind);
+                        for _ in 0..open {
+                            if st.over.is_some() {
+                                break;
+                            }
+                            let Some(steps) = random_turn::<RU>(&mut st, &mut rng) else { break };
+                            for s in &steps {
+                                std::mem::forget(super::play_step::<RU>(&mut st, s));
+                                if st.over.is_some() {
+                                    break;
+                                }
+                            }
+                            if st.over.is_none() {
+                                std::mem::forget(st.begin_turn::<RU>());
+                            }
+                        }
+                        for g in 0..2 {
+                            // Game 0: new plays the first seat to move; game 1: old does.
+                            let new_seat = (st.to_move() + g) % 2;
+                            let r = if new_seat == 0 { vsprt_game::<RU>(name, &st, [&mut new, &mut old], movetime, max_turns) } else { vsprt_game::<RU>(name, &st, [&mut old, &mut new], movetime, max_turns) };
+                            scores[g] = match r {
+                                Ok(w) => {
+                                    let for_new = if new_seat == 0 { w } else { -w };
+                                    (for_new + 1) as f64 / 2.0
+                                }
+                                Err((seat, e)) => {
+                                    eprintln!("pair {k} game {g} ({name}): seat {seat} failed: {e}");
+                                    // A failing engine loses; it is restarted.
+                                    if seat == new_seat {
+                                        new = Proc::spawn(&new_cmd).expect("new engine");
+                                        0.0
+                                    } else {
+                                        old = Proc::spawn(&old_cmd).expect("old engine");
+                                        1.0
+                                    }
+                                }
+                            };
+                        }
+                    });
+                    let mut f = out.lock().unwrap();
+                    let i = done.fetch_add(1, Ordering::SeqCst);
+                    for s in scores {
+                        let _ = writeln!(f, "{{\"pair\":{i},\"score\":{s},\"variant\":\"{name}\",\"reason\":\"{name}\"}}");
+                    }
+                    let _ = f.flush();
+                }
+            });
+        }
+    });
+    eprintln!("vsprt: {} pairs in {:.0} s", done.load(Ordering::SeqCst), t0.elapsed().as_secs_f64());
+}
