@@ -91,11 +91,13 @@ pub struct Params {
     /// Percent of a piece's value lost when an opponent attacks it on its board and nothing of
     /// its side guards it (three opponents move before its owner again).
     pub hang: i32,
+    /// `ktools v4match` only: the level the side plays at ("lv=3"; the site sends skillLevel).
+    pub level: u8,
 }
 
 impl Default for Params {
     fn default() -> Params {
-        Params { tl_cost: 0, avg: false, travel_last: false, travel_red: 0, hang: 0 }
+        Params { tl_cost: 0, avg: false, travel_last: false, travel_red: 0, hang: 0, level: 8 }
     }
 }
 
@@ -115,6 +117,7 @@ impl Params {
                 "tlast" => p.travel_last = n != 0,
                 "tred" => p.travel_red = n,
                 "hang" => p.hang = n,
+                "lv" => p.level = n.clamp(1, 8) as u8,
                 _ => eprintln!("unknown parameter {k}"),
             }
         }
@@ -154,7 +157,11 @@ pub struct Search {
     killers: Vec<[u64; 2]>,
     history: Vec<i32>,
     pv: Vec<Vec<Step>>,
-    noise: i32,
+    /// Kairos's levels (super::skill): percent of the timeline terms understood, extra plies a
+    /// move to another board costs, and root moves skipped (the candidates found already).
+    understanding: i32,
+    skill_tred: i32,
+    excluded: Vec<Move>,
 }
 
 impl Search {
@@ -174,7 +181,9 @@ impl Search {
             killers: vec![[0; 2]; MAXPLY + 2],
             history: vec![0; 4 * 8 * N],
             pv: vec![Vec::new(); MAXPLY + 2],
-            noise: 0,
+            understanding: 100,
+            skill_tred: 0,
+            excluded: Vec::new(),
         }
     }
 
@@ -309,7 +318,7 @@ impl Search {
         }
         let div = if self.pp.avg { wsum.max(1) } else { 2 };
         for (s, v) in sc.iter_mut().enumerate() {
-            *v = *v / div - self.pp.tl_cost * own[s];
+            *v = *v / div - self.pp.tl_cost * own[s] * self.understanding / 100;
         }
         sc
     }
@@ -342,12 +351,7 @@ impl Search {
             }
             if sd == 0 { e } else { -e }
         };
-        let v = v.clamp(-MATE_BOUND + 1, MATE_BOUND - 1);
-        if self.noise > 0 {
-            let r = (mix(p.hash) % (2 * self.noise as u64 + 1)) as i32 - self.noise;
-            return v + if sd == 0 { r } else { -r };
-        }
-        v
+        v.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
     }
 
     /// A finished game's value for side `sd`.
@@ -516,6 +520,13 @@ impl Search {
             }
         }
         let mut kids = self.children(mover, depth, ply, tt_step, false);
+        if ply == 0 && !self.excluded.is_empty() {
+            let ex = &self.excluded;
+            kids.retain(|(st, _)| !matches!(st, Step::Move(m) if ex.contains(m)));
+            if kids.is_empty() {
+                return NONE;
+            }
+        }
         // BRS+: an opponent that may leave the reply to a later one can also play cheap.
         if ffa_opp && turn_start && brs == 0 && !self.last_opponent(mover) {
             kids.push((Step::Cheap, if tt_step == 2 { 1 << 30 } else { 1 << 18 }));
@@ -545,6 +556,8 @@ impl Search {
                 }
                 Step::Move(m) => {
                     let u = self.p.apply(m);
+                    // Weaker levels reason less far through a move to another board.
+                    let depth = if m.same_board() { depth } else { (depth - self.skill_tred).max(1) };
                     let mut r = if m.cap == 0 && depth >= 3 && i >= 3 && !in_check { if i >= 8 { 2 } else { 1 } } else { 0 };
                     if m.cap == 0 && !m.same_board() && depth >= 2 && i >= 1 && !in_check {
                         r = (r + self.pp.travel_red).min(depth - 1);
@@ -733,8 +746,17 @@ impl Search {
         self.paranoid = lim.paranoid;
         self.pp = lim.params;
         let level = lim.level.clamp(1, 8);
-        self.noise = [0, 260, 200, 150, 110, 75, 45, 20, 0][level as usize];
-        let max_depth = lim.depth.min([0, 1, 1, 2, 2, 3, 4, 6, 99][level as usize]).max(1);
+        // Levels 1 to 7 (super::skill, as standard 5D's): limited depth and nodes, part of the
+        // timeline terms understood, and a few candidate turns to sample a plausible one from.
+        let skill = (level < 8).then(|| super::skill::config(level));
+        self.understanding = skill.map_or(100, |c| c.understanding);
+        self.skill_tred = skill.map_or(0, |c| c.travel_reduction);
+        self.excluded.clear();
+        let max_depth = skill.map_or(lim.depth, |c| lim.depth.min(c.depth)).max(1);
+        let lim_nodes = match skill {
+            Some(c) if lim.nodes == 0 || lim.nodes > c.nodes => c.nodes,
+            _ => lim.nodes,
+        };
         self.deadline = lim.movetime.map(|d| t0 + d);
         self.stopped = false;
         self.nodes = 0;
@@ -742,7 +764,7 @@ impl Search {
         let mut best_pv: Vec<Step> = Vec::new();
         let mut have = false;
         for d in 1..=max_depth {
-            self.lim_nodes = if have { lim.nodes } else { 0 };
+            self.lim_nodes = if have { lim_nodes } else { 0 };
             let v = self.negamax(d, -INF, INF, mover, 0, true, 0, false);
             if self.stopped && have {
                 break;
@@ -762,6 +784,31 @@ impl Search {
             if let Some(mt) = lim.movetime {
                 if t0.elapsed() * 2 > mt {
                     break;
+                }
+            }
+        }
+        // Levels 1 to 7: the next best first moves at the last depth, and a plausible one of them.
+        if let Some(c) = skill {
+            if have && !self.stopped {
+                let mut lines = vec![(best.score, best_pv.clone())];
+                self.stopped = false;
+                while lines.len() < c.candidates {
+                    let Some(Step::Move(first)) = lines.last().and_then(|l| l.1.first()).copied() else { break };
+                    self.excluded.push(first);
+                    self.lim_nodes = lim_nodes.saturating_mul(2);
+                    let v = self.negamax(best.depth, -INF, INF, mover, 0, true, 0, false);
+                    if self.stopped || v == NONE || self.pv[0].is_empty() {
+                        break;
+                    }
+                    lines.push((v, self.pv[0].clone()));
+                }
+                self.excluded.clear();
+                self.stopped = false;
+                let scores: Vec<i32> = lines.iter().map(|l| l.0).collect();
+                let risks = vec![0; lines.len()];
+                if let Some(k) = super::skill::pick(&scores, &risks, level, MATE_BOUND, super::skill::seed(self.p.hash)) {
+                    best.score = lines[k].0;
+                    best_pv = lines[k].1.clone();
                 }
             }
         }
@@ -833,11 +880,11 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     let mut s = Search::new(p.clone(), mb);
     let t = s.think(&lim, &mut |d, v, nodes, ms, pv| {
         let nps = if ms > 0 { nodes * 1000 / ms } else { 0 };
-        let line = obj![("score", v.clamp(-MATE, MATE)), ("mate", mate_json(v)), ("pv", pv_turns(pv))];
+        let line = obj![("score", v.clamp(-MATE, MATE)), ("mate", mate_json(v, pv)), ("pv", pv_turns(pv))];
         let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("lines", Json::Arr(vec![line]))];
         info(&format!("vinfo {}", o));
     });
-    let line = obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score)), ("pv", pv_turns(&t.pv))];
+    let line = obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, &t.pv)), ("pv", pv_turns(&t.pv))];
     Ok(obj![
         ("turn", Json::Arr(t.turn.iter().map(super::four_api::step_json).collect())),
         ("score", t.score.clamp(-MATE, MATE)),
@@ -849,13 +896,14 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     ])
 }
 
-/// A won or lost game's score as turns to its end (each player's turn is one), signed for the
-/// side to move (the analysis board shows it as #N); null for any other score.
-fn mate_json(v: i32) -> Json {
+/// A won or lost game's score as the turns its line plays to the end (each player's turn is one;
+/// the score's own distance counts steps, two or more a turn), signed for the side to move (the
+/// analysis board shows it as #N); null for any other score.
+fn mate_json(v: i32, pv: &[String]) -> Json {
     if v.abs() < MATE_BOUND {
         return Json::Null;
     }
-    let n = (MATE - v.abs()).max(1);
+    let n = (pv.iter().filter(|s| s.as_str() == "submit" || s.as_str() == "cheap").count() as i32).max(1);
     Json::from(if v > 0 { n } else { -n })
 }
 
@@ -978,7 +1026,7 @@ pub fn match_cli(args: &[String]) {
                 let mover = p.to_move();
                 let pp = if a_seats.contains(&mover) { a } else { b };
                 let mut s = Search::new(p.clone(), 8);
-                let lim = Limits { params: pp, depth: 64, nodes: 0, movetime: Some(Duration::from_millis(ms)), level: 8, paranoid: false };
+                let lim = Limits { params: pp, depth: 64, nodes: 0, movetime: Some(Duration::from_millis(ms)), level: pp.level, paranoid: false };
                 let t = s.think(&lim, &mut |_, _, _, _, _| {});
                 if t.turn.is_empty() {
                     std::mem::forget(p.stuck(mover));

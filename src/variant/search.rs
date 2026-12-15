@@ -109,7 +109,10 @@ pub struct Search<RU: Rules> {
     killers: Vec<[u64; 2]>,
     history: Vec<i32>,
     pv: Vec<Vec<Step>>,
-    noise: i32,
+    /// Kairos's levels (super::skill): percent of the multiverse terms understood, and extra
+    /// plies a move to another board costs.
+    understanding: i32,
+    travel_red: i32,
     vals: [i32; 16],
     /// MultiPV: first steps the root skips (the lines found already at this depth).
     excluded: Vec<u64>,
@@ -139,7 +142,8 @@ impl<RU: Rules> Search<RU> {
             killers: vec![[0; 2]; MAXPLY + 2],
             history: vec![0; 2 * 16 * MAXSQ],
             pv: vec![Vec::new(); MAXPLY + 2],
-            noise: 0,
+            understanding: 100,
+            travel_red: 0,
             vals: values::<RU>(),
             excluded: Vec::new(),
             royal: if RU::CHECK { vec![(0, false); 1 << 16] } else { Vec::new() },
@@ -190,13 +194,7 @@ impl<RU: Rules> Search<RU> {
     }
 
     fn eval(&self, mover: usize) -> i32 {
-        let e = eval::<RU>(&self.p, mover).clamp(-EVAL_MAX, EVAL_MAX);
-        if self.noise > 0 {
-            // Weaker levels: a fixed random error per position.
-            let r = (mix(self.p.hash) % (2 * self.noise as u64 + 1)) as i32 - self.noise;
-            return e + if mover == 0 { r } else { -r };
-        }
-        e
+        super::eval::eval_skill::<RU>(&self.p, mover, self.understanding).clamp(-EVAL_MAX, EVAL_MAX)
     }
 
     fn terminal(&self, mover: usize, ply: usize) -> i32 {
@@ -392,7 +390,11 @@ impl<RU: Rules> Search<RU> {
                 Step::Move(m) => m.cap == 0,
                 _ => false,
             };
-            let cost = if matches!(st, Step::Move(_)) { 1 } else { 0 };
+            let cost = match st {
+                // Weaker levels reason less far through a move to another board.
+                Step::Move(m) => 1 + if m.same_board() { 0 } else { self.travel_red },
+                _ => 0,
+            };
             let u = self.play(st);
             let next = self.mover_after(st, mover);
             // Principal variation search: the first step with the full window, the rest with a
@@ -677,8 +679,17 @@ impl<RU: Rules> Search<RU> {
         let t0 = Instant::now();
         let mover = self.p.to_move();
         let level = lim.level.clamp(1, 8);
-        self.noise = [0, 260, 200, 150, 110, 75, 45, 20, 0][level as usize];
-        let max_depth = lim.depth.min([0, 1, 1, 2, 2, 3, 4, 6, 99][level as usize]).max(1);
+        // Levels 1 to 7 (super::skill, as standard 5D's): limited depth and nodes, part of the
+        // multiverse understood, and a few candidate turns to sample a plausible one from.
+        let skill = (level < 8).then(|| super::skill::config(level));
+        self.understanding = skill.map_or(100, |c| c.understanding);
+        self.travel_red = skill.map_or(0, |c| c.travel_reduction);
+        let max_depth = skill.map_or(lim.depth, |c| lim.depth.min(c.depth)).max(1);
+        let lim_nodes = match skill {
+            Some(c) if lim.nodes == 0 || lim.nodes > c.nodes => c.nodes,
+            _ => lim.nodes,
+        };
+        let multipv = skill.map_or(lim.multipv, |c| lim.multipv.max(c.candidates));
         self.deadline = lim.movetime.map(|d| t0 + d);
         self.stopped = false;
         self.nodes = 0;
@@ -686,7 +697,7 @@ impl<RU: Rules> Search<RU> {
         let mut have = false;
         for d in 1..=max_depth {
             // Depth 1 always finishes (only the clock stops it): its line is the turn's base.
-            self.lim_nodes = if have { lim.nodes } else { 0 };
+            self.lim_nodes = if have { lim_nodes } else { 0 };
             self.excluded.clear();
             // Aspiration: a window around the last depth's score, widened on a fail.
             let mut v;
@@ -726,7 +737,7 @@ impl<RU: Rules> Search<RU> {
             have = true;
             let mut lines = vec![(v, best.pv.clone())];
             // MultiPV: the next best turns, each without the first steps found before it.
-            while lines.len() < lim.multipv.max(1) && !self.stopped {
+            while lines.len() < multipv.max(1) && !self.stopped {
                 let Some(first) = lines.last().and_then(|l| l.1.first()).copied() else { break };
                 self.excluded.push(pack(&first));
                 let v2 = self.negamax(d, -INF, INF, mover, 0, true);
@@ -749,6 +760,36 @@ impl<RU: Rules> Search<RU> {
                 if t0.elapsed() * 2 > mt {
                     break;
                 }
+            }
+        }
+        // Levels 1 to 7: a plausible turn among the candidates, not always the best.
+        if skill.is_some() && best.lines.len() > 1 {
+            let mut risks = Vec::with_capacity(best.lines.len());
+            let vals = self.vals;
+            for (_, pv) in &best.lines {
+                let before = super::skill::material(&self.p, &vals, 2);
+                let mut undos = Vec::new();
+                for st in pv {
+                    match st {
+                        Step::Submit => break,
+                        st => undos.push(self.play(st)),
+                    }
+                    if self.p.over.is_some() {
+                        break;
+                    }
+                }
+                let after = super::skill::material(&self.p, &vals, 2);
+                let won = (before[1 - mover] - after[1 - mover]) - (before[mover] - after[mover]);
+                let risk = if self.p.over.is_some() { 0 } else { super::skill::material_risk::<RU>(&mut self.p, mover) };
+                while let Some(u) = undos.pop() {
+                    self.p.undo(u);
+                }
+                risks.push((risk - won).max(0));
+            }
+            let scores: Vec<i32> = best.lines.iter().map(|l| l.0).collect();
+            if let Some(k) = super::skill::pick(&scores, &risks, level, MATE_BOUND, super::skill::seed(self.p.hash)) {
+                best.pv = best.lines[k].1.clone();
+                best.score = best.lines[k].0;
             }
         }
         let lines0 = self.p.line_ids().count();
