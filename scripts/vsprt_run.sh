@@ -4,7 +4,7 @@
 # shards' live pair counts, stops the run at the merge rule's point or the time cap, and saves
 # games + Final Summary (with per-variant Elo) under games/vsprt.
 #   scripts/vsprt_run.sh <name> <base-sha> <patch-file|-> <pairs> [movetime-ms] [elo0] [elo1]
-#   Env: SHARDS (default 40), VARIANTS (default atomic,duck,hex), MAX_MIN (default 20), VOPEN
+#   Env: SHARDS (default 40), VARIANTS (default atomic,duck,hex; ffa,teams: 4-player), MAX_MIN (default 20), VOPEN
 #        (random opening turns, default 2), SEED_BASE, OLD_SHA (old engine from this commit),
 #        RUN_ID (re-attach to a run), STOP_LLR=1 (stop at the LLR bounds instead of the
 #        "Elo minus error above 0" merge rule).
