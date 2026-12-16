@@ -1,6 +1,6 @@
 {
-  "name": "four_mcts_fit",
-  "old": "e3b7334",
+  "name": "four_evalfit2",
+  "old": "f25d5d3",
   "pairs": 1200,
   "shards": 30,
   "movetime": 500,

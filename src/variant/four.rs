@@ -2,7 +2,8 @@
 //! 4-player chess cross (14x14 without its 3x3 corners), free-for-all with points or Teams
 //! (Red + Yellow against Blue + Green). Mirrors the site's variant core
 //! (static/js/variants/core/rules.js) function by function for this ruleset, with the current
-//! rules: check 'all' (no opponent may be able to take your king before your next turn), each
+//! rules: king capture (`Pos::king_capture`; the site's earlier games: check 'all', no opponent
+//! may be able to take your king before your next turn), each
 //! seat's own timeline count in free-for-all, eliminated seats passing every board, royals lost
 //! anywhere counting at once, mates credited to the latest checking mover.
 //!
@@ -259,6 +260,9 @@ pub struct Pos {
     pub lmax: i32,
     /// Teams (Red + Yellow, Blue + Green); else free-for-all with points.
     pub teams: bool,
+    /// King capture (the site's games from kingCaptureFrom): no check rule. Nothing is a check, a
+    /// turn may leave a king to be taken, and a taken king puts its player out (as any royal).
+    pub king_capture: bool,
     pub alive: [bool; 4],
     pub points: [i32; 4],
     pub out_order: [u8; 4],
@@ -312,7 +316,10 @@ impl Pos {
             b.sq[idx(13, 3 + i as i32)] = piece(a, 3);
             b.sq[idx(12, 3 + i as i32)] = piece(P, 3);
         }
-        Pos::new(teams, vec![(0, 0, -1, vec![b])])
+        // The current rules: king capture (self-play, matches and tools start new games).
+        let mut p = Pos::new(teams, vec![(0, 0, -1, vec![b])]);
+        p.king_capture = true;
+        p
     }
 
     pub fn new(teams: bool, lines: Vec<(i32, i32, i8, Vec<Board>)>) -> Pos {
@@ -321,6 +328,7 @@ impl Pos {
             lmin: i32::MAX,
             lmax: i32::MIN,
             teams,
+            king_capture: false,
             alive: [true; 4],
             points: [0; 4],
             out_order: [0; 4],
@@ -1055,7 +1063,7 @@ impl Pos {
 
     /// As `next_captures`, also listing every royal capture's (from, to) timelines in `spans`.
     fn next_captures_into(&mut self, seat: usize, all: bool, mut spans: Option<&mut Vec<(i32, i32)>>) -> u8 {
-        if self.over.is_some() {
+        if self.over.is_some() || self.king_capture {
             return 0;
         }
         let mut us = Vec::new();
@@ -1185,7 +1193,7 @@ impl Pos {
             self.seat_moves(seat, &mut ms, |p, m| m.cap != 0 && kind(m.cap) == K && p.alive[seat_of_piece(m.cap)]);
             !ms.is_empty()
         };
-        let cut_ok = !can_kill && self.alive[next_seat] && !self.partners(seat, next_seat);
+        let cut_ok = !self.king_capture && !can_kill && self.alive[next_seat] && !self.partners(seat, next_seat);
         let all_checks = cut_ok && self.over.is_none() && self.in_check(seat);
         let mut cx = Cx { seat, next_seat, can_kill, cut_ok, all_checks, budget: budget.min(QUICK_BUDGET), deadline, nodes: 0 };
         if cut_ok {
@@ -1266,7 +1274,7 @@ impl Pos {
             return Err(());
         }
         let branches = self.line_count() != lines;
-        let cut = !branches && self.over.is_none() && self.royal_capture(cx.next_seat, cx.seat);
+        let cut = !self.king_capture && !branches && self.over.is_none() && self.royal_capture(cx.next_seat, cx.seat);
         Ok((u, branches, cut))
     }
 

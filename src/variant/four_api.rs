@@ -82,6 +82,7 @@ pub fn parse_state(j: &Json) -> Result<Pos, String> {
         return Err("no timelines".into());
     }
     let mut p = Pos::new(teams, lines);
+    p.king_capture = j.get("kingCapture").bool().unwrap_or(false);
     for s in 0..4 {
         p.alive[s] = j.get("alive").arr().get(s).and_then(|a| a.bool()).unwrap_or(true);
         p.points[s] = j.get("points").arr().get(s).and_then(|a| a.int()).unwrap_or(0) as i32;
@@ -113,6 +114,7 @@ pub fn state_json(p: &Pos) -> Json {
     };
     obj![
         ("mode", if p.teams { "teams" } else { "ffa" }),
+        ("kingCapture", p.king_capture),
         ("lines", Json::Arr(lines)),
         ("alive", Json::Arr(p.alive.iter().map(|&a| Json::from(a)).collect())),
         ("points", Json::Arr(p.points.iter().map(|&a| Json::from(a)).collect())),

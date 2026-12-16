@@ -43,12 +43,44 @@ const POINT_CP: i32 = 40;
 // before its owner 3.3x, when its owner moves first 0.4x. The constants take about half of
 // the fitted king terms. Against the hand-set eval: +122 +- 31 Elo (Teams +209, FFA +53,
 // 160 pairs at 100 ms), then the larger king/hang terms +16 +- 28.
-/// Centipawns per own piece next to the king (at most 4).
-const KING_COVER: i32 = 100;
-/// Per living opponent attacking the king's square or a neighbour (active boards).
-const ZONE_COLOR: i32 = 80;
-/// The king's own square attacked by a living opponent (active boards).
-const KING_ATTACKED: i32 = 500;
+// Round 2 (2026-12-16; 1077 FFA games at 1500 nodes and 100 turns at most, 1500 Teams games,
+// scripts/four_eval_fit/fit2.py, logit per unit, FFA a point 0.076 = 40 cp): a king attacked by
+// an opponent that moves before its seat from the current mover on FFA 5.9 / Teams 2.3, the
+// mover's own king attacked 1.1 / 0.47, by one moving after it 0.6 / 0.22 (one flat 500 cp
+// was); an own piece by the king 0.30 / 0.13; FFA: a square next to the king neither held nor
+// attacked (in the open) 0.24, a square attacked (mobility) 0.025, a timeline 0.15, material ~0
+// beside points and mobility. FFA takes about half of the fitted terms. Teams keeps round 1's
+// terms (flat 500 / 80, the enemies-near-king terms): the order-aware Teams versions measured
+// -13 +- 51 and -9 +- 49 (100 ms), -41 +- 56 (500 ms); larger FFA terms (king 2000/550/250,
+// mobility 14, open 120) with smaller
+// hanging terms 50/120/0 -3 +- 30 (500 ms). These against round 1: FFA +19.3 +- 17.3 Elo
+// (171 pairs at 500 ms; Teams plays the same games as before at fixed nodes).
+/// King safety and mobility (centipawns), Teams and free-for-all.
+struct KingW {
+    /// Per own piece next to the king (at most 4).
+    cover: i32,
+    /// Per living opponent's piece within 2 of the king (pawns 1, others 2).
+    enemies: i32,
+    /// Per (opponents' colours among those pieces) squared.
+    colors2: i32,
+    /// The king's square attacked by a living opponent (the largest applies): one that moves
+    /// before the king's seat from the current mover on, the king's seat moves now, or after it.
+    king_before: i32,
+    king_mover: i32,
+    king_after: i32,
+    /// Per living opponent attacking the king's square or a neighbour, by the same order.
+    zone_before: i32,
+    zone_mover: i32,
+    zone_after: i32,
+    /// Per square a seat attacks on an active board.
+    mobility: i32,
+    /// Per square next to the king that no own piece holds and no opponent attacks (in the open).
+    open: i32,
+    /// Per timeline of its own (active).
+    timeline: i32,
+}
+const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400 };
+const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 1500, king_mover: 500, king_after: 200, zone_before: 50, zone_mover: 10, zone_after: 50, mobility: 10, open: 80, timeline: 100 };
 /// FFA hanging pieces, percent of the value at hang=50: the board's owner attacks it, another
 /// attacker moves before its owner, its owner moves first.
 const HANG_NOW: i32 = 150;
@@ -106,6 +138,7 @@ fn mix(x: u64) -> u64 {
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
     /// Centipawns a seat pays for each active timeline it created (more boards to move and guard).
+    /// No longer read by the eval: KingW::timeline (Teams 400, FFA 80).
     pub tl_cost: i32,
     /// Material as the mean over timelines (else the sum: a new timeline counts a whole army).
     pub avg: bool,
@@ -244,6 +277,8 @@ impl Search {
         let mut sc = [0i32; 4];
         let mut wsum = 0;
         let mut own = [0i32; 4];
+        let mover = p.to_move();
+        let w = if p.teams { &KING_TEAMS } else { &KING_FFA };
         for l in p.lmin..=p.lmax {
             let Some(line) = p.line(l) else { continue };
             let active = p.is_active(l);
@@ -311,27 +346,67 @@ impl Search {
                         }
                     }
                 }
-                // Several colours near one king is the 4-player danger.
                 let nc = colors.count_ones() as i32;
-                side[s] += cover.min(4) * KING_COVER - enemies * 12 - nc * nc * 15;
-                // The opponents (living) that attack the king's square or its neighbours.
+                side[s] += cover.min(4) * w.cover - enemies * w.enemies - nc * nc * w.colors2;
+                // The opponents (living) that attack the king's square or its neighbours, by when
+                // they move: before the king's seat from here (they take first), the king's seat
+                // is the mover (it answers now), or after it.
                 if let Some(a) = &att {
-                    let mut zone = 0u8;
-                    let mut on_king = false;
+                    let os = (s + 4 - mover) % 4;
+                    let mut pen = 0;
+                    let mut kpen = 0;
                     for t in 0..4 {
                         if t == s || p.partners(s, t) || !p.alive[t] {
                             continue;
                         }
+                        let (zw, kw) = if (t + 4 - mover) % 4 < os {
+                            (w.zone_before, w.king_before)
+                        } else if os == 0 {
+                            (w.zone_mover, w.king_mover)
+                        } else {
+                            (w.zone_after, w.king_after)
+                        };
+                        let mut z = false;
                         for dy in -1..=1 {
                             for dx in -1..=1 {
                                 if on_xy(kx + dx, ky + dy) && hits(a, t, idx(kx + dx, ky + dy)) {
-                                    zone |= 1 << t;
-                                    on_king |= dx == 0 && dy == 0;
+                                    z = true;
+                                    if dx == 0 && dy == 0 {
+                                        kpen = kpen.max(kw);
+                                    }
+                                }
+                            }
+                        }
+                        if z {
+                            pen += zw;
+                        }
+                    }
+                    // In the open: neighbours that are neither held nor attacked.
+                    let mut open = 0;
+                    if w.open > 0 {
+                        for dy in -1..=1 {
+                            for dx in -1..=1 {
+                                if (dx == 0 && dy == 0) || !on_xy(kx + dx, ky + dy) {
+                                    continue;
+                                }
+                                let j = idx(kx + dx, ky + dy);
+                                let q = b.sq[j];
+                                if q != 0 && (seat(q) == s || p.partners(s, seat(q))) {
+                                    continue;
+                                }
+                                if !(0..4).any(|t| t != s && !p.partners(s, t) && p.alive[t] && hits(a, t, j)) {
+                                    open += 1;
                                 }
                             }
                         }
                     }
-                    side[s] -= zone.count_ones() as i32 * ZONE_COLOR + if on_king { KING_ATTACKED } else { 0 };
+                    side[s] -= pen + kpen + open * w.open;
+                }
+            }
+            // Mobility: the squares each seat attacks on the active boards.
+            if let (Some(a), true) = (&att, w.mobility > 0) {
+                for s in 0..4 {
+                    side[s] += (a[s][0].count_ones() + a[s][1].count_ones() + a[s][2].count_ones() + a[s][3].count_ones()) as i32 * w.mobility;
                 }
             }
             // (Free-for-all only: in Teams it lost, -241 Elo at a flat 50%, -39 Elo for the
@@ -373,7 +448,7 @@ impl Search {
         }
         let div = if self.pp.avg { wsum.max(1) } else { 2 };
         // (Free-for-all: half; its fit to game results, 2026-12-16.)
-        let tl = if p.teams { self.pp.tl_cost } else { self.pp.tl_cost / 2 };
+        let tl = w.timeline;
         for (s, v) in sc.iter_mut().enumerate() {
             *v = *v / div - tl * own[s] * self.understanding / 100;
         }
@@ -1582,7 +1657,7 @@ fn attack_maps(b: &Board) -> [[u64; 4]; 4] {
 // ---------------------------------------------------------------------- eval-fit data (v4data)
 
 /// Features per seat for `ktools v4data` (the eval fit): see `data_cli`.
-pub const NF: usize = 24;
+pub const NF: usize = 48;
 
 /// Each seat's raw eval features at a turn start (timelines weighted as seat_terms with avg:
 /// active 2, inactive 1, over the weights' sum).
@@ -1595,14 +1670,18 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
         let active = p.is_active(l);
         let wt = if active { 2f32 } else { 1f32 };
         wsum += wt;
-        if active && line.creator >= 0 {
-            f[line.creator as usize][13] += 1.0;
+        if line.creator >= 0 {
+            f[line.creator as usize][if active { 13 } else { 39 }] += 1.0;
         }
         let b = line.last();
         let owner = seat_of(line.end());
+        if active {
+            f[owner][38] += 1.0;
+        }
         let mut g = [[0f32; NF]; 4];
         let att = attack_maps(b);
         let hits = |t: usize, i: usize| att[t][i >> 6] >> (i & 63) & 1 != 0;
+        let mut pfile = [[0u8; 14]; 4];
         for i in 0..N {
             let c = b.sq[i];
             if c == 0 {
@@ -1625,8 +1704,30 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
             } else if k == NK || k == B {
                 g[s][6] += (12 - ((2 * x - 13).abs() + (2 * y - 13).abs()) / 2) as f32;
             }
+            // Forward/sideways coordinates of the seat: rank (from its back rank), file.
+            let (rank, file) = match s {
+                0 => (y, x),
+                1 => (x, y),
+                2 => (13 - y, x),
+                _ => (13 - x, y),
+            };
             if k == K {
+                g[s][30] += rank as f32;
                 continue;
+            }
+            g[s][45] += VAL[k as usize] as f32 / 100.0;
+            if k != P {
+                if moved(c) {
+                    g[s][25] += 1.0;
+                }
+                if (4..=9).contains(&x) && (4..=9).contains(&y) {
+                    g[s][26] += 1.0;
+                }
+            } else {
+                if rank >= 6 {
+                    g[s][29] += 1.0;
+                }
+                pfile[s][file as usize] += 1;
             }
             // Hanging: attacked by a living opponent, guarded by nothing of its side.
             let mut guard = hits(s, i);
@@ -1676,6 +1777,23 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
                 n += att[s][w].count_ones();
             }
             g[s][16] = n as f32 / 10.0;
+            // Mobility: attacked squares not holding own pieces.
+            let mut m = 0u32;
+            for i in 0..N {
+                if hits(s, i) && (b.sq[i] == 0 || seat(b.sq[i]) != s) {
+                    m += 1;
+                }
+            }
+            g[s][24] = m as f32 / 10.0;
+            for fl in 0..14 {
+                let n = pfile[s][fl];
+                if n > 1 {
+                    g[s][27] += (n - 1) as f32;
+                }
+                if n > 0 && (fl == 0 || pfile[s][fl - 1] == 0) && (fl == 13 || pfile[s][fl + 1] == 0) {
+                    g[s][28] += n as f32;
+                }
+            }
             let ks = b.kings[s];
             if ks >= MANY_KINGS {
                 continue;
@@ -1693,11 +1811,17 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
                     }
                     let j = idx(kx + dx, ky + dy);
                     if dx.abs() <= 1 && dy.abs() <= 1 {
+                        let mut hit = false;
                         for t in 0..4 {
                             if t != s && !p.partners(s, t) && p.alive[t] && hits(t, j) {
                                 zcol |= 1 << t;
                                 zn += 1;
+                                hit = true;
                             }
+                        }
+                        let q = b.sq[j];
+                        if (dx != 0 || dy != 0) && !hit && (q == 0 || (seat(q) != s && !p.partners(s, seat(q)))) {
+                            g[s][43] += 1.0;
                         }
                     }
                     if dx == 0 && dy == 0 {
@@ -1727,10 +1851,37 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
             g[s][18] = zn as f32;
             let ki = ks as usize;
             g[s][19] = (0..4).any(|t| t != s && !p.partners(s, t) && p.alive[t] && hits(t, ki)) as i32 as f32;
+            // By turn order after s: the zone / the king's square attacked by seat s+k.
+            for kk in 1..4 {
+                let t = (s + kk) % 4;
+                if p.partners(s, t) || !p.alive[t] {
+                    continue;
+                }
+                if (zcol >> t) & 1 != 0 {
+                    g[s][30 + kk] += 1.0;
+                }
+                if hits(t, ki) {
+                    g[s][33 + kk] += 1.0;
+                    if active {
+                        f[s][42] += 1.0;
+                    }
+                }
+            }
+            // Attack weight: opponents' pieces within 2 of the king (pawns 1, minors 2, rook 3, queen 5).
+            for dy in -2..=2 {
+                for dx in -2..=2 {
+                    if on_xy(kx + dx, ky + dy) {
+                        let q = b.sq[idx(kx + dx, ky + dy)];
+                        if q != 0 && seat(q) != s && !p.partners(s, seat(q)) && p.alive[seat(q)] {
+                            g[s][44] += [0., 1., 2., 2., 3., 5., 1.][kind(q) as usize];
+                        }
+                    }
+                }
+            }
         }
         for s in 0..4 {
             for j in 0..NF {
-                if j != 13 {
+                if !matches!(j, 13 | 38 | 39 | 42) {
                     f[s][j] += g[s][j] * wt;
                 }
             }
@@ -1738,7 +1889,7 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
     }
     for s in 0..4 {
         for j in 0..NF {
-            if j != 13 {
+            if !matches!(j, 13 | 38 | 39 | 42) {
                 f[s][j] /= wsum.max(1.0);
             }
         }
@@ -1750,9 +1901,9 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
     f
 }
 
-/// `ktools v4data <ffa|teams> <games> <nodes> <seed> <out.bin> [threads]`: self-play games of
+/// `ktools v4data <ffa|teams> <games> <nodes> <seed> <out.bin> [threads] [max turns] [max ms a turn]`: self-play games of
 /// Kairos (default parameters, `nodes` +-25% a turn, 4 to 9 random seat turns first, 160 turns
-/// at most); at each later turn start one record of float32: game, turn, mover, active
+/// at most by default); at each later turn start one record of float32: game, turn, mover, active
 /// timelines, the seats' features (4 x NF, seat_features), then the outcome: each seat's
 /// placement points (3/2/1/0; Teams 1/0.5/0 for its team), final points, game length.
 pub fn data_cli(args: &[String]) {
@@ -1765,6 +1916,8 @@ pub fn data_cli(args: &[String]) {
     let seed: u64 = args[3].parse().expect("seed");
     let out = Mutex::new(std::io::BufWriter::new(std::fs::File::create(&args[4]).expect("out")));
     let threads: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(8);
+    let max_turns: usize = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(160);
+    let max_ms: u64 = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(5000);
     let next = AtomicUsize::new(0);
     let recs = AtomicUsize::new(0);
     let t0 = Instant::now();
@@ -1786,7 +1939,7 @@ pub fn data_cli(args: &[String]) {
                 let open = 4 + rnd(6);
                 let mut rows: Vec<Vec<f32>> = Vec::new();
                 let mut turns = 0;
-                while p.over.is_none() && turns < 160 && p.lmax - p.lmin < 2 * LOFF - 40 {
+                while p.over.is_none() && turns < max_turns && p.lmax - p.lmin < 2 * LOFF - 40 {
                     let mover = p.to_move();
                     let turn = if turns < open {
                         let mut order = |_: &Pos, ms: &mut Vec<Move>| {
@@ -1804,7 +1957,7 @@ pub fn data_cli(args: &[String]) {
                         rows.push(row);
                         let n = nodes * (75 + rnd(51) as u64) / 100;
                         let mut s = Search::new(p.clone(), 8);
-                        let lim = Limits { params: Params::parse(DEFAULT_PARAMS), depth: 64, nodes: n, movetime: Some(Duration::from_secs(5)), level: 8, paranoid: false, multipv: 1 };
+                        let lim = Limits { params: Params::parse(DEFAULT_PARAMS), depth: 64, nodes: n, movetime: Some(Duration::from_millis(max_ms)), level: 8, paranoid: false, multipv: 1 };
                         s.think(&lim, &mut |_, _, _, _| {}).turn
                     };
                     if turn.is_empty() {
