@@ -401,10 +401,11 @@ impl Proc {
 /// played by `new`, the other two seats by `old`. New's score: Teams 1 / 0.5 / 0; free-for-all
 /// its seats' placement points (3/2/1/0) over 6. Games end at 160 turns as in `ktools v4match`
 /// (ranking by points, Teams a draw). An engine whose turn can't be read or played loses.
-fn vsprt_four(teams: bool, engines: [&mut Proc; 2], new_seats: [usize; 2], movetime: u64) -> Result<f64, (usize, String)> {
-    use super::four::{Pos as P4, LOFF};
+fn vsprt_four(start: &super::four::Pos, engines: [&mut Proc; 2], new_seats: [usize; 2], movetime: u64) -> Result<f64, (usize, String)> {
+    use super::four::LOFF;
     let [old, new] = engines;
-    let mut p = P4::start(teams);
+    let teams = start.teams;
+    let mut p = start.clone();
     let mut turns = 0;
     while p.over.is_none() && turns < 160 && p.lmax - p.lmin < 2 * LOFF - 40 {
         let mover = p.to_move();
@@ -484,12 +485,41 @@ fn vsprt_game<RU: Rules>(variant: &str, start: &Pos, engines: [&mut Proc; 2], mo
     })
 }
 
+/// A 4-player start after `turns` random legal seat turns (each board's moves shuffled; a seat
+/// with no turn found is stuck), for [`vsprt_cli`].
+fn four_opening(teams: bool, turns: usize, rng: &mut Rng) -> super::four::Pos {
+    use super::four::{Move, Pos as P4};
+    let mut p = P4::start(teams);
+    for _ in 0..turns {
+        if p.over.is_some() {
+            break;
+        }
+        let s = p.to_move();
+        let mut order = |_: &P4, ms: &mut Vec<Move>| {
+            for i in (1..ms.len()).rev() {
+                ms.swap(i, rng.below(i + 1));
+            }
+        };
+        match p.legal_path(s, 3000, &mut order) {
+            Some(path) => {
+                for m in &path {
+                    std::mem::forget(p.apply(m));
+                }
+                std::mem::forget(p.submit(s));
+            }
+            None => std::mem::forget(p.stuck(s)),
+        }
+    }
+    p
+}
+
 /// `ktools vsprt <variants,...> <old-cmd> <new-cmd> <pairs> <movetime-ms> <seed> <out.jsonl>
 /// [concurrency] [max-seconds]`: old against new over separate engine processes (the remote
 /// SPRT's shards: scripts/vsprt_run.sh). Each pair is one variant (cycling through the list)
 /// from a random opening of VOPEN turns (default 2), played with each engine on each side; the
 /// out file gets one line per game, `{"pair", "score"}` for new, as scripts/sprt_merge.py reads.
-/// `ffa` and `teams` are 4-player 5D: a pair is new on seats 0 and 2, then on 1 and 3.
+/// `ffa` and `teams` are 4-player 5D: a pair is new on seats 0 and 2, then on 1 and 3, from
+/// 2 * VOPEN random seat turns (without them the engines replay the same game).
 pub fn vsprt_cli(args: &[String]) {
     use std::io::Write;
     let kinds: Vec<(Option<Kind>, String)> =
@@ -523,8 +553,9 @@ pub fn vsprt_cli(args: &[String]) {
                     let mut rng = Rng((seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (k as u64 + 1).wrapping_mul(7919)) | 1);
                     let mut scores = [0.0f64; 2];
                     if let (None, name) = (kind, name) {
+                        let st = four_opening(name == "teams", 2 * open, &mut rng);
                         for (g, seats) in [[0, 2], [1, 3]].into_iter().enumerate() {
-                            scores[g] = match vsprt_four(name == "teams", [&mut old, &mut new], seats, movetime) {
+                            scores[g] = match vsprt_four(&st, [&mut old, &mut new], seats, movetime) {
                                 Ok(s) => s,
                                 Err((is_new, e)) => {
                                     eprintln!("pair {k} game {g} ({name}): {} failed: {e}", if is_new == 1 { "new" } else { "old" });

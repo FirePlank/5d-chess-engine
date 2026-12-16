@@ -560,7 +560,7 @@ impl Search {
                     let u = self.p.apply(m);
                     // Weaker levels reason less far through a move to another board.
                     let depth = if m.same_board() { depth } else { (depth - self.skill_tred).max(1) };
-                    let mut r = if m.cap == 0 && depth >= 3 && i >= 3 && !in_check { if i >= 8 { 2 } else { 1 } } else { 0 };
+                    let mut r = if m.cap == 0 && depth >= 3 && i >= 3 && !in_check { 1 } else { 0 };
                     if m.cap == 0 && !m.same_board() && depth >= 2 && i >= 1 && !in_check {
                         r = (r + self.pp.travel_red).min(depth - 1);
                     }
