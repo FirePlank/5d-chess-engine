@@ -15,6 +15,9 @@
 //! Free-for-all at level 8 plays by Monte Carlo tree search instead (Search::mcts): max^n over
 //! the seats' own values, which beat BRS+ (Teams and levels 1 to 7 keep the alpha-beta).
 //!
+//! King capture games are searched by the check rule (Search::think): a turn that leaves the
+//! king to an opponent moving first is not played, and a seat with no other turn is mated.
+//!
 //! The evaluation (for the root's side): material on every timeline's latest board (inactive
 //! ones half), king cover and enemy pieces near the king, and in free-for-all each seat's
 //! standing (points + material) against the opponents', the leader weighted most.
@@ -871,7 +874,28 @@ impl Search {
         best
     }
 
+    /// King capture (`Pos::king_capture`) is searched by the check rule: a turn that leaves the
+    /// king to an opponent moving before the seat's next turn loses it, so the tree plays only
+    /// turns that don't, and a seat without one is out at once (mated, as the king is taken a
+    /// turn later). Only a seat with no such turn searches the king-capture turns.
     pub fn think(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)])) -> Thought {
+        if self.p.king_capture && self.p.over.is_none() {
+            let mover = self.p.to_move();
+            self.p.king_capture = false;
+            if self.p.find_legal_turn(mover, LEGAL_BUDGET) != Legal::None {
+                let t = self.think_rules(lim, info);
+                if !t.turn.is_empty() {
+                    self.p.king_capture = true;
+                    return t;
+                }
+                self.tt.iter_mut().for_each(|e| *e = Tte::default());
+            }
+            self.p.king_capture = true;
+        }
+        self.think_rules(lim, info)
+    }
+
+    fn think_rules(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)])) -> Thought {
         let t0 = Instant::now();
         let mover = self.p.to_move();
         self.root = mover;
