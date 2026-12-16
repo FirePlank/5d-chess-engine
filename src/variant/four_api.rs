@@ -223,7 +223,7 @@ pub fn command(cmd: &str, j: &Json, info: &mut dyn FnMut(&str)) -> Result<Json, 
             let path = p.legal_path(seat, budget, &mut o);
             Ok(obj![("legal", format!("{lg:?}")), ("turn", Json::Arr(path.unwrap_or_default().iter().map(step_json).collect()))])
         }
-        _ => Err(format!("unknown command {cmd}")),
+        _ => Err(format!("unknown 4-player command {cmd}")),
     }
 }
 

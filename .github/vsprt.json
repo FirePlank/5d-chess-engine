@@ -1,11 +1,11 @@
 {
-  "name": "four_lmr1",
+  "name": "four_aa",
   "old": "cbf3ef0",
-  "pairs": 2000,
+  "pairs": 600,
   "shards": 30,
   "movetime": 100,
   "variants": "ffa,teams",
-  "max_seconds": 3180,
+  "max_seconds": 780,
   "seed_base": 0,
   "vopen": 2
 }
