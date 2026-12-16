@@ -515,7 +515,7 @@ impl Search {
                 }
             }
         }
-        if ply > 0 && turn_start && !in_check && beta - alpha == 1 && depth <= 2 && beta.abs() < MATE_BOUND {
+        if ply > 0 && turn_start && !in_check && beta - alpha == 1 && depth <= 3 && beta.abs() < MATE_BOUND {
             let ev = self.eval(sd);
             if ev - RFP_MARGIN * depth >= beta {
                 return ev;
@@ -560,10 +560,7 @@ impl Search {
                     let u = self.p.apply(m);
                     // Weaker levels reason less far through a move to another board.
                     let depth = if m.same_board() { depth } else { (depth - self.skill_tred).max(1) };
-                    // Late quiet moves: 0.5 + ln(depth) ln(index) / 2.25 plies (at least 1), not 1 or 2.
-                    let mut r = if m.cap == 0 && depth >= 3 && i >= 3 && !in_check {
-                        ((0.5 + (depth as f64).ln() * (i as f64).ln() / 2.25) as i32).clamp(1, depth - 2)
-                    } else { 0 };
+                    let mut r = if m.cap == 0 && depth >= 3 && i >= 3 && !in_check { if i >= 8 { 2 } else { 1 } } else { 0 };
                     if m.cap == 0 && !m.same_board() && depth >= 2 && i >= 1 && !in_check {
                         r = (r + self.pp.travel_red).min(depth - 1);
                     }
