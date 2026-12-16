@@ -4999,7 +4999,7 @@ impl AlphaBeta {
             "depth {}{} score {} nodes {} nps {:.0} time {} roots {} pv {}",
             depth,
             tag,
-            score_text(score),
+            score_text(score, { let (a, b) = root.get_lines_range(); (b - a + 1).max(1) as usize }),
             nodes,
             nodes as f64 / elapsed.max(1e-6),
             (elapsed * 1000.0) as u64,
@@ -5011,16 +5011,17 @@ impl AlphaBeta {
 
 /// The reported score of an internal `score`: "mate N" when the line ends in mate (found with
 /// pruning, so its length is the search's, not a proof), otherwise "cp X" on the reported
-/// scale, followed by "wdl W D L" from the evaluation's logistic.
-pub fn score_text(score: i32) -> String {
+/// scale for `timelines` timelines (`super::display_cp`), followed by "wdl W D L" from its
+/// logistic.
+pub fn score_text(score: i32, timelines: usize) -> String {
     if score > MATE - 1000 {
         format!("mate {} wdl 1000 0 0", (MATE - score + 1) / 2)
     } else if score < -MATE + 1000 {
         format!("mate -{} wdl 0 0 1000", (MATE + score + 1) / 2)
     } else {
         let s = score.clamp(-(MATE - 1000), MATE - 1000);
-        let (w, d, l) = super::wdl(s);
-        format!("cp {} wdl {} {} {}", super::report_cp(s), w, d, l)
+        let (w, d, l) = super::wdl(s, timelines);
+        format!("cp {} wdl {} {} {}", super::display_cp(s, timelines), w, d, l)
     }
 }
 

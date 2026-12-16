@@ -4,7 +4,7 @@
 
 use kairos::core::perft::parse_g_line;
 use kairos::engine::ab::{score_text, AlphaBeta, MATE};
-use kairos::engine::{evalnet, internal_cp, report_cp, wdl, Limits};
+use kairos::engine::{display_cp, display_to_record, evalnet, internal_cp, report_cp, wdl, Limits};
 use std::sync::atomic::AtomicBool;
 
 fn setup() {
@@ -67,15 +67,23 @@ fn threaded_searches_report_mates() {
 
 #[test]
 fn reported_scale() {
-    // +100 reported is about a 75% expected score, +200 about 90%, +400 about 99%.
+    // Records: the linear scale (eval_scale 4800).
     assert_eq!(report_cp(4800), 100);
     assert_eq!(report_cp(-9600), -200);
     assert_eq!(internal_cp(100), 4800);
-    assert_eq!(wdl(4800), (751, 0, 249));
-    assert_eq!(wdl(9600).0, 901);
-    assert_eq!(wdl(19200).0, 988);
-    assert_eq!(wdl(0), (500, 0, 500));
-    assert_eq!(score_text(MATE - 5), "mate 3 wdl 1000 0 0");
-    assert_eq!(score_text(-(MATE - 4)), "mate -2 wdl 0 0 1000");
-    assert_eq!(score_text(142), "cp 3 wdl 508 0 492");
+    // Displayed: +100 is about a 75% expected score, +200 about 90%, +400 about 99%, at any
+    // number of timelines (the same internal score is worth less with more of them).
+    assert_eq!(display_cp(4650, 1), 100);
+    assert_eq!(display_cp(4650, 6), 59);
+    assert_eq!(display_cp(7905, 6), 100);
+    assert_eq!(wdl(4650, 1), (750, 0, 250));
+    assert_eq!(wdl(7905, 6), (750, 0, 250));
+    assert_eq!(wdl(9300, 1).0, 900);
+    assert_eq!(wdl(18600, 1).0, 988);
+    assert_eq!(wdl(0, 3), (500, 0, 500));
+    assert_eq!(display_to_record(100, 1), 97);
+    assert_eq!(display_to_record(100, 6), 165);
+    assert_eq!(score_text(MATE - 5, 1), "mate 3 wdl 1000 0 0");
+    assert_eq!(score_text(-(MATE - 4), 4), "mate -2 wdl 0 0 1000");
+    assert_eq!(score_text(142, 1), "cp 3 wdl 508 0 492");
 }
