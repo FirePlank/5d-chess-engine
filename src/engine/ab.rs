@@ -4064,6 +4064,10 @@ impl AlphaBeta {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
+            // Four or more boards to play: a quarter more per board past three, as the
+            // combinations multiply and a refutation ranks later.
+            let mb = Self::mandatory_boards(s);
+            let base = if mb >= 4 && base < usize::MAX / 64 { base * (mb + 1) / 4 } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
