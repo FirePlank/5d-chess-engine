@@ -37,8 +37,10 @@ const RFP_MARGIN: i32 = 150;
 /// 0.89 of the points (tl=400,avg,tlast,tred=2), free-for-all 0.71 of the placement points with
 /// hang=50 (+159 +- 22 Elo over 60 games).
 pub const DEFAULT_PARAMS: &str = "tl=400,avg=1,tlast=1,tred=2,hang=50";
-/// Nodes of the legal-turn search when the search's line ends nowhere legal.
-const FALLBACK_BUDGET: usize = 5_000_000;
+/// The legal-turn finder's time to finish the search's line, and to find a turn from the start
+/// when the line ends nowhere legal (it answers far sooner but in rare positions).
+const FINISH_TIME: Duration = Duration::from_millis(100);
+const FALLBACK_TIME: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Default)]
 struct Tte {
@@ -827,16 +829,19 @@ impl Search {
         }
         let done = self.p.to_move() != mover && self.p.can_submit(mover);
         if !done {
-            let mut order = |_: &Pos, ms: &mut Vec<Move>| ms.sort_by_key(|m| -((m.cap != 0) as i32));
-            let rest = self.p.legal_path(mover, LEGAL_BUDGET, &mut order);
-            if let Some(rest) = rest {
+            // Finished by the legal-turn finder; if the line led nowhere legal, a legal turn from
+            // the start (any legal turn beats none). The core's search at the turn start may have
+            // run out of nodes in a position with none: the finder mostly shows that at once, and
+            // past its time the seat plays no turn (out, as the site rules a stuck seat).
+            let mut rest = Vec::new();
+            let t1 = Instant::now();
+            if self.p.find_turn(mover, usize::MAX, Some(t1 + FINISH_TIME), &mut rest) == Legal::Found {
                 turn.extend(rest);
             } else {
-                // The line led nowhere legal: a legal turn from the start, with all the budget it
-                // takes (any legal turn beats none; a position with none was found at its start).
                 self.p.undo_many(us);
                 us = Vec::new();
-                turn = self.p.legal_path(mover, FALLBACK_BUDGET, &mut order).unwrap_or_default();
+                let mut path = Vec::new();
+                turn = if self.p.find_turn(mover, usize::MAX, Some(Instant::now() + FALLBACK_TIME), &mut path) == Legal::Found { path } else { Vec::new() };
             }
         }
         self.p.undo_many(us);
