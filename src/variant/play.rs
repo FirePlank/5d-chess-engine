@@ -411,18 +411,23 @@ fn vsprt_four(start: &super::four::Pos, engines: [&mut Proc; 2], new_seats: [usi
         let mover = p.to_move();
         let is_new = new_seats.contains(&mover);
         let e: &mut Proc = if is_new { &mut *new } else { &mut *old };
+        // The position of a failed turn, for `ktools v4json` (as vmatch's vfail files).
+        let dump = |p: &super::four::Pos| {
+            let _ = std::fs::write(format!("vfail4_{}_{turns}.json", std::process::id()), super::four_api::state_json(p).to_string());
+        };
         let turn = e.turn4(&p, movetime).map_err(|x| {
-            // The position, for `ktools v4json` (as vmatch's vfail files).
-            let _ = std::fs::write(format!("vfail4_{}_{turns}.json", std::process::id()), super::four_api::state_json(&p).to_string());
+            dump(&p);
             (is_new as usize, x)
         })?;
         if turn.is_empty() {
             std::mem::forget(p.stuck(mover));
         } else {
+            let before = p.clone();
             for m in &turn {
                 std::mem::forget(p.apply(m));
             }
             if !p.can_submit(mover) {
+                dump(&before);
                 return Err((is_new as usize, "a turn that may not be submitted".into()));
             }
             std::mem::forget(p.submit(mover));

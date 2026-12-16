@@ -515,7 +515,11 @@ impl Search {
                 }
             }
         }
-        if ply > 0 && turn_start && !in_check && beta - alpha == 1 && depth <= 3 && beta.abs() < MATE_BOUND {
+        // Internal iterative reduction: a turn start the TT knows nothing of, a ply shallower.
+        if ply > 0 && turn_start && e.key != key && depth >= 4 {
+            depth -= 1;
+        }
+        if ply > 0 && turn_start && !in_check && beta - alpha == 1 && depth <= 2 && beta.abs() < MATE_BOUND {
             let ev = self.eval(sd);
             if ev - RFP_MARGIN * depth >= beta {
                 return ev;
