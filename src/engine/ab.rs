@@ -5724,6 +5724,14 @@ impl AlphaBeta {
         let main = self.thread_id == 0;
         let (lmin, lmax) = root.get_lines_range();
         self.lines_at[0] = lmax - lmin;
+        // Aspiration windows grow with the timelines: the score's swing from one depth to the
+        // next does (median about 300 internal units with one timeline, 700 with two, 1000-1800
+        // with three or more), so a fixed window failed in a third of the iterations with one
+        // timeline but half or more from two on, each failure re-searching the depth. Half the
+        // window again per timeline past the first, at most three times.
+        let asp_scale = (1.0 + 0.5 * (lmax - lmin) as f64).min(3.0);
+        let asp_window = (ASP_WINDOW as f64 * asp_scale) as i32;
+        let asp_max_window = (ASP_MAX_WINDOW as f64 * asp_scale) as i32;
         let mut work = root.clone();
         work.enable_undo();
         let mut best: MoveSeq = resume.map_or_else(|| roots[0].1.clone(), |r| r.best.clone());
@@ -5763,7 +5771,7 @@ impl AlphaBeta {
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
             let aspire = depth >= ASP_MIN_DEPTH && completed_depth > 0 && prev_score.abs() < MATE - 1000;
-            let mut window = ASP_WINDOW;
+            let mut window = asp_window;
             let (mut lo, mut hi) = if aspire { (prev_score - window, prev_score + window) } else { (-INF, INF) };
             let mut tries = 0;
             // The action and line of the last fail high: kept if the re-search is interrupted
@@ -5877,7 +5885,7 @@ impl AlphaBeta {
                     } else {
                         break;
                     }
-                    if window > ASP_MAX_WINDOW || tries >= ASP_MAX_TRIES {
+                    if window > asp_max_window || tries >= ASP_MAX_TRIES {
                         (lo, hi) = (-INF, INF);
                     }
                 }
