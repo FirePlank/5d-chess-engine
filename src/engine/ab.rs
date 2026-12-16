@@ -832,6 +832,9 @@ pub struct AlphaBeta {
     prior_quiet: Vec<Vec<usize>>,
     /// Per ply: the late-move reduction the node is being searched with (0: none).
     hind_r: Vec<i32>,
+    /// Per ply: the history score (`stat` of the main loop) of the quiet action that led to
+    /// the node, 0 after anything else (Stockfish's `(ss - 1)->statScore`).
+    parent_stat: Vec<i32>,
     /// Per ply: the node's ttPv flag (a fail-low child inherits it).
     pv_flag: Vec<bool>,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
@@ -1420,6 +1423,7 @@ impl AlphaBeta {
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
             hind_r: vec![0; MAX_PLY + 3],
+            parent_stat: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
             lines_at: vec![0; MAX_PLY + 3],
@@ -3973,7 +3977,13 @@ impl AlphaBeta {
                 // Improving (the evaluation above its value two plies up, same side to move):
                 // the margin of one ply less (Stockfish).
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
-                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
+                // The opponent's action that led here, by its history (Stockfish's
+                // `(ss - 1)->statScore` in the margin): a quiet action that keeps cutting
+                // elsewhere gets up to two plies more margin, a refuted one up to a ply less
+                // (in fractions of a ply, by HIST_LMR_DIV as in late-move reductions).
+                let ps = if ply > 0 { self.parent_stat[ply].clamp(-HIST_LMR_DIV, 2 * HIST_LMR_DIV) } else { 0 };
+                let plies = ((depth - improving as i32) * HIST_LMR_DIV + ps).max(0);
+                if e - RFP_MARGIN * plies / HIST_LMR_DIV * tl / 3 / (1 + fresh as i32) >= beta {
                     return e;
                 }
             }
@@ -3993,7 +4003,10 @@ impl AlphaBeta {
                     }
                 }
             }
-            if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
+            // Nor where the table already holds a score below beta from a search almost as deep
+            // (ProbCut's test): the pass would cut on the static evaluation the search refuted.
+            if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta
+                && !self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && matches!(e.bound, Bound::Upper | Bound::Exact) && mate_from_tt(e.score, ply) < beta).unwrap_or(false) {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
@@ -4512,6 +4525,7 @@ impl AlphaBeta {
                     let mut v;
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     self.known_check = child_check;
+                    self.parent_stat[ply + 1] = stat;
                     if searched == 0 {
                         v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
                     } else {
@@ -4527,6 +4541,7 @@ impl AlphaBeta {
                             v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, true);
                         }
                     }
+                    self.parent_stat[ply + 1] = 0;
                     s.unmake(mark);
                     if self.aborted {
                         break 'search Some(0);
