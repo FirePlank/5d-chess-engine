@@ -217,6 +217,9 @@ const RFP_MARGIN: i32 = 250;
 const NMP_MIN_DEPTH: i32 = 2;
 const NMP_R: i32 = 2;
 const NMP_DIV: i32 = 4;
+/// No null move after an opponent's quiet action with at least this history (Stockfish's
+/// `(ss - 1)->statScore` condition, its ~1.3 plies of late-move reduction in this history).
+const NMP_PARENT_STAT: i32 = 13_000;
 const DEFAULT_HASH_MB: usize = 64;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
@@ -4005,7 +4008,10 @@ impl AlphaBeta {
             }
             // Nor where the table already holds a score below beta from a search almost as deep
             // (ProbCut's test): the pass would cut on the static evaluation the search refuted.
+            // Nor right after an opponent's quiet action whose history says it keeps cutting
+            // (Stockfish): it is likely a real threat, which passing cannot answer.
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta
+                && (ply == 0 || self.parent_stat[ply] < NMP_PARENT_STAT)
                 && !self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && matches!(e.bound, Bound::Upper | Bound::Exact) && mate_from_tt(e.score, ply) < beta).unwrap_or(false) {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
