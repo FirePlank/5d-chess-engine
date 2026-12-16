@@ -1,11 +1,11 @@
 {
-  "name": "four_iir",
-  "old": "3ffe30b",
-  "pairs": 2000,
+  "name": "four_evalfit",
+  "old": "f5b3b0a",
+  "pairs": 1200,
   "shards": 30,
-  "movetime": 100,
+  "movetime": 500,
   "variants": "ffa,teams",
-  "max_seconds": 3180,
+  "max_seconds": 4980,
   "seed_base": 0,
   "vopen": 2
 }
