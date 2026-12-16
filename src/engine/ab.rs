@@ -3581,7 +3581,34 @@ impl AlphaBeta {
                 3 | 4 => gain * 3 / 2,
                 _ => gain * 5 / 4,
             };
-            let resolved = (stand + scaled).clamp(-EVAL_MAX, EVAL_MAX);
+            // The side to move's boards it need not play (ahead of the present, or on inactive
+            // timelines): nobody else can move there, so their pending captures wait for it and
+            // the search takes them once the present reaches them. They count three quarters, as
+            // measured against searches from these leaves (only looked up below beta: they can
+            // only raise the score).
+            let mut banked = 0;
+            if stand + scaled < beta {
+                let (lo, hi) = s.get_lines_range();
+                let vals = if lone { &self.local_vals1 } else { &self.local_vals };
+                for l in lo..=hi {
+                    let (t, c) = s.get_timeline_end(l);
+                    if c != present.1 || (t == present.0 && l >= amin && l <= amax) {
+                        continue;
+                    }
+                    let b = s.board(l, t, c);
+                    let k = (crate::core::multiverse::board_key(height, c as i32, b) ^ (lone as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
+                    let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
+                    banked += match self.gain_memo[i] {
+                        (key, g) if key == k => g,
+                        _ => {
+                            let g = super::local::capture_gain(b, c, height, vals);
+                            self.gain_memo[i] = (k, g);
+                            g
+                        }
+                    };
+                }
+            }
+            let resolved = (stand + scaled + banked * 3 / 4).clamp(-EVAL_MAX, EVAL_MAX);
             // At the first level, a checking sacrifice by time travel (an f7/f2 sac) is searched
             // with the evasions that answer it: such an attack at the horizon is invisible to
             // the static evaluation and the capture gains.
