@@ -1,10 +1,10 @@
 {
-  "name": "four_evalfit2",
-  "old": "f25d5d3",
+  "name": "four_kc_checkrule",
+  "old": "64ba2a9",
   "pairs": 1200,
   "shards": 30,
   "movetime": 500,
-  "variants": "ffa",
+  "variants": "ffa,teams",
   "max_seconds": 4980,
   "seed_base": 0,
   "vopen": 2
