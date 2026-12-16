@@ -226,3 +226,111 @@ pub fn command(cmd: &str, j: &Json, info: &mut dyn FnMut(&str)) -> Result<Json, 
         _ => Err(format!("unknown command {cmd}")),
     }
 }
+
+#[cfg(test)]
+mod four_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The bot's legal-turn finder against the core's search in random games (at turn starts
+    /// and part way through turns): never "none" where the core finds a turn or the other way
+    /// round, every turn it finds may be submitted, and it answers fast.
+    #[test]
+    fn four_find_turn_agrees_with_core() {
+        // (FOUR_GAMES=40 FOUR_TURNS=120 for a longer run.)
+        let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let (games, turns) = (env("FOUR_GAMES", 3), env("FOUR_TURNS", 50));
+        let mut decided = 0;
+        for g in 0..games {
+            let mut rng = (g + 1).wrapping_mul(0x9e3779b97f4a7c15) | 1;
+            let mut next = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng
+            };
+            let mut p = Pos::start(g % 3 == 2);
+            std::mem::forget(p.begin_turn());
+            for turn in 0..turns {
+                if p.over.is_some() {
+                    break;
+                }
+                let s = p.to_move();
+                let mut us = Vec::new();
+                for _ in 0..next() % 3 {
+                    let Some(l) = p.first_must(s) else { break };
+                    let mut ms = Vec::new();
+                    p.candidates(s, l, &mut ms, false);
+                    if ms.is_empty() {
+                        break;
+                    }
+                    us.push(p.apply(&ms[(next() % ms.len() as u64) as usize]));
+                    if p.to_move() != s {
+                        break;
+                    }
+                }
+                if p.to_move() == s && p.over.is_none() {
+                    let core = p.clone().find_legal_turn(s, LEGAL_BUDGET);
+                    let t = Instant::now();
+                    let mut path = Vec::new();
+                    let mine = p.find_turn(s, usize::MAX, Some(t + Duration::from_secs(2)), &mut path);
+                    assert!(t.elapsed() < Duration::from_millis(2500), "game {g} turn {turn}: {:?}", t.elapsed());
+                    if mine == Legal::Found {
+                        let vs: Vec<Undo> = path.iter().map(|m| p.apply(m)).collect();
+                        assert!(p.can_submit(s), "game {g} turn {turn}: the turn found may not be submitted");
+                        p.undo_many(vs);
+                    }
+                    assert!(!matches!((core, mine), (Legal::Found, Legal::None) | (Legal::None, Legal::Found)), "game {g} turn {turn}: core {core:?}, finder {mine:?}");
+                    decided += (core != Legal::Unknown && mine != Legal::Unknown) as usize;
+                }
+                p.undo_many(us);
+                let mut r2 = next();
+                let mut order = |_: &Pos, ms: &mut Vec<Move>| {
+                    for i in (1..ms.len()).rev() {
+                        r2 ^= r2 << 13;
+                        r2 ^= r2 >> 7;
+                        r2 ^= r2 << 17;
+                        ms.swap(i, (r2 % (i as u64 + 1)) as usize);
+                    }
+                };
+                match p.legal_path(s, 3000, &mut order) {
+                    Some(path) => {
+                        for m in &path {
+                            std::mem::forget(p.apply(m));
+                        }
+                        std::mem::forget(p.submit(s));
+                    }
+                    None => {
+                        std::mem::forget(p.stuck(s));
+                        std::mem::forget(p.begin_turn());
+                    }
+                }
+            }
+        }
+        assert!(decided > 50, "{decided} positions decided");
+    }
+
+    /// Two free-for-all positions (vsprt dumps) where the search's turn could not be submitted:
+    /// the active-timeline cache, keyed without creators, kept seat 0's new timeline's activity
+    /// for seat 2's (or 1's for 3's) in the same place. Every cache hit is checked in tests.
+    #[test]
+    fn four_search_turn_submits() {
+        for f in ["vfail4_32544_54.json", "vfail4_32544_62.json"] {
+            let Ok(text) = std::fs::read_to_string(format!("games/v4sprt/unsub/{f}")) else { continue };
+            let st = Json::parse(&text).unwrap();
+            let p = parse_state(&st).unwrap();
+            let mover = p.to_move();
+            for ms in [50.0, 100.0, 200.0] {
+                let req = crate::obj![("variant", "four"), ("state", st.clone()), ("movetime", ms), ("hashMb", 16.0)];
+                let r = command("vsearch", &req, &mut |_| {}).unwrap();
+                let mut q = parse_state(&st).unwrap();
+                for s in r.get("turn").arr() {
+                    let m = parse_step(&q, mover, s).unwrap();
+                    std::mem::forget(q.apply(&m));
+                }
+                assert!(!r.get("turn").arr().is_empty() && q.can_submit(mover), "{f} at {ms} ms: {}", r.get("turn"));
+            }
+        }
+    }
+}
+

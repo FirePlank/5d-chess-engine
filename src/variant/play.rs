@@ -375,6 +375,78 @@ impl Proc {
     }
 }
 
+impl Proc {
+    /// The engine's 4-player turn (variant `four`): its moves (empty: it found none).
+    fn turn4(&mut self, p: &super::four::Pos, movetime: u64) -> Result<Vec<super::four::Move>, String> {
+        let req = crate::obj![("variant", "four"), ("state", super::four_api::state_json(p)), ("movetime", movetime as f64), ("hashMb", 16.0)];
+        self.send(&format!("vsearch {req}"))?;
+        let line = self.wait_for("vresult ", Duration::from_millis(movetime * 10 + 30_000))?;
+        let j = crate::web::json::Json::parse(&line["vresult ".len()..])?;
+        if let Some(e) = j.get("error").str() {
+            return Err(e.to_string());
+        }
+        let mover = p.to_move();
+        let mut q = p.clone();
+        let mut out = Vec::new();
+        for r in j.get("turn").arr() {
+            let m = super::four_api::parse_step(&q, mover, r)?;
+            std::mem::forget(q.apply(&m));
+            out.push(m);
+        }
+        Ok(out)
+    }
+}
+
+/// One 4-player game of [`vsprt_cli`] (`teams`: Teams, else free-for-all): `new_seats` are
+/// played by `new`, the other two seats by `old`. New's score: Teams 1 / 0.5 / 0; free-for-all
+/// its seats' placement points (3/2/1/0) over 6. Games end at 160 turns as in `ktools v4match`
+/// (ranking by points, Teams a draw). An engine whose turn can't be read or played loses.
+fn vsprt_four(start: &super::four::Pos, engines: [&mut Proc; 2], new_seats: [usize; 2], movetime: u64) -> Result<f64, (usize, String)> {
+    use super::four::LOFF;
+    let [old, new] = engines;
+    let teams = start.teams;
+    let mut p = start.clone();
+    let mut turns = 0;
+    while p.over.is_none() && turns < 160 && p.lmax - p.lmin < 2 * LOFF - 40 {
+        let mover = p.to_move();
+        let is_new = new_seats.contains(&mover);
+        let e: &mut Proc = if is_new { &mut *new } else { &mut *old };
+        // The position of a failed turn, for `ktools v4json` (as vmatch's vfail files).
+        let dump = |p: &super::four::Pos| {
+            let _ = std::fs::write(format!("vfail4_{}_{turns}.json", std::process::id()), super::four_api::state_json(p).to_string());
+        };
+        let turn = e.turn4(&p, movetime).map_err(|x| {
+            dump(&p);
+            (is_new as usize, x)
+        })?;
+        if turn.is_empty() {
+            std::mem::forget(p.stuck(mover));
+        } else {
+            let before = p.clone();
+            for m in &turn {
+                std::mem::forget(p.apply(m));
+            }
+            if !p.can_submit(mover) {
+                dump(&before);
+                return Err((is_new as usize, "a turn that may not be submitted".into()));
+            }
+            std::mem::forget(p.submit(mover));
+        }
+        turns += 1;
+    }
+    Ok(if teams {
+        match p.over {
+            Some(o) if !o.draw => {
+                if new_seats.iter().any(|&s| o.winners >> s & 1 != 0) { 1.0 } else { 0.0 }
+            }
+            _ => 0.5,
+        }
+    } else {
+        let pts: usize = p.ranking().iter().enumerate().filter(|(_, s)| new_seats.contains(s)).map(|(place, _)| 3 - place).sum();
+        pts as f64 / 6.0
+    })
+}
+
 impl Drop for Proc {
     fn drop(&mut self) {
         let _ = self.send("quit");
@@ -418,14 +490,45 @@ fn vsprt_game<RU: Rules>(variant: &str, start: &Pos, engines: [&mut Proc; 2], mo
     })
 }
 
+/// A 4-player start after `turns` random legal seat turns (each board's moves shuffled; a seat
+/// with no turn found is stuck), for [`vsprt_cli`].
+fn four_opening(teams: bool, turns: usize, rng: &mut Rng) -> super::four::Pos {
+    use super::four::{Move, Pos as P4};
+    let mut p = P4::start(teams);
+    for _ in 0..turns {
+        if p.over.is_some() {
+            break;
+        }
+        let s = p.to_move();
+        let mut order = |_: &P4, ms: &mut Vec<Move>| {
+            for i in (1..ms.len()).rev() {
+                ms.swap(i, rng.below(i + 1));
+            }
+        };
+        match p.legal_path(s, 3000, &mut order) {
+            Some(path) => {
+                for m in &path {
+                    std::mem::forget(p.apply(m));
+                }
+                std::mem::forget(p.submit(s));
+            }
+            None => std::mem::forget(p.stuck(s)),
+        }
+    }
+    p
+}
+
 /// `ktools vsprt <variants,...> <old-cmd> <new-cmd> <pairs> <movetime-ms> <seed> <out.jsonl>
 /// [concurrency] [max-seconds]`: old against new over separate engine processes (the remote
 /// SPRT's shards: scripts/vsprt_run.sh). Each pair is one variant (cycling through the list)
 /// from a random opening of VOPEN turns (default 2), played with each engine on each side; the
 /// out file gets one line per game, `{"pair", "score"}` for new, as scripts/sprt_merge.py reads.
+/// `ffa` and `teams` are 4-player 5D: a pair is new on seats 0 and 2, then on 1 and 3, from
+/// 2 * VOPEN random seat turns (without them the engines replay the same game).
 pub fn vsprt_cli(args: &[String]) {
     use std::io::Write;
-    let kinds: Vec<(Kind, String)> = args[0].split(',').map(|s| (Kind::parse(s).expect("variant"), s.to_string())).collect();
+    let kinds: Vec<(Option<Kind>, String)> =
+        args[0].split(',').map(|s| (if s == "ffa" || s == "teams" { None } else { Some(Kind::parse(s).expect("variant")) }, s.to_string())).collect();
     let (old_cmd, new_cmd) = (args[1].clone(), args[2].clone());
     let pairs: usize = args[3].parse().expect("pairs");
     let movetime: u64 = args[4].parse().expect("movetime");
@@ -454,6 +557,24 @@ pub fn vsprt_cli(args: &[String]) {
                     let (kind, name) = &kinds[k % kinds.len()];
                     let mut rng = Rng((seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (k as u64 + 1).wrapping_mul(7919)) | 1);
                     let mut scores = [0.0f64; 2];
+                    if let (None, name) = (kind, name) {
+                        let st = four_opening(name == "teams", 2 * open, &mut rng);
+                        for (g, seats) in [[0, 2], [1, 3]].into_iter().enumerate() {
+                            scores[g] = match vsprt_four(&st, [&mut old, &mut new], seats, movetime) {
+                                Ok(s) => s,
+                                Err((is_new, e)) => {
+                                    eprintln!("pair {k} game {g} ({name}): {} failed: {e}", if is_new == 1 { "new" } else { "old" });
+                                    if is_new == 1 {
+                                        new = Proc::spawn(&new_cmd).expect("new engine");
+                                        0.0
+                                    } else {
+                                        old = Proc::spawn(&old_cmd).expect("old engine");
+                                        1.0
+                                    }
+                                }
+                            };
+                        }
+                    } else if let (Some(kind), name) = (kind, name) {
                     with_rules!(*kind, RU, {
                         let mut st = start(*kind);
                         for _ in 0..open {
@@ -494,6 +615,7 @@ pub fn vsprt_cli(args: &[String]) {
                             };
                         }
                     });
+                    }
                     let mut f = out.lock().unwrap();
                     let i = done.fetch_add(1, Ordering::SeqCst);
                     for s in scores {
