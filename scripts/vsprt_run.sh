@@ -10,7 +10,10 @@
 #        "Elo minus error above 0" merge rule).
 set -euo pipefail
 NAME=$1 BASE_SHA=$2 PATCH=$3 PAIRS=$4 MT=${5:-100} E0=${6:-0} E1=${7:-5}
-R=$(git rev-parse --show-toplevel); W="$R/../5d-vsprt-branch"
+R=$(git rev-parse --show-toplevel)
+# The vsprt branch's worktree wherever it is checked out (else one beside the repo).
+W=$(git -C "$R" worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} $0=="branch refs/heads/vsprt"{print w; exit}')
+[ -n "$W" ] || W="$R/../5d-vsprt-branch"
 [ "$PATCH" = "-" ] || PATCH=$(realpath "$PATCH")
 mkdir -p "$R/games/vsprt"
 ghr() {
