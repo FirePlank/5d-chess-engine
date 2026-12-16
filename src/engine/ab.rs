@@ -4476,6 +4476,18 @@ impl AlphaBeta {
                                 r = 0;
                             }
                             r -= (stat / HIST_LMR_DIV).clamp(-2, 2);
+                            // This action's history against the opponent's quiet action that led
+                            // here (Stockfish's `ss->statScore` vs `(ss - 1)->statScore`): a good
+                            // answer to a refuted action a ply less, a refuted answer to a good
+                            // action a ply more (0: the parent was no quiet main-loop action).
+                            let ps = if ply > 0 { self.parent_stat[ply] } else { 0 };
+                            if quiet && ps != 0 {
+                                if stat >= 0 && ps < 0 {
+                                    r -= 1;
+                                } else if ps >= 0 && stat < 0 {
+                                    r += 1;
+                                }
+                            }
                             // A repeated capture set: by its capture history (as `stat` for quiets).
                             r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
