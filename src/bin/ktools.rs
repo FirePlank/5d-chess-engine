@@ -116,6 +116,9 @@ fn main() {
         "v4json" => kairos::variant::four_search::json_cli(&args[2..]),
         #[cfg(feature = "variants")]
         "v4match" => kairos::variant::four_search::match_cli(&args[2..]),
+        // Self-play records for the 4-player eval fit (`v4data <ffa|teams> <games> <nodes> <seed> <out.bin> [threads]`).
+        #[cfg(feature = "variants")]
+        "v4data" => kairos::variant::four_search::data_cli(&args[2..]),
         // Self-play records for the variants' residual nets.
         #[cfg(feature = "variants")]
         "vdata" => kairos::variant::play::vdata_cli(&args[2..]),
