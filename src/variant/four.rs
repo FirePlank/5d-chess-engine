@@ -266,7 +266,8 @@ pub struct Pos {
     pub over: Option<Over>,
     pub sleeping: Vec<SleepPts>,
     pub hash: u64,
-    /// The active timelines' cache: (lmin, lmax, alive) -> bits by l - lmin.
+    /// The active timelines' cache: (lmin, lmax, alive) -> bits by l - lmin; dropped whenever a
+    /// timeline is made or removed (its creator matters, not in the key).
     active_cache: Cell<(i64, Bits)>,
 }
 
@@ -469,11 +470,23 @@ impl Pos {
         let key = ((self.lmin as i64) << 40) ^ ((self.lmax as i64) << 8) ^ (self.alive.iter().enumerate().map(|(i, &a)| (a as i64) << i).sum::<i64>());
         let c = self.active_cache.get();
         if c.0 == key {
+            // (Tests check every cache hit.)
+            if cfg!(test) {
+                assert!(c.1 == self.active_set(None).1, "stale active cache");
+            }
             return c.1;
         }
         let bits = self.active_set(None).1;
         self.active_cache.set((key, bits));
         bits
+    }
+
+    /// Drop the active cache: a timeline was made or removed (who made it decides activity, and
+    /// the key, lmin, lmax and alive, can't tell seat 0's new timeline from seat 2's).
+    #[inline]
+    fn forget_active(&self) {
+        let c = self.active_cache.get();
+        self.active_cache.set((i64::MIN, c.1));
     }
 
     #[inline]
@@ -787,6 +800,8 @@ impl Pos {
                 last_l = nl;
                 let h = arr.hash;
                 self.lines[(nl + LOFF) as usize] = Some(Line { start: m.tv + 1, boards: vec![arr], creator: s as i8 });
+                // (The active cache's key holds no creators: a seat's timeline may replace another's.)
+                self.forget_active();
                 self.hash ^= place_hash(h, nl, m.tv + 1);
                 u.created = Some(nl);
             }
@@ -801,6 +816,7 @@ impl Pos {
     pub fn undo(&mut self, u: Undo) {
         if let Some(nl) = u.created {
             self.lines[(nl + LOFF) as usize] = None;
+            self.forget_active();
         }
         for &l in u.appended.iter().rev() {
             self.line_mut(l).boards.pop();

@@ -309,4 +309,28 @@ mod four_tests {
         }
         assert!(decided > 50, "{decided} positions decided");
     }
+
+    /// Two free-for-all positions (vsprt dumps) where the search's turn could not be submitted:
+    /// the active-timeline cache, keyed without creators, kept seat 0's new timeline's activity
+    /// for seat 2's (or 1's for 3's) in the same place. Every cache hit is checked in tests.
+    #[test]
+    fn four_search_turn_submits() {
+        for f in ["vfail4_32544_54.json", "vfail4_32544_62.json"] {
+            let Ok(text) = std::fs::read_to_string(format!("games/v4sprt/unsub/{f}")) else { continue };
+            let st = Json::parse(&text).unwrap();
+            let p = parse_state(&st).unwrap();
+            let mover = p.to_move();
+            for ms in [50.0, 100.0, 200.0] {
+                let req = crate::obj![("variant", "four"), ("state", st.clone()), ("movetime", ms), ("hashMb", 16.0)];
+                let r = command("vsearch", &req, &mut |_| {}).unwrap();
+                let mut q = parse_state(&st).unwrap();
+                for s in r.get("turn").arr() {
+                    let m = parse_step(&q, mover, s).unwrap();
+                    std::mem::forget(q.apply(&m));
+                }
+                assert!(!r.get("turn").arr().is_empty() && q.can_submit(mover), "{f} at {ms} ms: {}", r.get("turn"));
+            }
+        }
+    }
 }
+
