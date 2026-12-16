@@ -1,10 +1,10 @@
 {
-  "name": "four_evalfit",
-  "old": "f5b3b0a",
+  "name": "four_mcts_fit",
+  "old": "e3b7334",
   "pairs": 1200,
   "shards": 30,
   "movetime": 500,
-  "variants": "ffa,teams",
+  "variants": "ffa",
   "max_seconds": 4980,
   "seed_base": 0,
   "vopen": 2
