@@ -12,6 +12,12 @@
 //! later opponent; the last opponent before the root searches if none has. `paranoid: true`
 //! searches every opponent's turn instead.
 //!
+//! Free-for-all at level 8 plays by Monte Carlo tree search instead (Search::mcts): max^n over
+//! the seats' own values, which beat BRS+ (Teams and levels 1 to 7 keep the alpha-beta).
+//!
+//! King capture games are searched by the check rule (Search::think): a turn that leaves the
+//! king to an opponent moving first is not played, and a seat with no other turn is mated.
+//!
 //! The evaluation (for the root's side): material on every timeline's latest board (inactive
 //! ones half), king cover and enemy pieces near the king, and in free-for-all each seat's
 //! standing (points + material) against the opponents', the leader weighted most.
@@ -40,12 +46,44 @@ const POINT_CP: i32 = 40;
 // before its owner 3.3x, when its owner moves first 0.4x. The constants take about half of
 // the fitted king terms. Against the hand-set eval: +122 +- 31 Elo (Teams +209, FFA +53,
 // 160 pairs at 100 ms), then the larger king/hang terms +16 +- 28.
-/// Centipawns per own piece next to the king (at most 4).
-const KING_COVER: i32 = 100;
-/// Per living opponent attacking the king's square or a neighbour (active boards).
-const ZONE_COLOR: i32 = 80;
-/// The king's own square attacked by a living opponent (active boards).
-const KING_ATTACKED: i32 = 500;
+// Round 2 (2026-12-16; 1077 FFA games at 1500 nodes and 100 turns at most, 1500 Teams games,
+// scripts/four_eval_fit/fit2.py, logit per unit, FFA a point 0.076 = 40 cp): a king attacked by
+// an opponent that moves before its seat from the current mover on FFA 5.9 / Teams 2.3, the
+// mover's own king attacked 1.1 / 0.47, by one moving after it 0.6 / 0.22 (one flat 500 cp
+// was); an own piece by the king 0.30 / 0.13; FFA: a square next to the king neither held nor
+// attacked (in the open) 0.24, a square attacked (mobility) 0.025, a timeline 0.15, material ~0
+// beside points and mobility. FFA takes about half of the fitted terms. Teams keeps round 1's
+// terms (flat 500 / 80, the enemies-near-king terms): the order-aware Teams versions measured
+// -13 +- 51 and -9 +- 49 (100 ms), -41 +- 56 (500 ms); larger FFA terms (king 2000/550/250,
+// mobility 14, open 120) with smaller
+// hanging terms 50/120/0 -3 +- 30 (500 ms). These against round 1: FFA +19.3 +- 17.3 Elo
+// (171 pairs at 500 ms; Teams plays the same games as before at fixed nodes).
+/// King safety and mobility (centipawns), Teams and free-for-all.
+struct KingW {
+    /// Per own piece next to the king (at most 4).
+    cover: i32,
+    /// Per living opponent's piece within 2 of the king (pawns 1, others 2).
+    enemies: i32,
+    /// Per (opponents' colours among those pieces) squared.
+    colors2: i32,
+    /// The king's square attacked by a living opponent (the largest applies): one that moves
+    /// before the king's seat from the current mover on, the king's seat moves now, or after it.
+    king_before: i32,
+    king_mover: i32,
+    king_after: i32,
+    /// Per living opponent attacking the king's square or a neighbour, by the same order.
+    zone_before: i32,
+    zone_mover: i32,
+    zone_after: i32,
+    /// Per square a seat attacks on an active board.
+    mobility: i32,
+    /// Per square next to the king that no own piece holds and no opponent attacks (in the open).
+    open: i32,
+    /// Per timeline of its own (active).
+    timeline: i32,
+}
+const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400 };
+const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 1500, king_mover: 500, king_after: 200, zone_before: 50, zone_mover: 10, zone_after: 50, mobility: 10, open: 80, timeline: 100 };
 /// FFA hanging pieces, percent of the value at hang=50: the board's owner attacks it, another
 /// attacker moves before its owner, its owner moves first.
 const HANG_NOW: i32 = 150;
@@ -103,6 +141,7 @@ fn mix(x: u64) -> u64 {
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
     /// Centipawns a seat pays for each active timeline it created (more boards to move and guard).
+    /// No longer read by the eval: KingW::timeline (Teams 400, FFA 80).
     pub tl_cost: i32,
     /// Material as the mean over timelines (else the sum: a new timeline counts a whole army).
     pub avg: bool,
@@ -241,6 +280,8 @@ impl Search {
         let mut sc = [0i32; 4];
         let mut wsum = 0;
         let mut own = [0i32; 4];
+        let mover = p.to_move();
+        let w = if p.teams { &KING_TEAMS } else { &KING_FFA };
         for l in p.lmin..=p.lmax {
             let Some(line) = p.line(l) else { continue };
             let active = p.is_active(l);
@@ -308,27 +349,67 @@ impl Search {
                         }
                     }
                 }
-                // Several colours near one king is the 4-player danger.
                 let nc = colors.count_ones() as i32;
-                side[s] += cover.min(4) * KING_COVER - enemies * 12 - nc * nc * 15;
-                // The opponents (living) that attack the king's square or its neighbours.
+                side[s] += cover.min(4) * w.cover - enemies * w.enemies - nc * nc * w.colors2;
+                // The opponents (living) that attack the king's square or its neighbours, by when
+                // they move: before the king's seat from here (they take first), the king's seat
+                // is the mover (it answers now), or after it.
                 if let Some(a) = &att {
-                    let mut zone = 0u8;
-                    let mut on_king = false;
+                    let os = (s + 4 - mover) % 4;
+                    let mut pen = 0;
+                    let mut kpen = 0;
                     for t in 0..4 {
                         if t == s || p.partners(s, t) || !p.alive[t] {
                             continue;
                         }
+                        let (zw, kw) = if (t + 4 - mover) % 4 < os {
+                            (w.zone_before, w.king_before)
+                        } else if os == 0 {
+                            (w.zone_mover, w.king_mover)
+                        } else {
+                            (w.zone_after, w.king_after)
+                        };
+                        let mut z = false;
                         for dy in -1..=1 {
                             for dx in -1..=1 {
                                 if on_xy(kx + dx, ky + dy) && hits(a, t, idx(kx + dx, ky + dy)) {
-                                    zone |= 1 << t;
-                                    on_king |= dx == 0 && dy == 0;
+                                    z = true;
+                                    if dx == 0 && dy == 0 {
+                                        kpen = kpen.max(kw);
+                                    }
+                                }
+                            }
+                        }
+                        if z {
+                            pen += zw;
+                        }
+                    }
+                    // In the open: neighbours that are neither held nor attacked.
+                    let mut open = 0;
+                    if w.open > 0 {
+                        for dy in -1..=1 {
+                            for dx in -1..=1 {
+                                if (dx == 0 && dy == 0) || !on_xy(kx + dx, ky + dy) {
+                                    continue;
+                                }
+                                let j = idx(kx + dx, ky + dy);
+                                let q = b.sq[j];
+                                if q != 0 && (seat(q) == s || p.partners(s, seat(q))) {
+                                    continue;
+                                }
+                                if !(0..4).any(|t| t != s && !p.partners(s, t) && p.alive[t] && hits(a, t, j)) {
+                                    open += 1;
                                 }
                             }
                         }
                     }
-                    side[s] -= zone.count_ones() as i32 * ZONE_COLOR + if on_king { KING_ATTACKED } else { 0 };
+                    side[s] -= pen + kpen + open * w.open;
+                }
+            }
+            // Mobility: the squares each seat attacks on the active boards.
+            if let (Some(a), true) = (&att, w.mobility > 0) {
+                for s in 0..4 {
+                    side[s] += (a[s][0].count_ones() + a[s][1].count_ones() + a[s][2].count_ones() + a[s][3].count_ones()) as i32 * w.mobility;
                 }
             }
             // (Free-for-all only: in Teams it lost, -241 Elo at a flat 50%, -39 Elo for the
@@ -370,7 +451,7 @@ impl Search {
         }
         let div = if self.pp.avg { wsum.max(1) } else { 2 };
         // (Free-for-all: half; its fit to game results, 2026-12-16.)
-        let tl = if p.teams { self.pp.tl_cost } else { self.pp.tl_cost / 2 };
+        let tl = w.timeline;
         for (s, v) in sc.iter_mut().enumerate() {
             *v = *v / div - tl * own[s] * self.understanding / 100;
         }
@@ -793,7 +874,28 @@ impl Search {
         best
     }
 
+    /// King capture (`Pos::king_capture`) is searched by the check rule: a turn that leaves the
+    /// king to an opponent moving before the seat's next turn loses it, so the tree plays only
+    /// turns that don't, and a seat without one is out at once (mated, as the king is taken a
+    /// turn later). Only a seat with no such turn searches the king-capture turns.
     pub fn think(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)])) -> Thought {
+        if self.p.king_capture && self.p.over.is_none() {
+            let mover = self.p.to_move();
+            self.p.king_capture = false;
+            if self.p.find_legal_turn(mover, LEGAL_BUDGET) != Legal::None {
+                let t = self.think_rules(lim, info);
+                if !t.turn.is_empty() {
+                    self.p.king_capture = true;
+                    return t;
+                }
+                self.tt.iter_mut().for_each(|e| *e = Tte::default());
+            }
+            self.p.king_capture = true;
+        }
+        self.think_rules(lim, info)
+    }
+
+    fn think_rules(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)])) -> Thought {
         let t0 = Instant::now();
         let mover = self.p.to_move();
         self.root = mover;
@@ -803,6 +905,9 @@ impl Search {
         // Levels 1 to 7 (super::skill, as standard 5D's): limited depth and nodes, part of the
         // timeline terms understood, and a few candidate turns to sample a plausible one from.
         let skill = (level < 8).then(|| super::skill::config(level));
+        if skill.is_none() && !self.p.teams {
+            return self.mcts(lim, info, t0);
+        }
         self.understanding = skill.map_or(100, |c| c.understanding);
         self.skill_tred = skill.map_or(0, |c| c.travel_reduction);
         self.excluded.clear();
@@ -890,10 +995,17 @@ impl Search {
             }
         }
         best.pv = self.pv_text(&best_pv);
-        // The turn: the line's moves up to its submit, finished by a legal path if short.
+        best.turn = self.line_turn(&best_pv, mover);
+        best.nodes = self.nodes;
+        best.millis = t0.elapsed().as_millis() as u64;
+        best
+    }
+
+    /// The turn a line plays: its moves up to its submit, finished by a legal path if short.
+    fn line_turn(&mut self, best_pv: &[Step], mover: usize) -> Vec<Move> {
         let mut turn = Vec::new();
         let mut us = Vec::new();
-        for st in &best_pv {
+        for st in best_pv {
             match st {
                 Step::Move(m) => {
                     turn.push(*m);
@@ -920,10 +1032,7 @@ impl Search {
             }
         }
         self.p.undo_many(us);
-        best.turn = turn;
-        best.nodes = self.nodes;
-        best.millis = t0.elapsed().as_millis() as u64;
-        best
+        turn
     }
 
     fn pv_text(&self, pv: &[Step]) -> Vec<String> {
@@ -938,6 +1047,344 @@ impl Search {
                 }
             })
             .collect()
+    }
+}
+
+// ---------------------------------------------------------------------- Monte Carlo tree search
+
+/// A node of the Monte Carlo tree: the step that led to it, and what its chooser knows.
+#[derive(Clone, Copy)]
+struct MNode {
+    step: MStep,
+    prior: f32,
+    n: u32,
+    /// Each seat's summed value (0 to 1) over the node's visits.
+    w: [f32; 4],
+    kids: u32,
+    nkids: u32,
+    /// The seat that chooses the next step here.
+    actor: u8,
+    /// The node starts a turn (after a submit or a stuck seat).
+    start: bool,
+    state: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MStep {
+    Move(Move),
+    Submit,
+    /// The seat has no legal turn: out (checkmate or stalemate).
+    Stuck,
+}
+
+const M_NEW: u8 = 0;
+const M_OPEN: u8 = 1;
+const M_END: u8 = 2;
+const M_DEAD: u8 = 3;
+/// Centipawns per unit of the value's logit.
+const M_SCALE: f32 = 400.0;
+const M_CPUCT: f32 = 1.4;
+/// First-play urgency: an unvisited step counts as its parent's value less this.
+const M_FPU: f32 = 0.15;
+
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+impl Search {
+    /// Each seat's value (0 to 1): the game's result, or the evaluation squashed. Teams: the
+    /// team's material and safety against the other's; free-for-all: each seat's standing
+    /// (points + material) against the others' mean and best (eval's root term for every seat).
+    fn mvalue(&self) -> [f32; 4] {
+        let p = &self.p;
+        if let Some(o) = p.over {
+            if p.teams {
+                let v0 = if o.draw { 0.5 } else if o.winners & 0b0101 != 0 { 1.0 } else { 0.0 };
+                return [v0, 1.0 - v0, v0, 1.0 - v0];
+            }
+            let mut v = [0.0; 4];
+            for (place, &s) in p.ranking().iter().enumerate() {
+                v[s] = (3 - place) as f32 / 3.0;
+            }
+            return v;
+        }
+        let t = self.seat_terms();
+        if p.teams {
+            let v0 = sigmoid((t[0] + t[2] - t[1] - t[3]) as f32 / M_SCALE);
+            return [v0, 1.0 - v0, v0, 1.0 - v0];
+        }
+        let stand = |s: usize| p.points[s] * POINT_CP + if p.alive[s] { t[s] } else { 0 };
+        let st = [stand(0), stand(1), stand(2), stand(3)];
+        let mut v = [0.0; 4];
+        for s in 0..4 {
+            let (mut sum, mut best) = (0, i32::MIN);
+            for o in 0..4 {
+                if o != s {
+                    sum += st[o];
+                    best = best.max(st[o]);
+                }
+            }
+            let mut e = st[s] - (sum / 3 + best) / 2;
+            if !p.alive[s] {
+                e -= 20000;
+            }
+            v[s] = sigmoid(e as f32 / M_SCALE);
+        }
+        v
+    }
+
+    fn mstep_apply(&mut self, st: &MStep, actor: usize) -> Undo {
+        match st {
+            MStep::Move(m) => self.p.apply(m),
+            MStep::Submit => self.p.start_turn(),
+            MStep::Stuck => self.p.stuck(actor),
+        }
+    }
+
+    /// The steps of the chooser `a` here with their priors (summing to 1).
+    fn mkids(&mut self, a: usize, out: &mut Vec<(MStep, f32)>) {
+        out.clear();
+        let mut ms = Vec::new();
+        let mut logits = Vec::new();
+        if self.p.to_move() == a {
+            let Some(first) = self.p.first_must(a) else { return };
+            self.p.candidates(a, first, &mut ms, false);
+            self.p.shifts(a, Some(first), &mut ms);
+        } else {
+            if self.p.can_submit(a) {
+                out.push((MStep::Submit, 0.0));
+                logits.push(4.0f32);
+            }
+            self.p.seat_moves(a, &mut ms, |_, _| true);
+        }
+        for m in ms {
+            let l = if m.cap != 0 {
+                let v = if kind(m.cap) == K { 2500 } else { VAL[kind(m.cap) as usize] };
+                1.5 + v as f32 / 250.0
+            } else {
+                let pc = self.p.board_at(m.fl, m.fv).map(|b| b.sq[m.fs as usize]).unwrap_or(0);
+                let h = self.history[(seat(pc) * 8 + kind(pc) as usize) * N + m.ts as usize];
+                (h as f32 / 4096.0).min(1.0) - if m.same_board() { 0.0 } else { 1.5 }
+            };
+            out.push((MStep::Move(m), 0.0));
+            logits.push(l);
+        }
+        let mx = logits.iter().cloned().fold(f32::MIN, f32::max);
+        let mut sum = 0.0;
+        for l in logits.iter_mut() {
+            *l = (*l - mx).exp();
+            sum += *l;
+        }
+        for (o, l) in out.iter_mut().zip(logits) {
+            o.1 = l / sum;
+        }
+    }
+
+    /// Expands node `i` (the position is its own): its steps, or a result. Returns the value
+    /// of its first visit, or None if the node has no legal continuation (dead).
+    fn mexpand(&mut self, tree: &mut Vec<MNode>, i: usize, buf: &mut Vec<(MStep, f32)>) -> Option<[f32; 4]> {
+        let a = tree[i].actor as usize;
+        if self.p.over.is_some() || (!self.p.teams && !self.p.alive[a] && tree[i].start) {
+            tree[i].state = M_END;
+            return Some(self.mvalue());
+        }
+        self.mkids(a, buf);
+        if buf.is_empty() {
+            if !tree[i].start {
+                tree[i].state = M_DEAD;
+                return None;
+            }
+            buf.push((MStep::Stuck, 1.0));
+        }
+        let base = tree.len() as u32;
+        for &(st, pr) in buf.iter() {
+            let (actor, start) = match st {
+                MStep::Move(_) => (a as u8, false),
+                _ => (0, true),
+            };
+            tree.push(MNode { step: st, prior: pr, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor, start, state: M_NEW });
+        }
+        tree[i].kids = base;
+        tree[i].nkids = buf.len() as u32;
+        tree[i].state = M_OPEN;
+        Some(self.mvalue())
+    }
+
+    fn mselect(tree: &[MNode], i: usize) -> Option<usize> {
+        let nd = &tree[i];
+        let a = nd.actor as usize;
+        let sq = (nd.n.max(1) as f32).sqrt();
+        let pq = if nd.n > 0 { nd.w[a] / nd.n as f32 } else { 0.5 };
+        let mut best = None;
+        let mut bv = f32::MIN;
+        for c in nd.kids as usize..(nd.kids + nd.nkids) as usize {
+            let k = &tree[c];
+            if k.state == M_DEAD {
+                continue;
+            }
+            let q = if k.n > 0 { k.w[a] / k.n as f32 } else { pq - M_FPU };
+            let u = q + M_CPUCT * k.prior * sq / (1.0 + k.n as f32);
+            if u > bv {
+                bv = u;
+                best = Some(c);
+            }
+        }
+        best
+    }
+
+    /// One playout: down the tree by PUCT (each chooser by its own value), a new node's
+    /// evaluation, and the values backed up. Dead nodes (no legal way to finish the turn) are
+    /// taken out with what they added to their ancestors.
+    fn miter(&mut self, tree: &mut Vec<MNode>, buf: &mut Vec<(MStep, f32)>) {
+        let mut path = vec![0usize];
+        let mut us: Vec<Undo> = Vec::new();
+        let mut cur = 0;
+        let v = loop {
+            match tree[cur].state {
+                M_END => break Some(self.mvalue()),
+                M_NEW => break self.mexpand(tree, cur, buf),
+                _ => {}
+            }
+            match Self::mselect(tree, cur) {
+                None => {
+                    // Every step leads nowhere legal: at a turn's start the seat is stuck.
+                    if tree[cur].start {
+                        let base = tree.len() as u32;
+                        tree.push(MNode { step: MStep::Stuck, prior: 1.0, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor: 0, start: true, state: M_NEW });
+                        tree[cur].kids = base;
+                        tree[cur].nkids = 1;
+                        continue;
+                    }
+                    tree[cur].state = M_DEAD;
+                    break None;
+                }
+                Some(c) => {
+                    let actor = tree[cur].actor as usize;
+                    let st = tree[c].step;
+                    us.push(self.mstep_apply(&st, actor));
+                    if tree[c].start && tree[c].state == M_NEW {
+                        tree[c].actor = if self.p.over.is_some() { actor as u8 } else { self.p.to_move() as u8 };
+                    }
+                    path.push(c);
+                    cur = c;
+                }
+            }
+        };
+        self.nodes += 1;
+        match v {
+            _ if self.stopped => {}
+            Some(v) => {
+                for &i in &path {
+                    let nd = &mut tree[i];
+                    nd.n += 1;
+                    for s in 0..4 {
+                        nd.w[s] += v[s];
+                    }
+                }
+            }
+            None => {
+                // Take the dead node's visits back out of its ancestors.
+                let dead = *path.last().unwrap();
+                let (dn, dw) = (tree[dead].n, tree[dead].w);
+                for &i in &path[..path.len() - 1] {
+                    let nd = &mut tree[i];
+                    nd.n -= dn;
+                    for s in 0..4 {
+                        nd.w[s] -= dw[s];
+                    }
+                }
+                if dead == 0 {
+                    tree[0].state = M_DEAD;
+                }
+            }
+        }
+        self.p.undo_many(us);
+    }
+
+    /// The tree's line from node `i`: the most visited living child each step.
+    fn mline(tree: &[MNode], mut i: usize, max: usize) -> Vec<Step> {
+        let mut line = Vec::new();
+        while line.len() < max && tree[i].state == M_OPEN {
+            let nd = &tree[i];
+            let Some(c) = (nd.kids as usize..(nd.kids + nd.nkids) as usize).filter(|&c| tree[c].state != M_DEAD && tree[c].n > 0).max_by_key(|&c| tree[c].n) else { break };
+            line.push(match tree[c].step {
+                MStep::Move(m) => Step::Move(m),
+                MStep::Submit => Step::Submit,
+                MStep::Stuck => Step::Cheap,
+            });
+            i = c;
+        }
+        line
+    }
+
+    fn mscore(nd: &MNode, s: usize) -> i32 {
+        let q = (nd.w[s] / nd.n.max(1) as f32).clamp(0.0005, 0.9995);
+        let cp = (M_SCALE * (q / (1.0 - q)).ln()) as i32;
+        cp.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
+    }
+
+    /// Free-for-all at level 8: Monte Carlo tree search over steps (moves, submits, stuck
+    /// seats), max^n style: every seat steers by its own value (PUCT, priors from captures and
+    /// history), leaves valued by the static evaluation (a captures search at the leaves lost).
+    /// Steps that lead nowhere legal are found dead and taken out with their visits.
+    fn mcts(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)]), t0: Instant) -> Thought {
+        let mover = self.root;
+        self.understanding = 100;
+        self.skill_tred = 0;
+        self.nodes = 0;
+        self.stopped = false;
+        let deadline = lim.movetime.map(|d| t0 + d.mul_f64(0.92));
+        self.deadline = deadline;
+        let mut tree: Vec<MNode> = Vec::with_capacity(1 << 16);
+        tree.push(MNode { step: MStep::Submit, prior: 1.0, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor: mover as u8, start: true, state: M_NEW });
+        let mut buf = Vec::new();
+        loop {
+            self.miter(&mut tree, &mut buf);
+            if tree[0].state == M_DEAD || tree[0].state == M_END {
+                break;
+            }
+            if self.stopped || self.nodes & 7 == 0 {
+                if super::search::VSTOP.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(d) = deadline {
+                    if Instant::now() >= d {
+                        break;
+                    }
+                }
+            }
+            if lim.nodes > 0 && self.nodes >= lim.nodes {
+                break;
+            }
+        }
+        let mut best = Thought::default();
+        let root = &tree[0];
+        let mut kids: Vec<usize> = if root.state == M_OPEN { (root.kids as usize..(root.kids + root.nkids) as usize).filter(|&c| tree[c].state != M_DEAD && tree[c].n > 0).collect() } else { Vec::new() };
+        kids.sort_by_key(|&c| std::cmp::Reverse(tree[c].n));
+        let mut lines: Vec<(i32, Vec<Step>)> = Vec::new();
+        for &c in kids.iter().take(lim.multipv.max(1)) {
+            let mut line = vec![match tree[c].step {
+                MStep::Move(m) => Step::Move(m),
+                MStep::Submit => Step::Submit,
+                MStep::Stuck => Step::Cheap,
+            }];
+            line.extend(Self::mline(&tree, c, 40));
+            lines.push((Self::mscore(&tree[c], mover), line));
+        }
+        let mut depth = 0;
+        if let Some((v, pv)) = lines.first() {
+            best.score = *v;
+            depth = pv.len() as i32;
+            let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
+            info(depth, self.nodes, t0.elapsed().as_millis() as u64, &text);
+        }
+        let best_pv = lines.first().map(|l| l.1.clone()).unwrap_or_default();
+        best.depth = depth;
+        best.pv = self.pv_text(&best_pv);
+        best.turn = self.line_turn(&best_pv, mover);
+        best.nodes = self.nodes;
+        best.millis = t0.elapsed().as_millis() as u64;
+        best
     }
 }
 
@@ -1234,7 +1681,7 @@ fn attack_maps(b: &Board) -> [[u64; 4]; 4] {
 // ---------------------------------------------------------------------- eval-fit data (v4data)
 
 /// Features per seat for `ktools v4data` (the eval fit): see `data_cli`.
-pub const NF: usize = 24;
+pub const NF: usize = 48;
 
 /// Each seat's raw eval features at a turn start (timelines weighted as seat_terms with avg:
 /// active 2, inactive 1, over the weights' sum).
@@ -1247,14 +1694,18 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
         let active = p.is_active(l);
         let wt = if active { 2f32 } else { 1f32 };
         wsum += wt;
-        if active && line.creator >= 0 {
-            f[line.creator as usize][13] += 1.0;
+        if line.creator >= 0 {
+            f[line.creator as usize][if active { 13 } else { 39 }] += 1.0;
         }
         let b = line.last();
         let owner = seat_of(line.end());
+        if active {
+            f[owner][38] += 1.0;
+        }
         let mut g = [[0f32; NF]; 4];
         let att = attack_maps(b);
         let hits = |t: usize, i: usize| att[t][i >> 6] >> (i & 63) & 1 != 0;
+        let mut pfile = [[0u8; 14]; 4];
         for i in 0..N {
             let c = b.sq[i];
             if c == 0 {
@@ -1277,8 +1728,30 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
             } else if k == NK || k == B {
                 g[s][6] += (12 - ((2 * x - 13).abs() + (2 * y - 13).abs()) / 2) as f32;
             }
+            // Forward/sideways coordinates of the seat: rank (from its back rank), file.
+            let (rank, file) = match s {
+                0 => (y, x),
+                1 => (x, y),
+                2 => (13 - y, x),
+                _ => (13 - x, y),
+            };
             if k == K {
+                g[s][30] += rank as f32;
                 continue;
+            }
+            g[s][45] += VAL[k as usize] as f32 / 100.0;
+            if k != P {
+                if moved(c) {
+                    g[s][25] += 1.0;
+                }
+                if (4..=9).contains(&x) && (4..=9).contains(&y) {
+                    g[s][26] += 1.0;
+                }
+            } else {
+                if rank >= 6 {
+                    g[s][29] += 1.0;
+                }
+                pfile[s][file as usize] += 1;
             }
             // Hanging: attacked by a living opponent, guarded by nothing of its side.
             let mut guard = hits(s, i);
@@ -1328,6 +1801,23 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
                 n += att[s][w].count_ones();
             }
             g[s][16] = n as f32 / 10.0;
+            // Mobility: attacked squares not holding own pieces.
+            let mut m = 0u32;
+            for i in 0..N {
+                if hits(s, i) && (b.sq[i] == 0 || seat(b.sq[i]) != s) {
+                    m += 1;
+                }
+            }
+            g[s][24] = m as f32 / 10.0;
+            for fl in 0..14 {
+                let n = pfile[s][fl];
+                if n > 1 {
+                    g[s][27] += (n - 1) as f32;
+                }
+                if n > 0 && (fl == 0 || pfile[s][fl - 1] == 0) && (fl == 13 || pfile[s][fl + 1] == 0) {
+                    g[s][28] += n as f32;
+                }
+            }
             let ks = b.kings[s];
             if ks >= MANY_KINGS {
                 continue;
@@ -1345,11 +1835,17 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
                     }
                     let j = idx(kx + dx, ky + dy);
                     if dx.abs() <= 1 && dy.abs() <= 1 {
+                        let mut hit = false;
                         for t in 0..4 {
                             if t != s && !p.partners(s, t) && p.alive[t] && hits(t, j) {
                                 zcol |= 1 << t;
                                 zn += 1;
+                                hit = true;
                             }
+                        }
+                        let q = b.sq[j];
+                        if (dx != 0 || dy != 0) && !hit && (q == 0 || (seat(q) != s && !p.partners(s, seat(q)))) {
+                            g[s][43] += 1.0;
                         }
                     }
                     if dx == 0 && dy == 0 {
@@ -1379,10 +1875,37 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
             g[s][18] = zn as f32;
             let ki = ks as usize;
             g[s][19] = (0..4).any(|t| t != s && !p.partners(s, t) && p.alive[t] && hits(t, ki)) as i32 as f32;
+            // By turn order after s: the zone / the king's square attacked by seat s+k.
+            for kk in 1..4 {
+                let t = (s + kk) % 4;
+                if p.partners(s, t) || !p.alive[t] {
+                    continue;
+                }
+                if (zcol >> t) & 1 != 0 {
+                    g[s][30 + kk] += 1.0;
+                }
+                if hits(t, ki) {
+                    g[s][33 + kk] += 1.0;
+                    if active {
+                        f[s][42] += 1.0;
+                    }
+                }
+            }
+            // Attack weight: opponents' pieces within 2 of the king (pawns 1, minors 2, rook 3, queen 5).
+            for dy in -2..=2 {
+                for dx in -2..=2 {
+                    if on_xy(kx + dx, ky + dy) {
+                        let q = b.sq[idx(kx + dx, ky + dy)];
+                        if q != 0 && seat(q) != s && !p.partners(s, seat(q)) && p.alive[seat(q)] {
+                            g[s][44] += [0., 1., 2., 2., 3., 5., 1.][kind(q) as usize];
+                        }
+                    }
+                }
+            }
         }
         for s in 0..4 {
             for j in 0..NF {
-                if j != 13 {
+                if !matches!(j, 13 | 38 | 39 | 42) {
                     f[s][j] += g[s][j] * wt;
                 }
             }
@@ -1390,7 +1913,7 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
     }
     for s in 0..4 {
         for j in 0..NF {
-            if j != 13 {
+            if !matches!(j, 13 | 38 | 39 | 42) {
                 f[s][j] /= wsum.max(1.0);
             }
         }
@@ -1402,9 +1925,9 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
     f
 }
 
-/// `ktools v4data <ffa|teams> <games> <nodes> <seed> <out.bin> [threads]`: self-play games of
+/// `ktools v4data <ffa|teams> <games> <nodes> <seed> <out.bin> [threads] [max turns] [max ms a turn]`: self-play games of
 /// Kairos (default parameters, `nodes` +-25% a turn, 4 to 9 random seat turns first, 160 turns
-/// at most); at each later turn start one record of float32: game, turn, mover, active
+/// at most by default); at each later turn start one record of float32: game, turn, mover, active
 /// timelines, the seats' features (4 x NF, seat_features), then the outcome: each seat's
 /// placement points (3/2/1/0; Teams 1/0.5/0 for its team), final points, game length.
 pub fn data_cli(args: &[String]) {
@@ -1417,6 +1940,8 @@ pub fn data_cli(args: &[String]) {
     let seed: u64 = args[3].parse().expect("seed");
     let out = Mutex::new(std::io::BufWriter::new(std::fs::File::create(&args[4]).expect("out")));
     let threads: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(8);
+    let max_turns: usize = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(160);
+    let max_ms: u64 = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(5000);
     let next = AtomicUsize::new(0);
     let recs = AtomicUsize::new(0);
     let t0 = Instant::now();
@@ -1438,7 +1963,7 @@ pub fn data_cli(args: &[String]) {
                 let open = 4 + rnd(6);
                 let mut rows: Vec<Vec<f32>> = Vec::new();
                 let mut turns = 0;
-                while p.over.is_none() && turns < 160 && p.lmax - p.lmin < 2 * LOFF - 40 {
+                while p.over.is_none() && turns < max_turns && p.lmax - p.lmin < 2 * LOFF - 40 {
                     let mover = p.to_move();
                     let turn = if turns < open {
                         let mut order = |_: &Pos, ms: &mut Vec<Move>| {
@@ -1456,7 +1981,7 @@ pub fn data_cli(args: &[String]) {
                         rows.push(row);
                         let n = nodes * (75 + rnd(51) as u64) / 100;
                         let mut s = Search::new(p.clone(), 8);
-                        let lim = Limits { params: Params::parse(DEFAULT_PARAMS), depth: 64, nodes: n, movetime: Some(Duration::from_secs(5)), level: 8, paranoid: false, multipv: 1 };
+                        let lim = Limits { params: Params::parse(DEFAULT_PARAMS), depth: 64, nodes: n, movetime: Some(Duration::from_millis(max_ms)), level: 8, paranoid: false, multipv: 1 };
                         s.think(&lim, &mut |_, _, _, _| {}).turn
                     };
                     if turn.is_empty() {
