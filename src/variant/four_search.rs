@@ -780,7 +780,7 @@ impl Search {
             best.score = v;
             best.depth = d;
             have = true;
-            let mut lines = vec![(v, self.pv_text(&best_pv))];
+            let mut lines = vec![(v, best_pv.clone())];
             // MultiPV (analysis): the next best turns, each without the first steps found before it.
             if skill.is_none() && lim.multipv > 1 {
                 let mut last = best_pv.first().copied();
@@ -792,12 +792,19 @@ impl Search {
                         break;
                     }
                     last = self.pv[0].first().copied();
-                    lines.push((v2, self.pv_text(&self.pv[0].clone())));
+                    lines.push((v2, self.pv[0].clone()));
                 }
                 // (A search cut by the clock ends the deepening below; its unfinished line is left out.)
                 self.excluded.clear();
+                // Each search sees its own tree: a later line can score above the first. Best first
+                // (stable), and the best is the turn played.
+                lines.sort_by_key(|l| -l.0);
+                best_pv = lines[0].1.clone();
+                best.score = lines[0].0;
             }
-            info(d, self.nodes, t0.elapsed().as_millis() as u64, &lines);
+            let v = best.score;
+            let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
+            info(d, self.nodes, t0.elapsed().as_millis() as u64, &text);
             if self.stopped || (v.abs() >= MATE_BOUND && d >= MATE - v.abs() + 1) {
                 break;
             }
