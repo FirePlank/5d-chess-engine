@@ -4834,6 +4834,17 @@ impl AlphaBeta {
             }
         }
         self.quiets[ply.min(MAX_PLY)] = tried;
+        // The capture sets searched before this quiet cutoff failed too: their captures lose
+        // capture history as before a tactical cutoff (Stockfish's `update_all_stats` lowers
+        // every non-best capture whatever the best move). Each slot once, as the quiet malus:
+        // one capture comes again with every move of the other boards, and a malus per
+        // combination would sink it in one cutoff.
+        let mut caps = std::mem::take(&mut self.tacticals[ply.min(MAX_PLY)]);
+        caps.compact();
+        for &(i, _) in &caps.0 {
+            gravity(&mut self.cap_history[i], -malus);
+        }
+        self.tacticals[ply.min(MAX_PLY)] = caps;
         if ply <= MAX_PLY && self.killers[ply][0].as_ref() != Some(act) {
             self.killers[ply][1] = self.killers[ply][0].take();
             self.killers[ply][0] = Some(act.clone());
