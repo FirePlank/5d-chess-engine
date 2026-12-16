@@ -114,6 +114,8 @@ fn main() {
         "v4" => kairos::variant::four_search::cli(&args[2..]),
         #[cfg(feature = "variants")]
         "v4json" => kairos::variant::four_search::json_cli(&args[2..]),
+        #[cfg(feature = "variants")]
+        "v4match" => kairos::variant::four_search::match_cli(&args[2..]),
         // Self-play records for the variants' residual nets.
         #[cfg(feature = "variants")]
         "vdata" => kairos::variant::play::vdata_cli(&args[2..]),

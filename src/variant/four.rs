@@ -18,7 +18,17 @@ pub const N: usize = (W * H) as usize;
 pub const T: i32 = 4;
 pub const SEATS: usize = 4;
 /// Timelines run from -LOFF to LOFF - 1.
-pub const LOFF: i32 = 128;
+pub const LOFF: i32 = 512;
+/// Timelines as bits by l - lmin (2 * LOFF of them).
+pub type Bits = [u64; (2 * LOFF as usize) / 64];
+#[inline(always)]
+fn bit(b: &Bits, i: i32) -> bool {
+    i >= 0 && (i as usize) < b.len() * 64 && b[i as usize >> 6] >> (i & 63) & 1 != 0
+}
+#[inline(always)]
+fn set_bit(b: &mut Bits, i: i32) {
+    b[i as usize >> 6] |= 1 << (i & 63);
+}
 pub const NO_SQ: u8 = 255;
 pub const MANY_KINGS: u8 = 254;
 
@@ -257,7 +267,7 @@ pub struct Pos {
     pub sleeping: Vec<SleepPts>,
     pub hash: u64,
     /// The active timelines' cache: (lmin, lmax, alive) -> bits by l - lmin.
-    active_cache: Cell<(i64, u128)>,
+    active_cache: Cell<(i64, Bits)>,
 }
 
 /// What a change appended or created, for `undo`.
@@ -317,7 +327,7 @@ impl Pos {
             over: None,
             sleeping: Vec::new(),
             hash: 0,
-            active_cache: Cell::new((i64::MIN, 0)),
+            active_cache: Cell::new((i64::MIN, [0; (2 * LOFF as usize) / 64])),
         };
         for (l, start, creator, mut boards) in lines {
             for b in boards.iter_mut() {
@@ -399,16 +409,16 @@ impl Pos {
     }
 
     /// The active timelines as bits by l - lmin (`extra`: a timeline (l, creator) as if made).
-    fn active_set(&self, extra: Option<(i32, usize)>) -> (i32, u128) {
+    fn active_set(&self, extra: Option<(i32, usize)>) -> (i32, Bits) {
         let lmin = extra.map_or(self.lmin, |e| self.lmin.min(e.0));
         let lmax = extra.map_or(self.lmax, |e| self.lmax.max(e.0));
-        let mut bits = 0u128;
+        let mut bits: Bits = [0; (2 * LOFF as usize) / 64];
         let exists = |l: i32| self.line(l).is_some() || extra.is_some_and(|e| e.0 == l);
         if self.teams {
             let (a, b) = Self::range_of(lmin, lmax);
             for l in a..=b {
                 if exists(l) {
-                    bits |= 1 << (l - lmin);
+                    set_bit(&mut bits, l - lmin);
                 }
             }
             return (lmin, bits);
@@ -427,7 +437,7 @@ impl Pos {
             if c >= 0 {
                 count[c as usize] += 1;
             } else if c == -1 {
-                bits |= 1 << (l - lmin);
+                set_bit(&mut bits, l - lmin);
             }
         }
         for c in 0..4 {
@@ -447,7 +457,7 @@ impl Pos {
                 if l >= lmin && creator(l) == c as i32 {
                     i += 1;
                     if fewest == i32::MAX || i <= fewest + 1 {
-                        bits |= 1 << (l - lmin);
+                        set_bit(&mut bits, l - lmin);
                     }
                 }
             }
@@ -455,7 +465,7 @@ impl Pos {
         (lmin, bits)
     }
 
-    fn active_bits(&self) -> u128 {
+    fn active_bits(&self) -> Bits {
         let key = ((self.lmin as i64) << 40) ^ ((self.lmax as i64) << 8) ^ (self.alive.iter().enumerate().map(|(i, &a)| (a as i64) << i).sum::<i64>());
         let c = self.active_cache.get();
         if c.0 == key {
@@ -468,7 +478,7 @@ impl Pos {
 
     #[inline]
     pub fn is_active(&self, l: i32) -> bool {
-        l >= self.lmin && l <= self.lmax && self.active_bits() >> (l - self.lmin) & 1 != 0
+        l >= self.lmin && l <= self.lmax && bit(&self.active_bits(), l - self.lmin)
     }
 
     /// The present: the earliest latest board among the active timelines.
@@ -476,7 +486,7 @@ impl Pos {
         let bits = self.active_bits();
         let mut p = i32::MAX;
         for l in self.lmin..=self.lmax {
-            if bits >> (l - self.lmin) & 1 != 0 {
+            if bit(&bits, l - self.lmin) {
                 p = p.min(self.line_end(l));
             }
         }
@@ -691,15 +701,15 @@ impl Pos {
         let nl = if SIDE[s] > 0 { self.lmax + 1 } else { self.lmin - 1 };
         let (amin, bits) = self.active_set(Some((nl, s)));
         let mut others = i32::MAX;
-        for j in 0..128 {
-            if bits >> j & 1 != 0 {
+        for j in 0..(2 * LOFF) {
+            if bit(&bits, j) {
                 let l = amin + j;
                 if self.line(l).is_some() {
                     others = others.min(self.line_end(l));
                 }
             }
         }
-        let nl_active = bits >> (nl - amin) & 1 != 0;
+        let nl_active = bit(&bits, nl - amin);
         if others == pv && !nl_active {
             return;
         }
@@ -1142,17 +1152,17 @@ impl Pos {
     pub fn find_legal_turn(&mut self, seat: usize, budget: usize) -> Legal {
         let mut path = Vec::new();
         let mut order = |_: &Pos, _: &mut Vec<Move>| {};
-        self.turn_search(seat, budget, &mut order, &mut path)
+        self.turn_search(seat, budget, None, &mut order, &mut path)
     }
 
     /// A legal turn of `seat` (where it is to move), its moves in order, each board's moves tried
     /// in `order`'s order: the search's cheap turns and its fallback.
     pub fn legal_path(&mut self, seat: usize, budget: usize, order: &mut dyn FnMut(&Pos, &mut Vec<Move>)) -> Option<Vec<Move>> {
         let mut path = Vec::new();
-        if self.turn_search(seat, budget, order, &mut path) == Legal::Found { Some(path) } else { None }
+        if self.turn_search(seat, budget, None, order, &mut path) == Legal::Found { Some(path) } else { None }
     }
 
-    fn turn_search(&mut self, seat: usize, budget: usize, order: &mut dyn FnMut(&Pos, &mut Vec<Move>), path: &mut Vec<Move>) -> Legal {
+    fn turn_search(&mut self, seat: usize, budget: usize, deadline: Option<std::time::Instant>, order: &mut dyn FnMut(&Pos, &mut Vec<Move>), path: &mut Vec<Move>) -> Legal {
         let next_seat = (seat + 1) % SEATS;
         let can_kill = {
             let mut ms = Vec::new();
@@ -1161,7 +1171,7 @@ impl Pos {
         };
         let cut_ok = !can_kill && self.alive[next_seat] && !self.partners(seat, next_seat);
         let all_checks = cut_ok && self.over.is_none() && self.in_check(seat);
-        let mut cx = Cx { seat, next_seat, can_kill, cut_ok, all_checks, budget: budget.min(QUICK_BUDGET), nodes: 0 };
+        let mut cx = Cx { seat, next_seat, can_kill, cut_ok, all_checks, budget: budget.min(QUICK_BUDGET), deadline, nodes: 0 };
         if cut_ok {
             if let Ok(true) = self.turn_rec(&mut cx, false, None, true, order, path) {
                 return Legal::Found;
@@ -1235,7 +1245,7 @@ impl Pos {
         let lines = self.line_count();
         let u = self.apply(m);
         cx.nodes += 1;
-        if cx.nodes > cx.budget {
+        if cx.out() {
             self.undo(u);
             return Err(());
         }
@@ -1251,7 +1261,7 @@ impl Pos {
     #[allow(clippy::type_complexity)]
     fn turn_rec(&mut self, cx: &mut Cx, branched: bool, pools: Option<&[(i32, Vec<(Move, bool)>)]>, quick: bool, order: &mut dyn FnMut(&Pos, &mut Vec<Move>), path: &mut Vec<Move>) -> Result<bool, ()> {
         cx.nodes += 1;
-        if cx.nodes > cx.budget {
+        if cx.out() {
             return Err(());
         }
         let seat = cx.seat;
@@ -1390,6 +1400,311 @@ impl Pos {
         Ok(false)
     }
 
+    /// The bot's legal-turn finder (the core's `findLegalTurn` decides eliminations; this only
+    /// has to find a turn fast, or show there is none): `seat`'s turn, its moves in order.
+    /// Found, None, or Unknown past `budget` nodes or `deadline`.
+    ///
+    /// A check that, if `seat` stopped now, runs only across timelines it can no longer move
+    /// stays to the end of the turn: those boards are final, and without a branch the boards
+    /// passed before each opponent moves are too. So a position with one is dead, and the turn
+    /// moves first the timelines of the check with the fewest left to move, each move's results
+    /// tried in order of the checks they leave. Failed positions are remembered by hash.
+    /// (A branch can change which boards are passed; the rule is kept after one all the same.)
+    /// With a royal capture available (the checking player may be removed), the core's search.
+    pub fn find_turn(&mut self, seat: usize, budget: usize, deadline: Option<std::time::Instant>, path: &mut Vec<Move>) -> Legal {
+        path.clear();
+        if self.over.is_some() || self.to_move() != seat {
+            return if self.over.is_some() || self.can_submit(seat) { Legal::Found } else { Legal::None };
+        }
+        let can_kill = {
+            let mut ms = Vec::new();
+            self.seat_moves(seat, &mut ms, |p, m| m.cap != 0 && kind(m.cap) == K && p.alive[seat_of_piece(m.cap)]);
+            !ms.is_empty()
+        };
+        if can_kill {
+            let mut order = |_: &Pos, _: &mut Vec<Move>| {};
+            return self.turn_search(seat, budget, deadline, &mut order, path);
+        }
+        // The core's search first, briefly (its quick pass and order find most turns at once).
+        if self.turn_search(seat, PREPASS_BUDGET, deadline, &mut |_: &Pos, _: &mut Vec<Move>| {}, path) == Legal::Found {
+            return Legal::Found;
+        }
+        path.clear();
+        let mut fx = Fx { seat, budget, deadline, nodes: 0, clock_at: 0, failed: std::collections::HashSet::new() };
+        let Some((checks, _)) = self.open_checks(seat) else { return Legal::None };
+        match self.fx_rec(&mut fx, checks, path) {
+            Ok(true) => Legal::Found,
+            Ok(false) => {
+                path.clear();
+                Legal::None
+            }
+            Err(()) => {
+                path.clear();
+                Legal::Unknown
+            }
+        }
+    }
+
+    /// The checks `seat` faces if it stopped now, each as the timelines it must still move that
+    /// can change it: those on its path, or linked by a move to one of its own timelines on the
+    /// path that it need not move; empty if only a branch can change it. None if some check has
+    /// none and no branch can change it either (`branches_neutral`): it stays. With it, whether
+    /// some check stays but for a branch.
+    fn open_checks(&mut self, seat: usize) -> Option<(Vec<Vec<i32>>, bool)> {
+        let mut u = self.undo_rec();
+        self.pass_present(&mut u);
+        let mut spans = Vec::new();
+        self.next_captures_into(seat, true, Some(&mut spans));
+        self.undo(u);
+        let must = self.must(seat);
+        let mut links: Option<Vec<(i32, i32)>> = None;
+        let mut shifts: Option<Vec<i32>> = None;
+        let mut out: Vec<Vec<i32>> = Vec::new();
+        let mut dead = false;
+        let mut neutral: Option<bool> = None;
+        let k = must.len() + 1;
+        let mut stays = |p: &Self| -> bool {
+            // Unless a branch can change which boards are passed (then only branches are tried).
+            dead = true;
+            *neutral.get_or_insert_with(|| p.branches_neutral(seat, k))
+        };
+        for (a, b) in spans {
+            let (a, b) = (a.min(b), a.max(b));
+            let mut open: Vec<i32> = must.iter().copied().filter(|&l| a <= l && l <= b).collect();
+            if open.is_empty() {
+                let may: Vec<i32> = (a..=b).filter(|&l| self.line(l).is_some() && seat_of(self.line_end(l)) == seat).collect();
+                if may.is_empty() {
+                    if stays(self) {
+                        return None;
+                    }
+                    // (Only a branch can change it.)
+                    if !out.contains(&open) {
+                        out.push(open);
+                    }
+                    continue;
+                }
+                // Its own timelines it need not move change only by a move to or from one it must.
+                let ls = links.get_or_insert_with(|| {
+                    let mut ms = Vec::new();
+                    self.seat_moves(seat, &mut ms, |p, m| !m.same_board() && p.line_end(m.tl) == m.tv && (must.contains(&m.fl) != must.contains(&m.tl)));
+                    ms.iter().map(|m| if must.contains(&m.fl) { (m.tl, m.fl) } else { (m.fl, m.tl) }).collect()
+                });
+                for &(m, l) in ls.iter() {
+                    if may.contains(&m) && !open.contains(&l) {
+                        open.push(l);
+                    }
+                }
+                if open.is_empty() {
+                    let sh = shifts.get_or_insert_with(|| {
+                        let mut ms = Vec::new();
+                        self.shifts(seat, None, &mut ms);
+                        ms.iter().map(|m| m.fl).collect()
+                    });
+                    if !sh.iter().any(|l| may.contains(l)) && stays(self) {
+                        return None;
+                    }
+                }
+            }
+            if !out.contains(&open) {
+                out.push(open);
+            }
+        }
+        Some((out, dead))
+    }
+
+    /// Whether up to `k` branches by `seat` (its next new timelines) leave every check of a
+    /// position as it is: the new timelines are not active (an active one could move the present
+    /// back, any time later in the turn), and every timeline they make active ends after the
+    /// present, so it only gains passed boards (more pieces that attack, never fewer; no board on
+    /// any path changes) and none becomes one `seat` must move. A new timeline lies beyond every
+    /// other, on no path.
+    fn branches_neutral(&self, seat: usize, k: usize) -> bool {
+        let pv = self.present_v();
+        let side = SIDE[seat];
+        if self.teams {
+            let (a, b) = Self::range_of(self.lmin, self.lmax);
+            for j in 1..=k as i32 {
+                let (lmin, lmax) = if side > 0 { (self.lmin, self.lmax + j) } else { (self.lmin - j, self.lmax) };
+                let (a2, b2) = Self::range_of(lmin, lmax);
+                let nl = if side > 0 { lmax } else { lmin };
+                if (a2..=b2).contains(&nl) {
+                    return false;
+                }
+                if self.line_ids().any(|l| !(a..=b).contains(&l) && (a2..=b2).contains(&l) && self.line_end(l) <= pv) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        let mut count = [0i32; 4];
+        let mut made: [Vec<i32>; 4] = Default::default();
+        for c in 0..4 {
+            let ls: Box<dyn Iterator<Item = i32>> = if SIDE[c] > 0 { Box::new(0..=self.lmax) } else { Box::new((self.lmin..=0).rev()) };
+            for l in ls {
+                if self.line(l).is_some_and(|x| x.creator == c as i8) {
+                    made[c].push(l);
+                    count[c] += 1;
+                }
+            }
+        }
+        let fewest = |cnt: &[i32; 4], c: usize| (0..4).filter(|&t| t != c && self.alive[t]).map(|t| cnt[t]).min();
+        if fewest(&count, seat).is_none_or(|f| count[seat] + 1 <= f + 1) {
+            return false;
+        }
+        // A seat's i-th timeline is active while i <= fewest + 1 (every one without a fewest).
+        let act = |f: Option<i32>, c: usize| f.map_or(count[c], |f| (f + 1).min(count[c]).max(0)) as usize;
+        for j in 1..=k as i32 {
+            let mut c2 = count;
+            c2[seat] += j;
+            for c in 0..4 {
+                if c == seat {
+                    continue;
+                }
+                let (a1, a2) = (act(fewest(&count, c), c), act(fewest(&c2, c), c));
+                if a2 > a1 && made[c][a1..a2].iter().any(|&l| self.line_end(l) <= pv) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn fx_rec(&mut self, fx: &mut Fx, checks: Vec<Vec<i32>>, path: &mut Vec<Move>) -> Result<bool, ()> {
+        fx.nodes += 1;
+        if fx.out() {
+            return Err(());
+        }
+        let seat = fx.seat;
+        let must = self.must(seat);
+        if must.is_empty() || fx.failed.contains(&self.hash) {
+            return Ok(false);
+        }
+        // The branches that move the present and end the turn at once first (each a leaf). A
+        // check only a branch can change: the other branches that move the present next. Then the
+        // moves of one timeline of the check with the fewest timelines left to move, the one of
+        // them with the fewest moves left (one with none: only the branches that move the present).
+        let shift_only = checks.iter().any(|c| c.is_empty());
+        if self.fx_shifts(fx, None, !shift_only, path)? {
+            return Ok(true);
+        }
+        let mut line = None;
+        let mut kids: Vec<(usize, Move, Vec<Vec<i32>>)> = Vec::new();
+        let set: &[i32] = checks.iter().filter(|c| !c.is_empty()).min_by_key(|c| c.len()).map_or(&must[..1], |c| &c[..]);
+        for &l in set {
+            let mut ms = Vec::new();
+            self.candidates(seat, l, &mut ms, false);
+            let mut ks = Vec::new();
+            if self.fx_kids(fx, ms, &mut ks, path)? {
+                return Ok(true);
+            }
+            if line.is_none() || ks.len() < kids.len() {
+                line = Some(l);
+                kids = ks;
+            }
+            if kids.is_empty() {
+                break;
+            }
+        }
+        // (Ties: captures first, the bigger first.)
+        kids.sort_by_key(|k| (k.0, std::cmp::Reverse(if k.1.cap == 0 { 0 } else { VALUES[kind(k.1.cap) as usize] + 1 })));
+        for (_, m, c) in kids {
+            let u = self.apply(&m);
+            path.push(m);
+            let r = self.fx_rec(fx, c, path);
+            self.undo(u);
+            match r {
+                Ok(true) => return Ok(true),
+                Ok(false) => {
+                    path.pop();
+                }
+                Err(()) => return Err(()),
+            }
+        }
+        if !shift_only && self.fx_shifts(fx, line, false, path)? {
+            return Ok(true);
+        }
+        fx.failed.insert(self.hash);
+        Ok(false)
+    }
+
+    /// The finder's children: each move applied, a turn it ends checked (true: found, the move
+    /// pushed), else its result scored by the checks it leaves into `kids` (dead ones dropped).
+    fn fx_kids(&mut self, fx: &mut Fx, ms: Vec<Move>, kids: &mut Vec<(usize, Move, Vec<Vec<i32>>)>, path: &mut Vec<Move>) -> Result<bool, ()> {
+        let seat = fx.seat;
+        for m in ms {
+            fx.nodes += 1;
+            if fx.out() {
+                return Err(());
+            }
+            let u = self.apply(&m);
+            if self.over.is_some() || self.to_move() != seat {
+                let ok = if self.over.is_some() { self.alive[seat] } else { self.next_captures(seat, false) == 0 };
+                self.undo(u);
+                if ok {
+                    path.push(m);
+                    return Ok(true);
+                }
+                continue;
+            }
+            let c = if fx.failed.contains(&self.hash) { None } else { self.open_checks(seat) };
+            self.undo(u);
+            if let Some((c, dead)) = c {
+                kids.push((c.len() + if dead { 1000 } else { 0 }, m, c));
+            }
+        }
+        Ok(false)
+    }
+
+    /// The finder's branches that move the present back, from boards other than `skip`'s.
+    /// (`leaves`: only those that end the turn, each checked as it is.)
+    fn fx_shifts(&mut self, fx: &mut Fx, skip: Option<i32>, leaves: bool, path: &mut Vec<Move>) -> Result<bool, ()> {
+        let seat = fx.seat;
+        let mut sh = Vec::new();
+        self.shifts(seat, skip, &mut sh);
+        // Those that end the turn first (each a leaf), then the rest by the checks they leave.
+        let mut rest: Vec<(usize, Move, Vec<Vec<i32>>)> = Vec::new();
+        for m in sh {
+            fx.nodes += 1;
+            if fx.out() {
+                return Err(());
+            }
+            let u = self.apply(&m);
+            if self.over.is_some() || self.to_move() != seat {
+                let ok = if self.over.is_some() { self.alive[seat] } else { self.next_captures(seat, false) == 0 };
+                self.undo(u);
+                if ok {
+                    path.push(m);
+                    return Ok(true);
+                }
+                continue;
+            }
+            if leaves {
+                self.undo(u);
+                continue;
+            }
+            let c = if fx.failed.contains(&self.hash) { None } else { self.open_checks(seat) };
+            self.undo(u);
+            if let Some((c, dead)) = c {
+                rest.push((c.len() + if dead { 1000 } else { 0 }, m, c));
+            }
+        }
+        rest.sort_by_key(|k| k.0);
+        for (_, m, c) in rest {
+            let u = self.apply(&m);
+            path.push(m);
+            let r = self.fx_rec(fx, c, path);
+            self.undo(u);
+            match r {
+                Ok(true) => return Ok(true),
+                Ok(false) => {
+                    path.pop();
+                }
+                Err(()) => return Err(()),
+            }
+        }
+        Ok(false)
+    }
+
     /// The search's turn start: sleeping points that woke and eliminated seats' boards passed
     /// (a missing legal turn is found by the search itself).
     pub fn start_turn(&mut self) -> Undo {
@@ -1471,10 +1786,10 @@ impl Pos {
                 if pc == 0 || seat(pc) != s {
                     continue;
                 }
+                // Every king the piece attacks (a fork counts each), as the core's kingsAttacked.
                 for d in 0..4 {
                     if d != s && self.alive[d] && hit >> d & 1 == 0 && self.hits_royal(l, e, i, d) {
                         hit |= 1 << d;
-                        break;
                     }
                 }
             }
@@ -1508,7 +1823,16 @@ struct Cx {
     cut_ok: bool,
     all_checks: bool,
     budget: usize,
+    /// The bot's finder only (the core's search has none).
+    deadline: Option<std::time::Instant>,
     nodes: usize,
+}
+
+impl Cx {
+    /// Past the budget, or (every 64 nodes) the deadline.
+    fn out(&self) -> bool {
+        self.nodes > self.budget || (self.nodes & 63 == 0 && self.deadline.is_some_and(|d| std::time::Instant::now() >= d))
+    }
 }
 
 /// The core's QUICK_BUDGET: the quick pass's nodes.
@@ -1553,5 +1877,32 @@ fn attacks_on_board(b: &Board, pc: u8, px: i32, py: i32, x: i32, y: i32) -> bool
             let (sx, sy) = (dx.signum(), dy.signum());
             (1..ax.max(ay)).all(|i| b.sq[idx(px + sx * i, py + sy * i)] == 0)
         }
+    }
+}
+
+/// The core-search nodes the bot's finder tries first.
+const PREPASS_BUDGET: usize = 2000;
+
+/// The bot's legal-turn finder's state.
+struct Fx {
+    seat: usize,
+    budget: usize,
+    deadline: Option<std::time::Instant>,
+    nodes: usize,
+    /// The node count at which the clock is read next.
+    clock_at: usize,
+    failed: std::collections::HashSet<u64>,
+}
+
+impl Fx {
+    fn out(&mut self) -> bool {
+        if self.nodes > self.budget {
+            return true;
+        }
+        if self.nodes >= self.clock_at {
+            self.clock_at = self.nodes + 32;
+            return self.deadline.is_some_and(|d| std::time::Instant::now() >= d);
+        }
+        false
     }
 }

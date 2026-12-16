@@ -15,6 +15,7 @@ pub mod net;
 pub mod play;
 pub mod pos;
 pub mod search;
+pub mod skill;
 #[cfg(test)]
 mod tests;
 

@@ -1,11 +1,11 @@
 {
-  "name": "vnet4",
-  "old": "b6849fd",
-  "pairs": 10000,
-  "shards": 40,
+  "name": "four_lmrlog",
+  "old": "5633f90",
+  "pairs": 2000,
+  "shards": 30,
   "movetime": 100,
-  "variants": "atomic,duck,hex",
-  "max_seconds": 780,
+  "variants": "ffa,teams",
+  "max_seconds": 3180,
   "seed_base": 0,
   "vopen": 2
 }
