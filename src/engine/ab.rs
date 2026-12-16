@@ -3525,33 +3525,6 @@ impl AlphaBeta {
         if self.check_abort() {
             return 0;
         }
-        // A bound from a search past the horizon settles the node (Stockfish's quiescence
-        // probes the table too): `negamax` stores only from depth 1, so any entry of the
-        // position is deeper than this search, and the static evaluation plus the capture
-        // gains (or a few evasions) is the guess it replaces. Null windows only, as `negamax`
-        // cuts at non-PV nodes alone; a mate score only when proven; nothing is stored here.
-        if beta == alpha + 1 {
-            let tid = self.thread_id;
-            let cut = self.tt.probe(s.hash(), |e| {
-                let sc = mate_from_tt(e.score, ply);
-                let proven_mate = e.proven && sc.abs() >= MATE - 1000;
-                // (The main thread trusts a helper's entry only for a proven mate, as `negamax`.)
-                if (e.helper && tid == 0 && !proven_mate) || (sc.abs() >= MATE - 1000 && !proven_mate) {
-                    return None;
-                }
-                let hit = match e.bound {
-                    Bound::Exact => true,
-                    Bound::Lower => sc >= beta,
-                    Bound::Upper => sc <= alpha,
-                    Bound::Empty => false,
-                };
-                hit.then_some((sc, proven_mate))
-            }).flatten();
-            if let Some((sc, proven)) = cut {
-                self.proven = proven;
-                return sc;
-            }
-        }
         let in_check = known_check.unwrap_or_else(|| self.in_check(s));
         self.hist_chk = (in_check as usize) << 17 | Self::multi_board_bit(s);
         let leaf = qd <= 0 || ply >= MAX_PLY;
