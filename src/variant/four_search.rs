@@ -134,6 +134,8 @@ pub struct Limits {
     pub movetime: Option<Duration>,
     pub level: u8,
     pub paranoid: bool,
+    /// Lines to report (analysis, level 8): the best turn and the next best, each with another first step.
+    pub multipv: usize,
 }
 
 #[derive(Default, Clone)]
@@ -741,7 +743,7 @@ impl Search {
         best
     }
 
-    pub fn think(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, i32, u64, u64, &[String])) -> Thought {
+    pub fn think(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)])) -> Thought {
         let t0 = Instant::now();
         let mover = self.p.to_move();
         self.root = mover;
@@ -778,8 +780,31 @@ impl Search {
             best.score = v;
             best.depth = d;
             have = true;
-            let pv = self.pv_text(&best_pv);
-            info(d, v, self.nodes, t0.elapsed().as_millis() as u64, &pv);
+            let mut lines = vec![(v, best_pv.clone())];
+            // MultiPV (analysis): the next best turns, each without the first steps found before it.
+            if skill.is_none() && lim.multipv > 1 {
+                let mut last = best_pv.first().copied();
+                while lines.len() < lim.multipv && !self.stopped {
+                    let Some(Step::Move(first)) = last else { break };
+                    self.excluded.push(first);
+                    let v2 = self.negamax(d, -INF, INF, mover, 0, true, 0, false);
+                    if self.stopped || v2 == NONE || self.pv[0].is_empty() {
+                        break;
+                    }
+                    last = self.pv[0].first().copied();
+                    lines.push((v2, self.pv[0].clone()));
+                }
+                // (A search cut by the clock ends the deepening below; its unfinished line is left out.)
+                self.excluded.clear();
+                // Each search sees its own tree: a later line can score above the first. Best first
+                // (stable), and the best is the turn played.
+                lines.sort_by_key(|l| -l.0);
+                best_pv = lines[0].1.clone();
+                best.score = lines[0].0;
+            }
+            let v = best.score;
+            let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
+            info(d, self.nodes, t0.elapsed().as_millis() as u64, &text);
             if self.stopped || (v.abs() >= MATE_BOUND && d >= MATE - v.abs() + 1) {
                 break;
             }
@@ -879,17 +904,23 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
         movetime: Some(Duration::from_millis(j.get("movetime").int().unwrap_or(1000).clamp(1, 86_400_000) as u64)),
         level: j.get("skillLevel").int().unwrap_or(8).clamp(1, 8) as u8,
         paranoid: j.get("paranoid").bool() == Some(true),
+        multipv: j.get("multiPV").int().unwrap_or(1).clamp(1, 8) as usize,
     };
     let mb = j.get("hashMb").int().unwrap_or(16).clamp(1, 1024) as usize;
     let mover = p.to_move();
     let mut s = Search::new(p.clone(), mb);
-    let t = s.think(&lim, &mut |d, v, nodes, ms, pv| {
+    let mut last: Vec<Json> = Vec::new();
+    let t = s.think(&lim, &mut |d, nodes, ms, lines| {
         let nps = if ms > 0 { nodes * 1000 / ms } else { 0 };
-        let line = obj![("score", v.clamp(-MATE, MATE)), ("mate", mate_json(v, pv)), ("pv", pv_turns(pv))];
-        let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("lines", Json::Arr(vec![line]))];
+        let v = lines[0].0;
+        let arr = lines.iter().map(|(v, pv)| obj![("score", (*v).clamp(-MATE, MATE)), ("mate", mate_json(*v, pv)), ("pv", pv_turns(pv))]).collect();
+        last = arr;
+        let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("lines", Json::Arr(last.clone()))];
         info(&format!("vinfo {}", o));
     });
-    let line = obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, &t.pv)), ("pv", pv_turns(&t.pv))];
+    // The best line as played (a level below 8 may pick another), then the other lines of the last depth.
+    let mut lines = vec![obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, &t.pv)), ("pv", pv_turns(&t.pv))]];
+    lines.extend(last.into_iter().skip(1));
     Ok(obj![
         ("turn", Json::Arr(t.turn.iter().map(super::four_api::step_json).collect())),
         ("score", t.score.clamp(-MATE, MATE)),
@@ -897,7 +928,7 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
         ("nodes", t.nodes as f64),
         ("time", t.millis as f64),
         ("seat", mover as i32),
-        ("lines", Json::Arr(vec![line])),
+        ("lines", Json::Arr(lines)),
     ])
 }
 
@@ -952,10 +983,12 @@ pub fn cli(args: &[String]) {
         }
         let mover = p.to_move();
         let mut s = Search::new(p.clone(), 32);
-        let lim = Limits { params: Params::parse(&std::env::var("V4PARAMS").unwrap_or(DEFAULT_PARAMS.into())), depth: 64, nodes: 0, movetime: Some(Duration::from_millis(mt)), level: 8, paranoid: para.contains(&mover) };
-        let t = s.think(&lim, &mut |d, v, n, ms, pv| {
+        let lim = Limits { params: Params::parse(&std::env::var("V4PARAMS").unwrap_or(DEFAULT_PARAMS.into())), depth: 64, nodes: 0, movetime: Some(Duration::from_millis(mt)), level: 8, paranoid: para.contains(&mover), multipv: std::env::var("V4MULTIPV").ok().and_then(|s| s.parse().ok()).unwrap_or(1) };
+        let t = s.think(&lim, &mut |d, n, ms, lines| {
             if think || std::env::var("V4INFO").is_ok() {
-                eprintln!("  depth {d} score {v} nodes {n} time {ms} pv {}", pv.iter().take(8).cloned().collect::<Vec<_>>().join(" "));
+                for (v, pv) in lines {
+                    eprintln!("  depth {d} score {v} nodes {n} time {ms} pv {}", pv.iter().take(8).cloned().collect::<Vec<_>>().join(" "));
+                }
             }
         });
         if think {
@@ -1031,8 +1064,8 @@ pub fn match_cli(args: &[String]) {
                 let mover = p.to_move();
                 let pp = if a_seats.contains(&mover) { a } else { b };
                 let mut s = Search::new(p.clone(), 8);
-                let lim = Limits { params: pp, depth: 64, nodes: 0, movetime: Some(Duration::from_millis(ms)), level: pp.level, paranoid: false };
-                let t = s.think(&lim, &mut |_, _, _, _, _| {});
+                let lim = Limits { params: pp, depth: 64, nodes: 0, movetime: Some(Duration::from_millis(ms)), level: pp.level, paranoid: false, multipv: 1 };
+                let t = s.think(&lim, &mut |_, _, _, _| {});
                 if t.turn.is_empty() {
                     std::mem::forget(p.stuck(mover));
                 } else {
