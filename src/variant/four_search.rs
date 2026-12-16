@@ -12,6 +12,9 @@
 //! later opponent; the last opponent before the root searches if none has. `paranoid: true`
 //! searches every opponent's turn instead.
 //!
+//! Free-for-all at level 8 plays by Monte Carlo tree search instead (Search::mcts): max^n over
+//! the seats' own values, which beat BRS+ (Teams and levels 1 to 7 keep the alpha-beta).
+//!
 //! The evaluation (for the root's side): material on every timeline's latest board (inactive
 //! ones half), king cover and enemy pieces near the king, and in free-for-all each seat's
 //! standing (points + material) against the opponents', the leader weighted most.
@@ -803,6 +806,9 @@ impl Search {
         // Levels 1 to 7 (super::skill, as standard 5D's): limited depth and nodes, part of the
         // timeline terms understood, and a few candidate turns to sample a plausible one from.
         let skill = (level < 8).then(|| super::skill::config(level));
+        if skill.is_none() && !self.p.teams {
+            return self.mcts(lim, info, t0);
+        }
         self.understanding = skill.map_or(100, |c| c.understanding);
         self.skill_tred = skill.map_or(0, |c| c.travel_reduction);
         self.excluded.clear();
@@ -890,10 +896,17 @@ impl Search {
             }
         }
         best.pv = self.pv_text(&best_pv);
-        // The turn: the line's moves up to its submit, finished by a legal path if short.
+        best.turn = self.line_turn(&best_pv, mover);
+        best.nodes = self.nodes;
+        best.millis = t0.elapsed().as_millis() as u64;
+        best
+    }
+
+    /// The turn a line plays: its moves up to its submit, finished by a legal path if short.
+    fn line_turn(&mut self, best_pv: &[Step], mover: usize) -> Vec<Move> {
         let mut turn = Vec::new();
         let mut us = Vec::new();
-        for st in &best_pv {
+        for st in best_pv {
             match st {
                 Step::Move(m) => {
                     turn.push(*m);
@@ -920,10 +933,7 @@ impl Search {
             }
         }
         self.p.undo_many(us);
-        best.turn = turn;
-        best.nodes = self.nodes;
-        best.millis = t0.elapsed().as_millis() as u64;
-        best
+        turn
     }
 
     fn pv_text(&self, pv: &[Step]) -> Vec<String> {
@@ -938,6 +948,344 @@ impl Search {
                 }
             })
             .collect()
+    }
+}
+
+// ---------------------------------------------------------------------- Monte Carlo tree search
+
+/// A node of the Monte Carlo tree: the step that led to it, and what its chooser knows.
+#[derive(Clone, Copy)]
+struct MNode {
+    step: MStep,
+    prior: f32,
+    n: u32,
+    /// Each seat's summed value (0 to 1) over the node's visits.
+    w: [f32; 4],
+    kids: u32,
+    nkids: u32,
+    /// The seat that chooses the next step here.
+    actor: u8,
+    /// The node starts a turn (after a submit or a stuck seat).
+    start: bool,
+    state: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MStep {
+    Move(Move),
+    Submit,
+    /// The seat has no legal turn: out (checkmate or stalemate).
+    Stuck,
+}
+
+const M_NEW: u8 = 0;
+const M_OPEN: u8 = 1;
+const M_END: u8 = 2;
+const M_DEAD: u8 = 3;
+/// Centipawns per unit of the value's logit.
+const M_SCALE: f32 = 400.0;
+const M_CPUCT: f32 = 1.4;
+/// First-play urgency: an unvisited step counts as its parent's value less this.
+const M_FPU: f32 = 0.15;
+
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+impl Search {
+    /// Each seat's value (0 to 1): the game's result, or the evaluation squashed. Teams: the
+    /// team's material and safety against the other's; free-for-all: each seat's standing
+    /// (points + material) against the others' mean and best (eval's root term for every seat).
+    fn mvalue(&self) -> [f32; 4] {
+        let p = &self.p;
+        if let Some(o) = p.over {
+            if p.teams {
+                let v0 = if o.draw { 0.5 } else if o.winners & 0b0101 != 0 { 1.0 } else { 0.0 };
+                return [v0, 1.0 - v0, v0, 1.0 - v0];
+            }
+            let mut v = [0.0; 4];
+            for (place, &s) in p.ranking().iter().enumerate() {
+                v[s] = (3 - place) as f32 / 3.0;
+            }
+            return v;
+        }
+        let t = self.seat_terms();
+        if p.teams {
+            let v0 = sigmoid((t[0] + t[2] - t[1] - t[3]) as f32 / M_SCALE);
+            return [v0, 1.0 - v0, v0, 1.0 - v0];
+        }
+        let stand = |s: usize| p.points[s] * POINT_CP + if p.alive[s] { t[s] } else { 0 };
+        let st = [stand(0), stand(1), stand(2), stand(3)];
+        let mut v = [0.0; 4];
+        for s in 0..4 {
+            let (mut sum, mut best) = (0, i32::MIN);
+            for o in 0..4 {
+                if o != s {
+                    sum += st[o];
+                    best = best.max(st[o]);
+                }
+            }
+            let mut e = st[s] - (sum / 3 + best) / 2;
+            if !p.alive[s] {
+                e -= 20000;
+            }
+            v[s] = sigmoid(e as f32 / M_SCALE);
+        }
+        v
+    }
+
+    fn mstep_apply(&mut self, st: &MStep, actor: usize) -> Undo {
+        match st {
+            MStep::Move(m) => self.p.apply(m),
+            MStep::Submit => self.p.start_turn(),
+            MStep::Stuck => self.p.stuck(actor),
+        }
+    }
+
+    /// The steps of the chooser `a` here with their priors (summing to 1).
+    fn mkids(&mut self, a: usize, out: &mut Vec<(MStep, f32)>) {
+        out.clear();
+        let mut ms = Vec::new();
+        let mut logits = Vec::new();
+        if self.p.to_move() == a {
+            let Some(first) = self.p.first_must(a) else { return };
+            self.p.candidates(a, first, &mut ms, false);
+            self.p.shifts(a, Some(first), &mut ms);
+        } else {
+            if self.p.can_submit(a) {
+                out.push((MStep::Submit, 0.0));
+                logits.push(4.0f32);
+            }
+            self.p.seat_moves(a, &mut ms, |_, _| true);
+        }
+        for m in ms {
+            let l = if m.cap != 0 {
+                let v = if kind(m.cap) == K { 2500 } else { VAL[kind(m.cap) as usize] };
+                1.5 + v as f32 / 250.0
+            } else {
+                let pc = self.p.board_at(m.fl, m.fv).map(|b| b.sq[m.fs as usize]).unwrap_or(0);
+                let h = self.history[(seat(pc) * 8 + kind(pc) as usize) * N + m.ts as usize];
+                (h as f32 / 4096.0).min(1.0) - if m.same_board() { 0.0 } else { 1.5 }
+            };
+            out.push((MStep::Move(m), 0.0));
+            logits.push(l);
+        }
+        let mx = logits.iter().cloned().fold(f32::MIN, f32::max);
+        let mut sum = 0.0;
+        for l in logits.iter_mut() {
+            *l = (*l - mx).exp();
+            sum += *l;
+        }
+        for (o, l) in out.iter_mut().zip(logits) {
+            o.1 = l / sum;
+        }
+    }
+
+    /// Expands node `i` (the position is its own): its steps, or a result. Returns the value
+    /// of its first visit, or None if the node has no legal continuation (dead).
+    fn mexpand(&mut self, tree: &mut Vec<MNode>, i: usize, buf: &mut Vec<(MStep, f32)>) -> Option<[f32; 4]> {
+        let a = tree[i].actor as usize;
+        if self.p.over.is_some() || (!self.p.teams && !self.p.alive[a] && tree[i].start) {
+            tree[i].state = M_END;
+            return Some(self.mvalue());
+        }
+        self.mkids(a, buf);
+        if buf.is_empty() {
+            if !tree[i].start {
+                tree[i].state = M_DEAD;
+                return None;
+            }
+            buf.push((MStep::Stuck, 1.0));
+        }
+        let base = tree.len() as u32;
+        for &(st, pr) in buf.iter() {
+            let (actor, start) = match st {
+                MStep::Move(_) => (a as u8, false),
+                _ => (0, true),
+            };
+            tree.push(MNode { step: st, prior: pr, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor, start, state: M_NEW });
+        }
+        tree[i].kids = base;
+        tree[i].nkids = buf.len() as u32;
+        tree[i].state = M_OPEN;
+        Some(self.mvalue())
+    }
+
+    fn mselect(tree: &[MNode], i: usize) -> Option<usize> {
+        let nd = &tree[i];
+        let a = nd.actor as usize;
+        let sq = (nd.n.max(1) as f32).sqrt();
+        let pq = if nd.n > 0 { nd.w[a] / nd.n as f32 } else { 0.5 };
+        let mut best = None;
+        let mut bv = f32::MIN;
+        for c in nd.kids as usize..(nd.kids + nd.nkids) as usize {
+            let k = &tree[c];
+            if k.state == M_DEAD {
+                continue;
+            }
+            let q = if k.n > 0 { k.w[a] / k.n as f32 } else { pq - M_FPU };
+            let u = q + M_CPUCT * k.prior * sq / (1.0 + k.n as f32);
+            if u > bv {
+                bv = u;
+                best = Some(c);
+            }
+        }
+        best
+    }
+
+    /// One playout: down the tree by PUCT (each chooser by its own value), a new node's
+    /// evaluation, and the values backed up. Dead nodes (no legal way to finish the turn) are
+    /// taken out with what they added to their ancestors.
+    fn miter(&mut self, tree: &mut Vec<MNode>, buf: &mut Vec<(MStep, f32)>) {
+        let mut path = vec![0usize];
+        let mut us: Vec<Undo> = Vec::new();
+        let mut cur = 0;
+        let v = loop {
+            match tree[cur].state {
+                M_END => break Some(self.mvalue()),
+                M_NEW => break self.mexpand(tree, cur, buf),
+                _ => {}
+            }
+            match Self::mselect(tree, cur) {
+                None => {
+                    // Every step leads nowhere legal: at a turn's start the seat is stuck.
+                    if tree[cur].start {
+                        let base = tree.len() as u32;
+                        tree.push(MNode { step: MStep::Stuck, prior: 1.0, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor: 0, start: true, state: M_NEW });
+                        tree[cur].kids = base;
+                        tree[cur].nkids = 1;
+                        continue;
+                    }
+                    tree[cur].state = M_DEAD;
+                    break None;
+                }
+                Some(c) => {
+                    let actor = tree[cur].actor as usize;
+                    let st = tree[c].step;
+                    us.push(self.mstep_apply(&st, actor));
+                    if tree[c].start && tree[c].state == M_NEW {
+                        tree[c].actor = if self.p.over.is_some() { actor as u8 } else { self.p.to_move() as u8 };
+                    }
+                    path.push(c);
+                    cur = c;
+                }
+            }
+        };
+        self.nodes += 1;
+        match v {
+            _ if self.stopped => {}
+            Some(v) => {
+                for &i in &path {
+                    let nd = &mut tree[i];
+                    nd.n += 1;
+                    for s in 0..4 {
+                        nd.w[s] += v[s];
+                    }
+                }
+            }
+            None => {
+                // Take the dead node's visits back out of its ancestors.
+                let dead = *path.last().unwrap();
+                let (dn, dw) = (tree[dead].n, tree[dead].w);
+                for &i in &path[..path.len() - 1] {
+                    let nd = &mut tree[i];
+                    nd.n -= dn;
+                    for s in 0..4 {
+                        nd.w[s] -= dw[s];
+                    }
+                }
+                if dead == 0 {
+                    tree[0].state = M_DEAD;
+                }
+            }
+        }
+        self.p.undo_many(us);
+    }
+
+    /// The tree's line from node `i`: the most visited living child each step.
+    fn mline(tree: &[MNode], mut i: usize, max: usize) -> Vec<Step> {
+        let mut line = Vec::new();
+        while line.len() < max && tree[i].state == M_OPEN {
+            let nd = &tree[i];
+            let Some(c) = (nd.kids as usize..(nd.kids + nd.nkids) as usize).filter(|&c| tree[c].state != M_DEAD && tree[c].n > 0).max_by_key(|&c| tree[c].n) else { break };
+            line.push(match tree[c].step {
+                MStep::Move(m) => Step::Move(m),
+                MStep::Submit => Step::Submit,
+                MStep::Stuck => Step::Cheap,
+            });
+            i = c;
+        }
+        line
+    }
+
+    fn mscore(nd: &MNode, s: usize) -> i32 {
+        let q = (nd.w[s] / nd.n.max(1) as f32).clamp(0.0005, 0.9995);
+        let cp = (M_SCALE * (q / (1.0 - q)).ln()) as i32;
+        cp.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
+    }
+
+    /// Free-for-all at level 8: Monte Carlo tree search over steps (moves, submits, stuck
+    /// seats), max^n style: every seat steers by its own value (PUCT, priors from captures and
+    /// history), leaves valued by the static evaluation (a captures search at the leaves lost).
+    /// Steps that lead nowhere legal are found dead and taken out with their visits.
+    fn mcts(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)]), t0: Instant) -> Thought {
+        let mover = self.root;
+        self.understanding = 100;
+        self.skill_tred = 0;
+        self.nodes = 0;
+        self.stopped = false;
+        let deadline = lim.movetime.map(|d| t0 + d.mul_f64(0.92));
+        self.deadline = deadline;
+        let mut tree: Vec<MNode> = Vec::with_capacity(1 << 16);
+        tree.push(MNode { step: MStep::Submit, prior: 1.0, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor: mover as u8, start: true, state: M_NEW });
+        let mut buf = Vec::new();
+        loop {
+            self.miter(&mut tree, &mut buf);
+            if tree[0].state == M_DEAD || tree[0].state == M_END {
+                break;
+            }
+            if self.stopped || self.nodes & 7 == 0 {
+                if super::search::VSTOP.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(d) = deadline {
+                    if Instant::now() >= d {
+                        break;
+                    }
+                }
+            }
+            if lim.nodes > 0 && self.nodes >= lim.nodes {
+                break;
+            }
+        }
+        let mut best = Thought::default();
+        let root = &tree[0];
+        let mut kids: Vec<usize> = if root.state == M_OPEN { (root.kids as usize..(root.kids + root.nkids) as usize).filter(|&c| tree[c].state != M_DEAD && tree[c].n > 0).collect() } else { Vec::new() };
+        kids.sort_by_key(|&c| std::cmp::Reverse(tree[c].n));
+        let mut lines: Vec<(i32, Vec<Step>)> = Vec::new();
+        for &c in kids.iter().take(lim.multipv.max(1)) {
+            let mut line = vec![match tree[c].step {
+                MStep::Move(m) => Step::Move(m),
+                MStep::Submit => Step::Submit,
+                MStep::Stuck => Step::Cheap,
+            }];
+            line.extend(Self::mline(&tree, c, 40));
+            lines.push((Self::mscore(&tree[c], mover), line));
+        }
+        let mut depth = 0;
+        if let Some((v, pv)) = lines.first() {
+            best.score = *v;
+            depth = pv.len() as i32;
+            let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
+            info(depth, self.nodes, t0.elapsed().as_millis() as u64, &text);
+        }
+        let best_pv = lines.first().map(|l| l.1.clone()).unwrap_or_default();
+        best.depth = depth;
+        best.pv = self.pv_text(&best_pv);
+        best.turn = self.line_turn(&best_pv, mover);
+        best.nodes = self.nodes;
+        best.millis = t0.elapsed().as_millis() as u64;
+        best
     }
 }
 
