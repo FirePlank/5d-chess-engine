@@ -4074,6 +4074,11 @@ impl AlphaBeta {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
+            // After an opponent's quiet action with good history (one that keeps cutting
+            // elsewhere, likely a real threat): up to twice the actions, by its history over two
+            // plies of late-move reduction (as the reverse futility margin's).
+            let ps = if ply > 0 { self.parent_stat[ply].clamp(0, 2 * HIST_LMR_DIV) } else { 0 };
+            let base = if base < usize::MAX / 16 { base + base * ps as usize / (2 * HIST_LMR_DIV) as usize } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
