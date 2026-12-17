@@ -90,6 +90,10 @@ const HANG_NOW: i32 = 150;
 const HANG_BEFORE: i32 = 250;
 const HANG_AFTER: i32 = 40;
 const RFP_MARGIN: i32 = 150;
+/// King capture: a seat whose king an opponent takes off the present before it can move there
+/// (`Pos::doomed`), all but out. The check rule the search plays by passes only the present's
+/// boards, so it sees no mate there; the seat only delays it with travels moving the present back.
+const DOOMED: i32 = 10000;
 /// The parameters Kairos plays with (Params::parse).
 /// Measured with `ktools v4match` (50 ms a turn) against the first version ("old"): Teams
 /// 0.89 of the points (tl=400,avg,tlast,tred=2), free-for-all 0.71 of the placement points with
@@ -225,6 +229,8 @@ pub struct Search {
     understanding: i32,
     skill_tred: i32,
     excluded: Vec<Move>,
+    /// A king-capture game (searched by the check rule): doomed kings count (`DOOMED`).
+    kc: bool,
 }
 
 impl Search {
@@ -247,6 +253,7 @@ impl Search {
             understanding: 100,
             skill_tred: 0,
             excluded: Vec::new(),
+            kc: false,
         }
     }
 
@@ -454,6 +461,9 @@ impl Search {
         let tl = w.timeline;
         for (s, v) in sc.iter_mut().enumerate() {
             *v = *v / div - tl * own[s] * self.understanding / 100;
+            if self.kc && p.alive[s] && p.doomed(s) != 0 {
+                *v -= DOOMED;
+            }
         }
         sc
     }
@@ -882,15 +892,18 @@ impl Search {
         if self.p.king_capture && self.p.over.is_none() {
             let mover = self.p.to_move();
             self.p.king_capture = false;
+            self.kc = true;
             if self.p.find_legal_turn(mover, LEGAL_BUDGET) != Legal::None {
                 let t = self.think_rules(lim, info);
                 if !t.turn.is_empty() {
                     self.p.king_capture = true;
+                    self.kc = false;
                     return t;
                 }
                 self.tt.iter_mut().for_each(|e| *e = Tte::default());
             }
             self.p.king_capture = true;
+            self.kc = false;
         }
         self.think_rules(lim, info)
     }

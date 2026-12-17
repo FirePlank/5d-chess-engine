@@ -1136,6 +1136,63 @@ impl Pos {
         }
     }
 
+    /// The opponents that will take a king of `x` on a timeline off the present (its latest
+    /// board ahead of the present, or inactive), moving there before `x` or its partner can,
+    /// from the board's owner on (an inactive board waits for its owner: only the owner's own).
+    /// The check rule passes only the present's boards: a king left on such a board, or a
+    /// travel that moves the present back away from it, only delays the capture. As bits; the
+    /// board's own attacks (the boards passed on are its copies).
+    pub fn doomed(&self, x: usize) -> u8 {
+        let mut found = 0u8;
+        if self.over.is_some() {
+            return 0;
+        }
+        let pv = self.present_v();
+        for l in self.lmin..=self.lmax {
+            let Some(line) = self.line(l) else { continue };
+            let bd = line.last();
+            let ks = bd.kings[x];
+            if ks == NO_SQ {
+                continue;
+            }
+            let e = line.end();
+            let active = self.is_active(l);
+            if e == pv && active {
+                continue;
+            }
+            let b = seat_of(e);
+            let mut seats = 0u8;
+            for k in 0..SEATS {
+                let a = (b + k) % SEATS;
+                if a == x || (k > 0 && !active) || (self.alive[a] && self.partners(a, x)) {
+                    break;
+                }
+                if self.alive[a] {
+                    seats |= 1 << a;
+                }
+            }
+            if seats & !found == 0 {
+                continue;
+            }
+            for i in 0..N {
+                let pc = bd.sq[i];
+                if pc == 0 || seats >> seat(pc) & 1 == 0 || found >> seat(pc) & 1 != 0 {
+                    continue;
+                }
+                let (px, py) = xy(i);
+                let hit = |k: usize| {
+                    let (kx, ky) = xy(k);
+                    attacks_on_board(bd, pc, px, py, kx, ky)
+                };
+                let takes = if ks < MANY_KINGS { hit(ks as usize) } else { (0..N).any(|k| bd.sq[k] != 0 && kind(bd.sq[k]) == K && seat(bd.sq[k]) == x && hit(k)) };
+                if takes {
+                    found |= 1 << seat(pc);
+                }
+            }
+        }
+        found
+    }
+
     /// Whether `seat` is in check at its turn's start (if it passed, an opponent could take a royal).
     pub fn in_check(&mut self, seat: usize) -> bool {
         let mut u = self.undo_rec();
