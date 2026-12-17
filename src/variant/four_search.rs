@@ -102,6 +102,8 @@ struct KingW {
 }
 const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400, rank: 400, king_prev: 400 };
 const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 3000, king_mover: 1000, king_after: 700, zone_before: 100, zone_mover: 30, zone_after: 70, mobility: 10, open: 110, timeline: 50, rank: 600, king_prev: 0 };
+/// Teams: the team to move's step in hand (half the swing between searches ending on either team).
+const TEAMS_TEMPO: i32 = 80;
 /// FFA hanging pieces, percent of the value at hang=50: the board's owner attacks it, another
 /// attacker moves before its owner, its owner moves first.
 const HANG_NOW: i32 = 60;
@@ -502,7 +504,10 @@ impl Search {
         let p = &self.p;
         let t = self.seat_terms();
         let v = if p.teams {
-            let a = t[0] + t[2];
+            // The team to move is a step ahead (without it a search ending on the root team's
+            // step scored about +1.7 and one ending on the other team's 0).
+            let tempo = if p.to_move() % 2 == 0 { TEAMS_TEMPO } else { -TEAMS_TEMPO };
+            let a = t[0] + t[2] + tempo;
             let b = t[1] + t[3];
             if sd == 0 { a - b } else { b - a }
         } else {
@@ -1128,6 +1133,10 @@ const M_SCALE: f32 = 400.0;
 const M_CPUCT: f32 = 1.4;
 /// First-play urgency: an unvisited step counts as its parent's value less this.
 const M_FPU: f32 = 0.15;
+/// The most tree nodes (a power of two, so the vector's doubling stops there: about 256 MB).
+/// A long analysis fills it in a few seconds (30 s took 4 GB, more than the browser's memory);
+/// past it leaves are evaluated without being expanded.
+const M_MAX_NODES: usize = 1 << (usize::BITS - 1 - ((256usize << 20) / std::mem::size_of::<MNode>()).leading_zeros());
 
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -1238,6 +1247,9 @@ impl Search {
             }
             buf.push((MStep::Stuck, 1.0));
         }
+        if tree.len() + buf.len() > M_MAX_NODES {
+            return Some(self.mvalue());
+        }
         let base = tree.len() as u32;
         for &(st, pr) in buf.iter() {
             let (actor, start) = match st {
@@ -1277,7 +1289,8 @@ impl Search {
     /// One playout: down the tree by PUCT (each chooser by its own value), a new node's
     /// evaluation, and the values backed up. Dead nodes (no legal way to finish the turn) are
     /// taken out with what they added to their ancestors.
-    fn miter(&mut self, tree: &mut Vec<MNode>, buf: &mut Vec<(MStep, f32)>) {
+    /// Returns the playout's depth in the tree (its steps from the root).
+    fn miter(&mut self, tree: &mut Vec<MNode>, buf: &mut Vec<(MStep, f32)>) -> u64 {
         let mut path = vec![0usize];
         let mut us: Vec<Undo> = Vec::new();
         let mut cur = 0;
@@ -1291,6 +1304,9 @@ impl Search {
                 None => {
                     // Every step leads nowhere legal: at a turn's start the seat is stuck.
                     if tree[cur].start {
+                        if tree.len() >= M_MAX_NODES {
+                            break Some(self.mvalue());
+                        }
                         let base = tree.len() as u32;
                         tree.push(MNode { step: MStep::Stuck, prior: 1.0, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor: 0, start: true, state: M_NEW });
                         tree[cur].kids = base;
@@ -1341,6 +1357,7 @@ impl Search {
             }
         }
         self.p.undo_many(us);
+        path.len() as u64 - 1
     }
 
     /// The tree's line from node `i`: the most visited living child each step.
@@ -1365,6 +1382,24 @@ impl Search {
         cp.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
     }
 
+    /// The root's best `multipv` steps (most visited first), each with its line and score.
+    fn mlines(&self, tree: &[MNode], mover: usize, multipv: usize) -> Vec<(i32, Vec<Step>)> {
+        let root = &tree[0];
+        let mut kids: Vec<usize> = if root.state == M_OPEN { (root.kids as usize..(root.kids + root.nkids) as usize).filter(|&c| tree[c].state != M_DEAD && tree[c].n > 0).collect() } else { Vec::new() };
+        kids.sort_by_key(|&c| std::cmp::Reverse(tree[c].n));
+        let mut lines: Vec<(i32, Vec<Step>)> = Vec::new();
+        for &c in kids.iter().take(multipv.max(1)) {
+            let mut line = vec![match tree[c].step {
+                MStep::Move(m) => Step::Move(m),
+                MStep::Submit => Step::Submit,
+                MStep::Stuck => Step::Cheap,
+            }];
+            line.extend(Self::mline(tree, c, 40));
+            lines.push((Self::mscore(&tree[c], mover), line));
+        }
+        lines
+    }
+
     /// Free-for-all at level 8: Monte Carlo tree search over steps (moves, submits, stuck
     /// seats), max^n style: every seat steers by its own value (PUCT, priors from captures and
     /// history), leaves valued by the static evaluation (a captures search at the leaves lost).
@@ -1380,8 +1415,23 @@ impl Search {
         let mut tree: Vec<MNode> = Vec::with_capacity(1 << 16);
         tree.push(MNode { step: MStep::Submit, prior: 1.0, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor: mover as u8, start: true, state: M_NEW });
         let mut buf = Vec::new();
+        // The lines so far, every half second at first and then less often (an analysis shows them
+        // while it runs).
+        let mut next_info = Duration::from_millis(500);
+        // The depth reported (as Lc0's, which the best line's length is not: it shrinks while the
+        // visits spread out): the playouts' average depth in the tree since the last report, never
+        // below the depth reported before.
+        let (mut depth_sum, mut since) = (0u64, (0u64, 0u64));
+        let mut depth = 1;
+        let mut report_depth = |sum: u64, nodes: u64, depth: &mut i32| {
+            let (s0, n0) = std::mem::replace(&mut since, (sum, nodes));
+            if nodes > n0 {
+                *depth = (*depth).max(((sum - s0) as f64 / (nodes - n0) as f64).round() as i32);
+            }
+            *depth
+        };
         loop {
-            self.miter(&mut tree, &mut buf);
+            depth_sum += self.miter(&mut tree, &mut buf);
             if tree[0].state == M_DEAD || tree[0].state == M_END {
                 break;
             }
@@ -1389,9 +1439,18 @@ impl Search {
                 if super::search::VSTOP.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
+                let now = Instant::now();
                 if let Some(d) = deadline {
-                    if Instant::now() >= d {
+                    if now >= d {
                         break;
+                    }
+                }
+                if now - t0 >= next_info {
+                    next_info = (next_info * 2).min(next_info + Duration::from_secs(2));
+                    let lines = self.mlines(&tree, mover, lim.multipv);
+                    if !lines.is_empty() {
+                        let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
+                        info(report_depth(depth_sum, self.nodes, &mut depth), self.nodes, t0.elapsed().as_millis() as u64, &text);
                     }
                 }
             }
@@ -1400,23 +1459,10 @@ impl Search {
             }
         }
         let mut best = Thought::default();
-        let root = &tree[0];
-        let mut kids: Vec<usize> = if root.state == M_OPEN { (root.kids as usize..(root.kids + root.nkids) as usize).filter(|&c| tree[c].state != M_DEAD && tree[c].n > 0).collect() } else { Vec::new() };
-        kids.sort_by_key(|&c| std::cmp::Reverse(tree[c].n));
-        let mut lines: Vec<(i32, Vec<Step>)> = Vec::new();
-        for &c in kids.iter().take(lim.multipv.max(1)) {
-            let mut line = vec![match tree[c].step {
-                MStep::Move(m) => Step::Move(m),
-                MStep::Submit => Step::Submit,
-                MStep::Stuck => Step::Cheap,
-            }];
-            line.extend(Self::mline(&tree, c, 40));
-            lines.push((Self::mscore(&tree[c], mover), line));
-        }
-        let mut depth = 0;
-        if let Some((v, pv)) = lines.first() {
+        let lines = self.mlines(&tree, mover, lim.multipv);
+        report_depth(depth_sum, self.nodes, &mut depth);
+        if let Some((v, _)) = lines.first() {
             best.score = *v;
-            depth = pv.len() as i32;
             let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
             info(depth, self.nodes, t0.elapsed().as_millis() as u64, &text);
         }

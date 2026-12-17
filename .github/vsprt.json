@@ -1,10 +1,10 @@
 {
-  "name": "four_evalfit3",
-  "old": "62b8cad",
+  "name": "four_teams_tempo",
+  "old": "daf3f72",
   "pairs": 1200,
   "shards": 30,
   "movetime": 500,
-  "variants": "ffa,teams",
+  "variants": "teams",
   "max_seconds": 4980,
   "seed_base": 0,
   "vopen": 2
