@@ -3983,13 +3983,7 @@ impl AlphaBeta {
                 // (in fractions of a ply, by HIST_LMR_DIV as in late-move reductions).
                 let ps = if ply > 0 { self.parent_stat[ply].clamp(-HIST_LMR_DIV, 2 * HIST_LMR_DIV) } else { 0 };
                 let plies = ((depth - improving as i32) * HIST_LMR_DIV + ps).max(0);
-                // The side to move plays on `mb` boards: its search takes the best of a number of
-                // actions growing exponentially with them, and finds more above its static
-                // evaluation the more it has (the mover's gain at depth 1 runs +400..+940 at
-                // many timelines). The margin is 6 / (5 + mb) of main's (exactly main on one
-                // board, two thirds at four).
-                let mb = Self::mandatory_boards(s).max(1) as i32;
-                if e - RFP_MARGIN * plies / HIST_LMR_DIV * tl * 2 / (5 + mb) / (1 + fresh as i32) >= beta {
+                if e - RFP_MARGIN * plies / HIST_LMR_DIV * tl / 3 / (1 + fresh as i32) >= beta {
                     return e;
                 }
             }
