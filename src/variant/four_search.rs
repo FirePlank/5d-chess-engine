@@ -1284,7 +1284,8 @@ impl Search {
     /// One playout: down the tree by PUCT (each chooser by its own value), a new node's
     /// evaluation, and the values backed up. Dead nodes (no legal way to finish the turn) are
     /// taken out with what they added to their ancestors.
-    fn miter(&mut self, tree: &mut Vec<MNode>, buf: &mut Vec<(MStep, f32)>) {
+    /// Returns the playout's depth in the tree (its steps from the root).
+    fn miter(&mut self, tree: &mut Vec<MNode>, buf: &mut Vec<(MStep, f32)>) -> u64 {
         let mut path = vec![0usize];
         let mut us: Vec<Undo> = Vec::new();
         let mut cur = 0;
@@ -1351,6 +1352,7 @@ impl Search {
             }
         }
         self.p.undo_many(us);
+        path.len() as u64 - 1
     }
 
     /// The tree's line from node `i`: the most visited living child each step.
@@ -1411,8 +1413,20 @@ impl Search {
         // The lines so far, every half second at first and then less often (an analysis shows them
         // while it runs).
         let mut next_info = Duration::from_millis(500);
+        // The depth reported (as Lc0's, which the best line's length is not: it shrinks while the
+        // visits spread out): the playouts' average depth in the tree since the last report, never
+        // below the depth reported before.
+        let (mut depth_sum, mut since) = (0u64, (0u64, 0u64));
+        let mut depth = 1;
+        let mut report_depth = |sum: u64, nodes: u64, depth: &mut i32| {
+            let (s0, n0) = std::mem::replace(&mut since, (sum, nodes));
+            if nodes > n0 {
+                *depth = (*depth).max(((sum - s0) as f64 / (nodes - n0) as f64).round() as i32);
+            }
+            *depth
+        };
         loop {
-            self.miter(&mut tree, &mut buf);
+            depth_sum += self.miter(&mut tree, &mut buf);
             if tree[0].state == M_DEAD || tree[0].state == M_END {
                 break;
             }
@@ -1429,9 +1443,9 @@ impl Search {
                 if now - t0 >= next_info {
                     next_info = (next_info * 2).min(next_info + Duration::from_secs(2));
                     let lines = self.mlines(&tree, mover, lim.multipv);
-                    if let Some((_, pv)) = lines.first() {
+                    if !lines.is_empty() {
                         let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
-                        info(pv.len() as i32, self.nodes, t0.elapsed().as_millis() as u64, &text);
+                        info(report_depth(depth_sum, self.nodes, &mut depth), self.nodes, t0.elapsed().as_millis() as u64, &text);
                     }
                 }
             }
@@ -1441,10 +1455,9 @@ impl Search {
         }
         let mut best = Thought::default();
         let lines = self.mlines(&tree, mover, lim.multipv);
-        let mut depth = 0;
-        if let Some((v, pv)) = lines.first() {
+        report_depth(depth_sum, self.nodes, &mut depth);
+        if let Some((v, _)) = lines.first() {
             best.score = *v;
-            depth = pv.len() as i32;
             let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
             info(depth, self.nodes, t0.elapsed().as_millis() as u64, &text);
         }
