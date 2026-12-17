@@ -964,6 +964,10 @@ impl Search {
         let mut best = Thought::default();
         let mut best_pv: Vec<Step> = Vec::new();
         let mut have = false;
+        // Teams: the score shown is the mean of the last two depths. A depth ending on the root
+        // team's step scores high and the next one low (the start: +1.7, 0, +1.7, 0, ...); a tempo
+        // term in the eval removes that but lost 29 Elo, so only what is shown is smoothed.
+        let mut prev: Option<i32> = None;
         for d in 1..=max_depth {
             self.lim_nodes = if have { lim_nodes } else { 0 };
             let v = self.negamax(d, -INF, INF, mover, 0, true, 0, false);
@@ -1000,7 +1004,13 @@ impl Search {
                 best.score = lines[0].0;
             }
             let v = best.score;
-            let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
+            let shift = match prev {
+                Some(p) if self.p.teams && v.abs() < MATE_BOUND && p.abs() < MATE_BOUND => (p - v) / 2,
+                _ => 0,
+            };
+            prev = Some(v);
+            best.score += shift;
+            let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (if v.abs() < MATE_BOUND { *v + shift } else { *v }, self.pv_text(pv))).collect();
             info(d, self.nodes, t0.elapsed().as_millis() as u64, &text);
             if self.stopped || (v.abs() >= MATE_BOUND && d >= MATE - v.abs() + 1) {
                 break;
