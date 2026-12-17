@@ -1,6 +1,6 @@
 {
-  "name": "four_noext",
-  "old": "9e6cf14",
+  "name": "four_safe_view",
+  "old": "870c388",
   "pairs": 300,
   "shards": 40,
   "movetime": 500,
