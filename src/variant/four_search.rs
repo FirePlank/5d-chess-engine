@@ -922,7 +922,10 @@ impl Search {
             let mover = self.p.to_move();
             self.p.king_capture = false;
             self.kc = true;
-            if self.p.find_legal_turn(mover, LEGAL_BUDGET) != Legal::None {
+            // Timed: with hundreds of timelines the untimed check ran 21 s and still did not know.
+            let limit = lim.movetime.map_or(Duration::from_secs(1), |d| d / 4).max(Duration::from_millis(20));
+            let mut path = Vec::new();
+            if self.p.find_turn(mover, LEGAL_BUDGET, Some(Instant::now() + limit), &mut path) != Legal::None {
                 let t = self.think_rules(lim, info);
                 if !t.turn.is_empty() {
                     self.p.king_capture = true;

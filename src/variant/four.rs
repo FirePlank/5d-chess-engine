@@ -687,6 +687,10 @@ impl Pos {
             return;
         }
         let mut buf = Vec::new();
+        // Timelines are kept from -LOFF to LOFF - 1: past that a seat's branches are not made (a
+        // game near the limit has hundreds of timelines; the search crashed making one more).
+        let nl = if SIDE[s] > 0 { self.lmax + 1 } else { self.lmin - 1 };
+        let can_branch = (-LOFF..LOFF).contains(&nl);
         for l in self.lmin..=self.lmax {
             let Some(line) = self.line(l) else { continue };
             let e = line.end();
@@ -702,7 +706,7 @@ impl Pos {
                 buf.clear();
                 self.piece_moves(l, e, i, false, &mut buf);
                 for m in buf.iter() {
-                    if keep(self, m) {
+                    if (can_branch || m.same_board() || self.line_end(m.tl) == m.tv) && keep(self, m) {
                         out.push(*m);
                     }
                 }
