@@ -5724,6 +5724,7 @@ impl AlphaBeta {
         let main = self.thread_id == 0;
         let (lmin, lmax) = root.get_lines_range();
         self.lines_at[0] = lmax - lmin;
+        let fall_scale = super::display_scale((lmax - lmin + 1) as usize) / super::DISPLAY_SCALE;
         let mut work = root.clone();
         work.enable_undo();
         let mut best: MoveSeq = resume.map_or_else(|| roots[0].1.clone(), |r| r.best.clone());
@@ -5965,7 +5966,10 @@ impl AlphaBeta {
             let mut on_free = false;
             if let Some(p) = plan.filter(|p| p.clock) {
                 changes = changes / 2.0 + if depth > 1 && best != prev_best { 1.0 } else { 0.0 };
-                let falling = avg_score.map_or(1.0, |a| (1.0 + (a - best_score) as f64 / (150.0 * 48.0)).clamp(0.75, 1.6));
+                // (In the evaluation's scale at the root's timelines, `super::display_scale`: the
+                // same drop in internal units is a smaller one in expected score with more
+                // timelines, where scores also swing more between depths.)
+                let falling = avg_score.map_or(1.0, |a| (1.0 + (a - best_score) as f64 / (150.0 * 48.0 * fall_scale)).clamp(0.75, 1.6));
                 avg_score = Some(avg_score.map_or(best_score, |a| (a + best_score) / 2));
                 if main {
                     self.prev_move_score = Some(best_score);
