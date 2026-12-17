@@ -4327,8 +4327,6 @@ impl AlphaBeta {
         // The star's single moves' scores (fail-soft, below alpha when they failed low).
         let mut singles: Vec<((usize, Index), i32)> = Vec::new();
         let mut generated = 0usize;
-        // Actions pruned unsearched (futile, SEE, weak boards): they count toward the cap.
-        let mut pruned = 0usize;
         let mut exhausted = false;
         // An action was left unsearched (the action cap, or a TT action that failed validation).
         let mut skipped = false;
@@ -4352,7 +4350,7 @@ impl AlphaBeta {
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
         let outcome: Option<i32> = 'search: {
             while !exhausted {
-                if searched + pruned >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
+                if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                     break;
                 }
                 // (ordering score, action, weak on boards, from the star, moves off the best)
@@ -4422,7 +4420,7 @@ impl AlphaBeta {
                 }
                 batch.sort_by(|a, b| b.0.cmp(&a.0));
                 for (sc, act, weak, in_star, off, cpart, sloss) in batch {
-                    if searched + pruned >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
+                    if searched >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         break;
                     }
@@ -4534,7 +4532,6 @@ impl AlphaBeta {
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
                     if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
-                        pruned += 1;
                         skipped = true;
                         continue;
                     }
@@ -4546,7 +4543,6 @@ impl AlphaBeta {
                         sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
                     } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
-                        pruned += 1;
                         skipped = true;
                         continue;
                     }
@@ -4560,7 +4556,6 @@ impl AlphaBeta {
                         let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3;
                         if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                             s.unmake(mark);
-                            pruned += 1;
                             best = best.max(fut);
                             all_proven = false;
                             continue;
