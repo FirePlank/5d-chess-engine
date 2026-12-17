@@ -220,12 +220,6 @@ const NMP_DIV: i32 = 4;
 const DEFAULT_HASH_MB: usize = 64;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
-/// The side to move's bonus per active timeline past the first (at most `TEMPO_MAX`): with
-/// several timelines the searched score swings between depths by who played last (odd depths
-/// sit high for the root's side, even ones low), so the side to move at a leaf is worth more
-/// than its static evaluation says.
-const TEMPO_PER_TL: i32 = 100;
-const TEMPO_MAX: i32 = 800;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
 const HISTORY_MAX: i32 = 16384;
 /// Continuation history: weights (/1024) of the 1-ply (opponent's last action) and 2-ply (own
@@ -1505,8 +1499,6 @@ impl AlphaBeta {
             }
             (n, None) => n.unwrap_or(0),
         };
-        let (amin, amax) = s.get_active_range();
-        let v = (v + (TEMPO_PER_TL * (amax - amin)).min(TEMPO_MAX)).clamp(-EVAL_MAX, EVAL_MAX);
         self.known.store(i, key, |e| {
             e.eval = v;
             e.flags |= KNOWN_EVAL;
