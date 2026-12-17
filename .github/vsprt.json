@@ -1,11 +1,11 @@
 {
-  "name": "four_develop",
-  "old": "796fdec",
-  "pairs": 1200,
-  "shards": 30,
+  "name": "four_noext",
+  "old": "9e6cf14",
+  "pairs": 300,
+  "shards": 40,
   "movetime": 500,
-  "variants": "ffa",
-  "max_seconds": 4980,
+  "variants": "ffa,teams",
+  "max_seconds": 780,
   "seed_base": 0,
   "vopen": 2
 }

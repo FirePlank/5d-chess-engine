@@ -29,7 +29,10 @@ use std::time::{Duration, Instant};
 
 pub const MATE: i32 = 30000;
 pub const INF: i32 = 31000;
-const MATE_BOUND: i32 = MATE - 1000;
+const MATE_BOUND: i32 = MATE - 4000;
+/// A won or lost game's distance in a mate score: whole turns (`TURN` each) before the steps of
+/// the last one, so a shorter mate is one in fewer turns and the turns are read back for #N.
+const TURN: i32 = 32;
 /// A partial turn that cannot be completed.
 const NONE: i32 = -32000;
 const MAXPLY: usize = 160;
@@ -118,8 +121,8 @@ const HANG_BEFORE: i32 = 120;
 const HANG_AFTER: i32 = 0;
 const RFP_MARGIN: i32 = 150;
 /// King capture: a seat whose king an opponent takes off the present before it can move there
-/// (`Pos::doomed`), all but out. The check rule the search plays by passes only the present's
-/// boards, so it sees no mate there; the seat only delays it with travels moving the present back.
+/// (`Pos::doomed`), all but out: the seat can only delay it with travels moving the present back,
+/// past what the search sees.
 const DOOMED: i32 = 10000;
 /// The parameters Kairos plays with (Params::parse).
 /// Measured with `ktools v4match` (50 ms a turn) against the first version ("old"): Teams
@@ -256,8 +259,8 @@ pub struct Search {
     understanding: i32,
     skill_tred: i32,
     excluded: Vec<Move>,
-    /// A king-capture game (searched by the check rule): doomed kings count (`DOOMED`).
-    kc: bool,
+    /// Turns played from the root on the line searched (mate scores count them).
+    turns: u32,
 }
 
 impl Search {
@@ -280,7 +283,7 @@ impl Search {
             understanding: 100,
             skill_tred: 0,
             excluded: Vec::new(),
-            kc: false,
+            turns: 0,
         }
     }
 
@@ -507,7 +510,7 @@ impl Search {
         let tl = w.timeline;
         for (s, v) in sc.iter_mut().enumerate() {
             *v = *v / div - tl * own[s] * self.understanding / 100;
-            if self.kc && p.alive[s] && p.doomed(s) != 0 {
+            if p.alive[s] && p.doomed(s) != 0 {
                 *v -= DOOMED;
             }
         }
@@ -552,7 +555,12 @@ impl Search {
             return 0;
         }
         let win = if self.p.teams { (0..4).any(|s| o.winners >> s & 1 != 0 && TEAM[s] == sd) } else { (o.winners >> self.root & 1 != 0) == (sd == 0) };
-        if win { MATE - ply as i32 } else { -(MATE - ply as i32) }
+        if win { MATE - self.dist(ply) } else { -(MATE - self.dist(ply)) }
+    }
+
+    /// A mate's distance from the root: the turns played to it, then its steps (at most TURN - 1).
+    fn dist(&self, ply: usize) -> i32 {
+        self.turns as i32 * TURN + (ply as i32).min(TURN - 1)
     }
 
     // ------------------------------------------------------------------ the tree
@@ -683,11 +691,10 @@ impl Search {
         if ffa_opp && turn_start && brs == 1 {
             return self.cheap_child(depth, alpha, beta, mover, ply, brs);
         }
-        let mut depth = depth;
-        let in_check = turn_start && depth > 0 && self.p.in_check(mover);
-        if in_check {
-            depth += 1;
-        }
+        // An attacked king is not extended: under king capture it can stay attacked turn after
+        // turn, and each extension undid the depth (depth 4 never finished). It is only spared
+        // the pruning below.
+        let in_check = turn_start && depth > 0 && self.p.king_attacked(mover);
         if depth <= 0 {
             return self.qsearch(alpha, beta, mover, ply, 0, turn_start, brs, searched);
         }
@@ -818,7 +825,10 @@ impl Search {
     #[allow(clippy::too_many_arguments)]
     fn child(&mut self, depth: i32, alpha: i32, beta: i32, next: usize, ply: usize, flip: bool, brs: u8, full: bool) -> i32 {
         let run = |s: &mut Search, a: i32, b: i32| -> i32 {
-            if flip { -s.negamax(depth, -b, -a, next, ply + 1, true, brs, false) } else { s.negamax(depth, a, b, next, ply + 1, true, brs, false) }
+            s.turns += 1;
+            let v = if flip { -s.negamax(depth, -b, -a, next, ply + 1, true, brs, false) } else { s.negamax(depth, a, b, next, ply + 1, true, brs, false) };
+            s.turns -= 1;
+            v
         };
         if full {
             return run(self, alpha, beta);
@@ -882,11 +892,12 @@ impl Search {
         }
         if self.p.to_move() != mover {
             if !self.p.can_submit(mover) {
-                return -(MATE - ply as i32 - 1);
+                return -(MATE - self.dist(ply + 1));
             }
             let (next, u) = self.next_turn();
             let flip = self.side(next) != sd;
             let nb = self.brs_after(next, brs, searched);
+            self.turns += 1;
             let v = if self.p.over.is_some() {
                 self.terminal(sd, ply)
             } else if flip {
@@ -894,6 +905,7 @@ impl Search {
             } else {
                 self.qsearch(alpha, beta, next, ply + 1, qd + 1, true, nb, false)
             };
+            self.turns -= 1;
             self.p.undo(u);
             return v;
         }
@@ -930,27 +942,7 @@ impl Search {
         best
     }
 
-    /// King capture (`Pos::king_capture`) is searched by the check rule: a turn that leaves the
-    /// king to an opponent moving before the seat's next turn loses it, so the tree plays only
-    /// turns that don't, and a seat without one is out at once (mated, as the king is taken a
-    /// turn later). Only a seat with no such turn searches the king-capture turns.
     pub fn think(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)])) -> Thought {
-        if self.p.king_capture && self.p.over.is_none() {
-            let mover = self.p.to_move();
-            self.p.king_capture = false;
-            self.kc = true;
-            if self.p.find_legal_turn(mover, LEGAL_BUDGET) != Legal::None {
-                let t = self.think_rules(lim, info);
-                if !t.turn.is_empty() {
-                    self.p.king_capture = true;
-                    self.kc = false;
-                    return t;
-                }
-                self.tt.iter_mut().for_each(|e| *e = Tte::default());
-            }
-            self.p.king_capture = true;
-            self.kc = false;
-        }
         self.think_rules(lim, info)
     }
 
@@ -1029,7 +1021,7 @@ impl Search {
             best.score += shift;
             let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (if v.abs() < MATE_BOUND { *v + shift } else { *v }, self.pv_text(pv))).collect();
             info(d, self.nodes, t0.elapsed().as_millis() as u64, &text);
-            if self.stopped || (v.abs() >= MATE_BOUND && d >= MATE - v.abs() + 1) {
+            if self.stopped || (v.abs() >= MATE_BOUND && (MATE - v.abs()) % TURN < TURN - 1 && d >= (MATE - v.abs()) % TURN + 1) {
                 break;
             }
             if let Some(mt) = lim.movetime {
@@ -1515,18 +1507,19 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     };
     let mb = j.get("hashMb").int().unwrap_or(16).clamp(1, 1024) as usize;
     let mover = p.to_move();
+    let (alive, teams) = (p.alive, p.teams);
     let mut s = Search::new(p.clone(), mb);
     let mut last: Vec<Json> = Vec::new();
     let t = s.think(&lim, &mut |d, nodes, ms, lines| {
         let nps = if ms > 0 { nodes * 1000 / ms } else { 0 };
         let v = lines[0].0;
-        let arr = lines.iter().map(|(v, pv)| obj![("score", (*v).clamp(-MATE, MATE)), ("mate", mate_json(*v, pv)), ("pv", pv_turns(pv))]).collect();
+        let arr = lines.iter().map(|(v, pv)| obj![("score", (*v).clamp(-MATE, MATE)), ("mate", mate_json(*v, mover, alive, teams)), ("pv", pv_turns(pv))]).collect();
         last = arr;
         let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("lines", Json::Arr(last.clone()))];
         info(&format!("vinfo {}", o));
     });
     // The best line as played (a level below 8 may pick another), then the other lines of the last depth.
-    let mut lines = vec![obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, &t.pv)), ("pv", pv_turns(&t.pv))]];
+    let mut lines = vec![obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, mover, alive, teams)), ("pv", pv_turns(&t.pv))]];
     lines.extend(last.into_iter().skip(1));
     Ok(obj![
         ("turn", Json::Arr(t.turn.iter().map(super::four_api::step_json).collect())),
@@ -1539,14 +1532,27 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     ])
 }
 
-/// A won or lost game's score as the turns its line plays to the end (each player's turn is one;
-/// the score's own distance counts steps, two or more a turn), signed for the side to move (the
-/// analysis board shows it as #N); null for any other score.
-fn mate_json(v: i32, pv: &[String]) -> Json {
+/// A won or lost game's score as #N: the winning side's turns to the king's capture, the
+/// capturing turn included (Blue's bishop that leaves a king to be taken by Green next is #2: the
+/// bishop, then Green; by Blue itself a round later, #3). The score counts the turns played
+/// before the capture (`TURN` each); seats move in order from `mover`, skipping the dead. The
+/// winners: the side to move's team (Teams) or itself (free-for-all) for a won score, the others
+/// for a lost one. Signed for the side to move; null for any other score.
+fn mate_json(v: i32, mover: usize, alive: [bool; 4], teams: bool) -> Json {
     if v.abs() < MATE_BOUND {
         return Json::Null;
     }
-    let n = (pv.iter().filter(|s| s.as_str() == "submit" || s.as_str() == "cheap").count() as i32).max(1);
+    let turns = (MATE - v.abs()) / TURN;
+    let ours = |s: usize| if teams { TEAM[s] == TEAM[mover] } else { s == mover };
+    let mut n = 0;
+    let mut s = mover;
+    for _ in 0..=turns {
+        if ours(s) == (v > 0) {
+            n += 1;
+        }
+        s = (1..=4).map(|k| (s + k) % 4).find(|&x| alive[x]).unwrap_or(s);
+    }
+    let n = n.max(1);
     Json::from(if v > 0 { n } else { -n })
 }
 
