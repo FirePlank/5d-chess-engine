@@ -62,8 +62,9 @@ fn board_diff(a: &Board, b: &Board) -> Bitboard {
 pub const INF: i32 = 32000;
 const MAX_PLY: usize = 128;
 
-/// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on there
-/// is no cap: a late action is reduced, never left out, where it can still matter.
+/// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
+/// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
+/// them no longer goes through tens of thousands of actions.
 const LMP: [usize; 5] = [0, 20, 32, 44, 56];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 4;
@@ -4110,7 +4111,7 @@ impl AlphaBeta {
         let (mut best_proven, mut all_proven) = (false, true);
         self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
-            let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
+            let base = LMP.get(depth.max(0) as usize).copied().unwrap_or_else(|| LMP[LMP.len() - 1] << (depth as usize + 1 - LMP.len()).min(32));
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             if pv { base * PV_CAP_MULT } else { base }
