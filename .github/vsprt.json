@@ -1,10 +1,10 @@
 {
-  "name": "four_teams_tempo",
-  "old": "daf3f72",
+  "name": "four_develop",
+  "old": "796fdec",
   "pairs": 1200,
   "shards": 30,
   "movetime": 500,
-  "variants": "teams",
+  "variants": "ffa",
   "max_seconds": 4980,
   "seed_base": 0,
   "vopen": 2
