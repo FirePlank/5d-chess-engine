@@ -121,8 +121,8 @@ const HANG_BEFORE: i32 = 120;
 const HANG_AFTER: i32 = 0;
 const RFP_MARGIN: i32 = 150;
 /// King capture: a seat whose king an opponent takes off the present before it can move there
-/// (`Pos::doomed`), all but out: the seat can only delay it with travels moving the present back,
-/// past what the search sees.
+/// (`Pos::doomed`), all but out. The check rule the search plays by passes only the present's
+/// boards, so it sees no mate there; the seat only delays it with travels moving the present back.
 const DOOMED: i32 = 10000;
 /// The parameters Kairos plays with (Params::parse).
 /// Measured with `ktools v4match` (50 ms a turn) against the first version ("old"): Teams
@@ -261,6 +261,10 @@ pub struct Search {
     excluded: Vec<Move>,
     /// Turns played from the root on the line searched (mate scores count them).
     turns: u32,
+    /// The check rule's view of king capture (`Pos::safe`) for this search (`think`).
+    view: bool,
+    /// Seats on the line searched that had no turn the check rule allows: they play every turn.
+    free: u8,
 }
 
 impl Search {
@@ -284,6 +288,8 @@ impl Search {
             skill_tred: 0,
             excluded: Vec::new(),
             turns: 0,
+            view: false,
+            free: 0,
         }
     }
 
@@ -510,7 +516,7 @@ impl Search {
         let tl = w.timeline;
         for (s, v) in sc.iter_mut().enumerate() {
             *v = *v / div - tl * own[s] * self.understanding / 100;
-            if p.alive[s] && p.doomed(s) != 0 {
+            if p.safe && p.alive[s] && p.doomed(s) != 0 {
                 *v -= DOOMED;
             }
         }
@@ -566,7 +572,7 @@ impl Search {
     // ------------------------------------------------------------------ the tree
 
     fn key(&self, mover: usize, brs: u8) -> u64 {
-        let mut k = self.p.hash ^ mix(mover as u64 + 11) ^ mix(0xb7 + brs as u64);
+        let mut k = self.p.hash ^ mix(mover as u64 + 11) ^ mix(0xb7 + brs as u64) ^ mix(0x5afe + self.free as u64);
         if !self.p.teams {
             for s in 0..4 {
                 k ^= mix(((s as u64) << 32) ^ (self.p.points[s] as u64) ^ 0x9071);
@@ -668,8 +674,19 @@ impl Search {
         true
     }
 
+    /// `negamax_at` with the check rule's view set for `mover` (`view`, not a seat in `free`) and
+    /// the caller's restored after: each node searches by its own mover's view.
     #[allow(clippy::too_many_arguments)]
-    fn negamax(&mut self, depth: i32, mut alpha: i32, beta: i32, mover: usize, ply: usize, turn_start: bool, brs: u8, searched: bool) -> i32 {
+    fn negamax(&mut self, depth: i32, alpha: i32, beta: i32, mover: usize, ply: usize, turn_start: bool, brs: u8, searched: bool) -> i32 {
+        let was = self.p.safe;
+        self.p.safe = self.view && self.free >> mover & 1 == 0;
+        let v = self.negamax_at(depth, alpha, beta, mover, ply, turn_start, brs, searched);
+        self.p.safe = was;
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn negamax_at(&mut self, depth: i32, mut alpha: i32, beta: i32, mover: usize, ply: usize, turn_start: bool, brs: u8, searched: bool) -> i32 {
         self.nodes += 1;
         self.check_time();
         if self.stopped {
@@ -691,10 +708,11 @@ impl Search {
         if ffa_opp && turn_start && brs == 1 {
             return self.cheap_child(depth, alpha, beta, mover, ply, brs);
         }
-        // An attacked king is not extended: under king capture it can stay attacked turn after
-        // turn, and each extension undid the depth (depth 4 never finished). It is only spared
-        // the pruning below.
-        let in_check = turn_start && depth > 0 && self.p.king_attacked(mover);
+        let mut depth = depth;
+        let in_check = turn_start && depth > 0 && self.p.in_check(mover);
+        if in_check {
+            depth += 1;
+        }
         if depth <= 0 {
             return self.qsearch(alpha, beta, mover, ply, 0, turn_start, brs, searched);
         }
@@ -859,6 +877,22 @@ impl Search {
     /// goes on with the next living seat (or ends).
     fn stuck_child(&mut self, depth: i32, alpha: i32, beta: i32, mover: usize, ply: usize, brs: u8) -> i32 {
         let sd = self.side(mover);
+        // By the check rule (`safe`) every turn of this seat leaves a royal to be taken: it plays
+        // its turns as the rules allow (all of them) and the opponents take what they can, so
+        // its best defence and the capture itself are searched (the mate counts to there). Only
+        // a seat with no move at all is stuck (stalemate).
+        if self.p.safe && self.free >> mover & 1 == 0 {
+            self.p.safe = false;
+            let mut path = Vec::new();
+            let any = self.p.find_turn(mover, LEGAL_BUDGET, None, &mut path) != Legal::None;
+            self.p.safe = true;
+            if any {
+                self.free |= 1 << mover;
+                let v = self.negamax(depth, alpha, beta, mover, ply, true, brs, false);
+                self.free &= !(1 << mover);
+                return v;
+            }
+        }
         let u = self.p.stuck(mover);
         let v = if self.p.over.is_some() {
             self.terminal(sd, ply)
@@ -875,8 +909,19 @@ impl Search {
     }
 
     /// Captures until quiet (a static value stands for the quiet rest of a turn).
+    /// `qsearch_at` with the check rule's view set for `mover` (`view`, not a seat in `free`) and
+    /// the caller's restored after: each node searches by its own mover's view.
     #[allow(clippy::too_many_arguments)]
-    fn qsearch(&mut self, mut alpha: i32, beta: i32, mover: usize, ply: usize, qd: u32, turn_start: bool, brs: u8, searched: bool) -> i32 {
+    fn qsearch(&mut self, alpha: i32, beta: i32, mover: usize, ply: usize, qd: u32, turn_start: bool, brs: u8, searched: bool) -> i32 {
+        let was = self.p.safe;
+        self.p.safe = self.view && self.free >> mover & 1 == 0;
+        let v = self.qsearch_at(alpha, beta, mover, ply, qd, turn_start, brs, searched);
+        self.p.safe = was;
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn qsearch_at(&mut self, mut alpha: i32, beta: i32, mover: usize, ply: usize, qd: u32, turn_start: bool, brs: u8, searched: bool) -> i32 {
         self.nodes += 1;
         self.check_time();
         if self.stopped {
@@ -942,7 +987,31 @@ impl Search {
         best
     }
 
+    /// The search looks at king capture by the check rule (`Pos::safe`): a turn that leaves a
+    /// royal to an opponent moving before the seat's next turn is not played, and a seat without
+    /// another loses its king to the first opponent that can take it (that many turns on: the
+    /// mate's distance counts to the capture). Far fewer turns to search (+85.5 +- 10.9 Elo,
+    /// Teams +168, four_kc_checkrule). Only a root seat without such a turn searches every turn.
     pub fn think(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)])) -> Thought {
+        if self.p.over.is_none() {
+            let mover = self.p.to_move();
+            self.view = true;
+            self.p.safe = true;
+            // Timed: with hundreds of timelines the untimed check ran 21 s and still did not know.
+            let limit = lim.movetime.map_or(Duration::from_secs(1), |d| d / 4).max(Duration::from_millis(20));
+            let mut path = Vec::new();
+            if self.p.find_turn(mover, LEGAL_BUDGET, Some(Instant::now() + limit), &mut path) != Legal::None {
+                let t = self.think_rules(lim, info);
+                if !t.turn.is_empty() {
+                    self.view = false;
+                    self.p.safe = false;
+                    return t;
+                }
+                self.tt.iter_mut().for_each(|e| *e = Tte::default());
+            }
+            self.view = false;
+            self.p.safe = false;
+        }
         self.think_rules(lim, info)
     }
 
