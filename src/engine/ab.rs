@@ -899,9 +899,6 @@ pub struct AlphaBeta {
     prev_root_check: bool,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
-    /// The boards the action leading to each ply moved on (1 after a null move; see the
-    /// reverse futility margin).
-    parent_boards: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
     sing_exts: Vec<u8>,
     skill_level: u8,
@@ -1457,7 +1454,6 @@ impl AlphaBeta {
             prev_move_score: None,
             prev_root_check: false,
             sac_exts: vec![0; MAX_PLY + 2],
-            parent_boards: vec![1; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
             sac_bot: false,
@@ -3833,7 +3829,6 @@ impl AlphaBeta {
             && self.in_check(child)) as u8;
         self.sac_exts[ply + 1] = base + ext;
         self.sing_exts[ply + 1] = self.sing_exts[ply];
-        self.parent_boards[ply + 1] = act.len().clamp(1, 255) as u8;
         ext as i32
     }
 
@@ -3988,12 +3983,7 @@ impl AlphaBeta {
                 // (in fractions of a ply, by HIST_LMR_DIV as in late-move reductions).
                 let ps = if ply > 0 { self.parent_stat[ply].clamp(-HIST_LMR_DIV, 2 * HIST_LMR_DIV) } else { 0 };
                 let plies = ((depth - improving as i32) * HIST_LMR_DIV + ps).max(0);
-                // The opponent's action moved on `kb` boards: its static evaluation here misses
-                // what it set up on each of them, and the opponent picked it among a number of
-                // actions growing exponentially with them (the last mover's selection bias). A
-                // sixth more margin per board past the first (exactly main on one board).
-                let kb = self.parent_boards[ply] as i32;
-                if e - RFP_MARGIN * plies / HIST_LMR_DIV * tl * (kb + 5) / 18 / (1 + fresh as i32) >= beta {
+                if e - RFP_MARGIN * plies / HIST_LMR_DIV * tl / 3 / (1 + fresh as i32) >= beta {
                     return e;
                 }
             }
@@ -4024,7 +4014,6 @@ impl AlphaBeta {
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
                 self.sac_exts[ply + 1] = self.sac_exts[ply];
-                self.parent_boards[ply + 1] = 1;
                 let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
                 self.null_child = null_child;
                 // The refutation's captures: the pieces the opponent threatens (ordering below).
@@ -4055,7 +4044,6 @@ impl AlphaBeta {
                     self.prev_keys[ply] = remembered_key(s, &ta);
                     self.note_prior(s, &ta, ply, self.prev_keys[ply] != NO_KEY);
                     if let Some(mark) = Self::make_checked(s, &ta) {
-                        self.parent_boards[ply + 1] = ta.len().clamp(1, 255) as u8;
                         let v = -self.negamax(s, depth - 4, ply + 1, -pb, -pb + 1, false);
                         s.unmake(mark);
                         if self.aborted {
