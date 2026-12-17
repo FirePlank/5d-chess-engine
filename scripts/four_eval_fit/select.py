@@ -12,6 +12,9 @@ games = a[:, 0].astype(int)
 base = MODELS[__import__("os").environ.get("BASE", "base")] + ([] if teams else ["pts", "alive"])
 cands = ["mob", "attsq", "devel", "center", "doubled", "isolated", "pfar", "krank", "escape", "attw", "checks",
          "mat_x_tot", "cover_x_tot", "matsq", "boards", "tl_inact", "z_by1", "z_by2", "z_by3", "k_by1", "k_by2", "k_by3", "threat", "enem", "nc", "zatt", "tomove", "k_before", "k_after", "z_before", "z_after", "k_mover", "z_mover"]
+cands += ["KB", "KA", "ZB", "ZA", "ZM", "KBn", "KAn", "KMn", "KBn1", "pzone", "ozone", "mated", "mated_b", "kboards", "thr_next",
+          "zthr_next", "coord", "mat_x_tot2", "hang_all", "hang_imm", "hang_urg", "hang_after", "mob_x_tot", "kingatt", "zcol", "nc2", "padv", "minc"]
+cands = [c for c in dict.fromkeys(cands) if c in F]
 if not teams:
     cands += ["checks2"]
 cands = [c for c in cands if c not in base]
