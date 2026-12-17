@@ -10,7 +10,7 @@ import torch
 
 torch.set_num_threads(2)
 
-NF = 48
+NF = int(os.environ.get("NF", "56"))  # 48 before round 3
 NC = 4 + 4 * NF + 4 + 4 + 1
 VAL = np.array([100, 300, 330, 500, 950])
 
@@ -84,15 +84,41 @@ def features(a, X, teams):
     tot = X[..., 45].sum(1, keepdims=True) / 100
     F["mat_x_tot"] = F["mat"] * tot
     F["cover_x_tot"] = F["cover"] * tot
-    # The eval as it stands (centipawns, seat_terms + FFA points), the scale for corrections.
-    cur = (X[..., 0:5] @ VAL + X[..., 5] * 6 + X[..., 6] + X[..., 7] * 100 - X[..., 8] * 12 - X[..., 9] * 15
-           - X[..., 17] * 80 - X[..., 19] * 500)
+    # The eval as it stands (centipawns, bcdea34: seat_terms + FFA points), the scale for the fit.
+    m0 = X[..., 0:5] @ VAL + X[..., 5] * 6 + X[..., 6]
     if teams:
-        cur = cur - 400 * X[..., 13]
+        cur = m0 + 100 * X[..., 7] - 12 * X[..., 8] - 15 * X[..., 9] - 500 * X[..., 19] - 80 * X[..., 17] - 400 * X[..., 13]
     else:
-        cur = cur - 100 * (1.5 * X[..., 20] + 2.5 * X[..., 21] + 0.4 * X[..., 22]) - 200 * X[..., 13]
+        cur = (m0 + 140 * X[..., 7] - 1500 * kb - 500 * F["k_mover"] - 200 * F["KA"] - 50 * zb - 10 * F["ZM"] - 50 * F["ZA"]
+               + 100 * X[..., 16] - 80 * X[..., 43] - 100 * X[..., 13] - 100 * (1.5 * X[..., 20] + 2.5 * X[..., 21] + 0.4 * X[..., 22]))
         cur = cur * al + 40 * X[..., 14]
     F["cur"] = cur / 100
+    if X.shape[-1] > 48:
+        # Round 3 (king capture): counted over active boards, not averaged.
+        kbn = sum(X[..., 47 + k] * (order + k >= 4) for k in (1, 2, 3))
+        kan = sum(X[..., 47 + k] * (order + k < 4) for k in (1, 2, 3))
+        F["KBn"] = kbn * al
+        F["KAn"] = kan * (order > 0) * al
+        F["KMn"] = X[..., 42] * (order == 0) * al
+        F["KBn1"] = np.minimum(kbn, 1) * al
+        F["pzone"] = X[..., 51] * al
+        F["ozone"] = X[..., 52] * al
+        F["mated"] = X[..., 53] * al
+        F["kboards"] = X[..., 54] * al
+        F["mated_b"] = X[..., 53] * (order > 0) * al
+    # Threats against the next seat's king (s attacks seat s+1's king / zone: s = (s+1)+3).
+    F["thr_next"] = np.roll(X[..., 36], -1, axis=1) * al
+    F["zthr_next"] = np.roll(X[..., 33], -1, axis=1) * al
+    # Partner coordination (Teams): an opponent's zone attacked by both partners (product).
+    co = np.zeros(X.shape[:2])
+    for s in range(4):
+        for t in range(4):
+            if (t - s) % 2 == 1:
+                co[:, s] += X[:, t, 30 + (s - t) % 4] * X[:, t, 30 + (s + 2 - t) % 4]
+    F["coord"] = co * al
+    F["mat_x_tot2"] = F["mat"] * (tot - tot.mean())
+    F["hang_all"] = (X[..., 20] + X[..., 21] + X[..., 22]) * al
+    F["mob_x_tot"] = F["attsq"] * tot
     if not teams:
         F["pts"] = X[..., 14]
         F["alive"] = al
@@ -157,6 +183,9 @@ def cv(G, res, mover, games, teams, k=5):
 MODELS = {
     "ord2": ["mat", "padv", "minc", "cover", "KB", "KA", "k_mover", "ZB", "ZA", "ZM", "tl", "hang_imm", "hang_urg", "hang_after", "attsq"],
     "ord": ["mat", "padv", "minc", "cover", "enem", "nc2", "KB", "KA", "k_mover", "ZB", "ZA", "ZM", "tl", "hang_imm", "hang_urg", "hang_after"],
+    # Round 3 bases: the eval's terms as they stand (bcdea34).
+    "ffa_cur": ["mat", "padv", "minc", "cover", "KB", "k_mover", "KA", "ZB", "ZM", "ZA", "attsq", "escape", "tl", "hang_imm", "hang_urg", "hang_after"],
+    "teams_cur": ["mat", "padv", "minc", "cover", "enem", "nc2", "kingatt", "zcol", "tl"],
     "base": ["mat", "padv", "minc", "cover", "enem", "nc2", "zcol", "kingatt", "tl", "hang_imm", "hang_urg", "hang_after"],
 }
 

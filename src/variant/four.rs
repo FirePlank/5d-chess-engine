@@ -2,8 +2,8 @@
 //! 4-player chess cross (14x14 without its 3x3 corners), free-for-all with points or Teams
 //! (Red + Yellow against Blue + Green). Mirrors the site's variant core
 //! (static/js/variants/core/rules.js) function by function for this ruleset, with the current
-//! rules: king capture (`Pos::king_capture`; the site's earlier games: check 'all', no opponent
-//! may be able to take your king before your next turn), each
+//! rules: king capture (no check: a turn may leave a king to be taken, and a taken king puts its
+//! player out; the search may look at a position by the check rule, `Pos::safe`), each
 //! seat's own timeline count in free-for-all, eliminated seats passing every board, royals lost
 //! anywhere counting at once, mates credited to the latest checking mover.
 //!
@@ -70,7 +70,6 @@ pub const TEAM: [usize; 4] = [0, 1, 0, 1];
 /// FFA points per captured kind (a promoted queen: 1).
 pub const VALUES: [i32; 7] = [0, 1, 3, 5, 5, 9, 20];
 pub const KING_POINTS: i32 = 20;
-pub const MATE_POINTS: i32 = 20;
 pub const STALEMATE_POINTS: i32 = 20;
 pub const MULTI_CHECK: [i32; 4] = [0, 0, 5, 20];
 
@@ -260,9 +259,10 @@ pub struct Pos {
     pub lmax: i32,
     /// Teams (Red + Yellow, Blue + Green); else free-for-all with points.
     pub teams: bool,
-    /// King capture (the site's games from kingCaptureFrom): no check rule. Nothing is a check, a
-    /// turn may leave a king to be taken, and a taken king puts its player out (as any royal).
-    pub king_capture: bool,
+    /// The search's view (never the rules, which are king capture): a turn may not leave a royal
+    /// to an opponent moving before the seat's next turn, and a seat without another turn is lost
+    /// (its king is taken: `capture_delay` turns later). Off: every turn is legal.
+    pub safe: bool,
     pub alive: [bool; 4],
     pub points: [i32; 4],
     pub out_order: [u8; 4],
@@ -317,9 +317,7 @@ impl Pos {
             b.sq[idx(12, 3 + i as i32)] = piece(P, 3);
         }
         // The current rules: king capture (self-play, matches and tools start new games).
-        let mut p = Pos::new(teams, vec![(0, 0, -1, vec![b])]);
-        p.king_capture = true;
-        p
+        Pos::new(teams, vec![(0, 0, -1, vec![b])])
     }
 
     pub fn new(teams: bool, lines: Vec<(i32, i32, i8, Vec<Board>)>) -> Pos {
@@ -328,7 +326,7 @@ impl Pos {
             lmin: i32::MAX,
             lmax: i32::MIN,
             teams,
-            king_capture: false,
+            safe: false,
             alive: [true; 4],
             points: [0; 4],
             out_order: [0; 4],
@@ -628,7 +626,7 @@ impl Pos {
         }
     }
 
-    /// Castling along the back line (the core's `castles`, with its attacked-squares test).
+    /// Castling along the back line (the core's `castles`; king capture tests no attacked squares).
     #[allow(clippy::too_many_arguments)]
     fn castles(&self, b: &Board, l: i32, v: i32, x: i32, y: i32, s: usize, out: &mut Vec<Move>) {
         let along_x = FWD[s].0 == 0;
@@ -653,32 +651,10 @@ impl Pos {
             if rook == 0 || kind(rook) != R || seat(rook) != s || moved(rook) {
                 continue;
             }
-            let safe = (0..=2).all(|j| {
-                let (sx, sy) = if along_x { (x + d * j, y) } else { (x, y + d * j) };
-                !self.square_attacked(b, sx, sy, s)
-            });
-            if !safe {
-                continue;
-            }
             let (kx, ky) = if along_x { (x + 2 * d, y) } else { (x, y + 2 * d) };
             let (tx, ty) = if along_x { (x + d, y) } else { (x, y + d) };
             out.push(Move { fl: l, fv: v, fs: idx(x, y) as u8, tl: l, tv: v, ts: idx(kx, ky) as u8, cap: 0, rook_from: idx(rx, ry) as u8, rook_to: idx(tx, ty) as u8 });
         }
-    }
-
-    /// Whether (x, y) of board `b` is attacked on that board by a living opponent of `s`.
-    pub fn square_attacked(&self, b: &Board, x: i32, y: i32, s: usize) -> bool {
-        for i in 0..N {
-            let pc = b.sq[i];
-            if pc == 0 || !self.alive[seat(pc)] || !self.capturable(seat(pc), piece(K, s)) {
-                continue;
-            }
-            let (px, py) = xy(i);
-            if attacks_on_board(b, pc, px, py, x, y) {
-                return true;
-            }
-        }
-        false
     }
 
     /// Every move of `s` from its latest boards that `keep` accepts.
@@ -687,6 +663,10 @@ impl Pos {
             return;
         }
         let mut buf = Vec::new();
+        // Timelines are kept from -LOFF to LOFF - 1: past that a seat's branches are not made (a
+        // game near the limit has hundreds of timelines; the search crashed making one more).
+        let nl = if SIDE[s] > 0 { self.lmax + 1 } else { self.lmin - 1 };
+        let can_branch = (-LOFF..LOFF).contains(&nl);
         for l in self.lmin..=self.lmax {
             let Some(line) = self.line(l) else { continue };
             let e = line.end();
@@ -702,7 +682,7 @@ impl Pos {
                 buf.clear();
                 self.piece_moves(l, e, i, false, &mut buf);
                 for m in buf.iter() {
-                    if keep(self, m) {
+                    if (can_branch || m.same_board() || self.line_end(m.tl) == m.tv) && keep(self, m) {
                         out.push(*m);
                     }
                 }
@@ -1063,7 +1043,7 @@ impl Pos {
 
     /// As `next_captures`, also listing every royal capture's (from, to) timelines in `spans`.
     fn next_captures_into(&mut self, seat: usize, all: bool, mut spans: Option<&mut Vec<(i32, i32)>>) -> u8 {
-        if self.over.is_some() || self.king_capture {
+        if self.over.is_some() || !self.safe {
             return 0;
         }
         let mut us = Vec::new();
@@ -1136,6 +1116,63 @@ impl Pos {
         }
     }
 
+    /// The opponents that will take a king of `x` on a timeline off the present (its latest
+    /// board ahead of the present, or inactive), moving there before `x` or its partner can,
+    /// from the board's owner on (an inactive board waits for its owner: only the owner's own).
+    /// The check rule passes only the present's boards: a king left on such a board, or a
+    /// travel that moves the present back away from it, only delays the capture. As bits; the
+    /// board's own attacks (the boards passed on are its copies).
+    pub fn doomed(&self, x: usize) -> u8 {
+        let mut found = 0u8;
+        if self.over.is_some() {
+            return 0;
+        }
+        let pv = self.present_v();
+        for l in self.lmin..=self.lmax {
+            let Some(line) = self.line(l) else { continue };
+            let bd = line.last();
+            let ks = bd.kings[x];
+            if ks == NO_SQ {
+                continue;
+            }
+            let e = line.end();
+            let active = self.is_active(l);
+            if e == pv && active {
+                continue;
+            }
+            let b = seat_of(e);
+            let mut seats = 0u8;
+            for k in 0..SEATS {
+                let a = (b + k) % SEATS;
+                if a == x || (k > 0 && !active) || (self.alive[a] && self.partners(a, x)) {
+                    break;
+                }
+                if self.alive[a] {
+                    seats |= 1 << a;
+                }
+            }
+            if seats & !found == 0 {
+                continue;
+            }
+            for i in 0..N {
+                let pc = bd.sq[i];
+                if pc == 0 || seats >> seat(pc) & 1 == 0 || found >> seat(pc) & 1 != 0 {
+                    continue;
+                }
+                let (px, py) = xy(i);
+                let hit = |k: usize| {
+                    let (kx, ky) = xy(k);
+                    attacks_on_board(bd, pc, px, py, kx, ky)
+                };
+                let takes = if ks < MANY_KINGS { hit(ks as usize) } else { (0..N).any(|k| bd.sq[k] != 0 && kind(bd.sq[k]) == K && seat(bd.sq[k]) == x && hit(k)) };
+                if takes {
+                    found |= 1 << seat(pc);
+                }
+            }
+        }
+        found
+    }
+
     /// Whether `seat` is in check at its turn's start (if it passed, an opponent could take a royal).
     pub fn in_check(&mut self, seat: usize) -> bool {
         let mut u = self.undo_rec();
@@ -1143,21 +1180,6 @@ impl Pos {
         let r = self.next_captures(seat, false) != 0;
         self.undo(u);
         r
-    }
-
-    /// Who checkmated `seat`: of the opponents checking its king, the latest to move.
-    fn mate_credit(&mut self, seat: usize) -> usize {
-        let mut u = self.undo_rec();
-        self.pass_present(&mut u);
-        let by = self.next_captures(seat, true);
-        self.undo(u);
-        for k in 1..SEATS {
-            let a = (seat + SEATS - k) % SEATS;
-            if by >> a & 1 != 0 {
-                return a;
-            }
-        }
-        (seat + 1) % SEATS
     }
 
     /// Whether the turn so far (in which `s` moves) may be submitted.
@@ -1193,7 +1215,7 @@ impl Pos {
             self.seat_moves(seat, &mut ms, |p, m| m.cap != 0 && kind(m.cap) == K && p.alive[seat_of_piece(m.cap)]);
             !ms.is_empty()
         };
-        let cut_ok = !self.king_capture && !can_kill && self.alive[next_seat] && !self.partners(seat, next_seat);
+        let cut_ok = self.safe && !can_kill && self.alive[next_seat] && !self.partners(seat, next_seat);
         let all_checks = cut_ok && self.over.is_none() && self.in_check(seat);
         let mut cx = Cx { seat, next_seat, can_kill, cut_ok, all_checks, budget: budget.min(QUICK_BUDGET), deadline, nodes: 0 };
         if cut_ok {
@@ -1274,7 +1296,7 @@ impl Pos {
             return Err(());
         }
         let branches = self.line_count() != lines;
-        let cut = !self.king_capture && !branches && self.over.is_none() && self.royal_capture(cx.next_seat, cx.seat);
+        let cut = self.safe && !branches && self.over.is_none() && self.royal_capture(cx.next_seat, cx.seat);
         Ok((u, branches, cut))
     }
 
@@ -1773,25 +1795,16 @@ impl Pos {
         us
     }
 
-    /// The end of a seat without a legal turn: checkmate (out, its mater scores) or stalemate (out
-    /// with 20 points; in Teams the game is drawn).
+    /// The end of a seat without a legal turn (no move at all: king capture has no checkmate):
+    /// out with 20 points, or in Teams a draw (the core's `noLegalTurn` without a check). The
+    /// search's check-rule view (`safe`) never ends a seat here: it searches its every turn.
     pub fn no_legal_turn(&mut self, s: usize) {
-        if self.in_check(s) {
-            let by = self.mate_credit(s);
-            self.eliminate(s);
-            if self.teams {
-                self.end_teams(Some(TEAM[by]));
-                return;
-            }
-            self.points[by] += MATE_POINTS;
-        } else {
-            self.eliminate(s);
-            if self.teams {
-                self.over = Some(Over { winners: 0, draw: true });
-                return;
-            }
-            self.points[s] += STALEMATE_POINTS;
+        self.eliminate(s);
+        if self.teams {
+            self.over = Some(Over { winners: 0, draw: true });
+            return;
         }
+        self.points[s] += STALEMATE_POINTS;
         self.check_last_standing();
     }
 

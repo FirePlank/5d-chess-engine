@@ -29,7 +29,10 @@ use std::time::{Duration, Instant};
 
 pub const MATE: i32 = 30000;
 pub const INF: i32 = 31000;
-const MATE_BOUND: i32 = MATE - 1000;
+const MATE_BOUND: i32 = MATE - 4000;
+/// A won or lost game's distance in a mate score: whole turns (`TURN` each) before the steps of
+/// the last one, so a shorter mate is one in fewer turns and the turns are read back for #N.
+const TURN: i32 = 32;
 /// A partial turn that cannot be completed.
 const NONE: i32 = -32000;
 const MAXPLY: usize = 160;
@@ -58,6 +61,26 @@ const POINT_CP: i32 = 40;
 // mobility 14, open 120) with smaller
 // hanging terms 50/120/0 -3 +- 30 (500 ms). These against round 1: FFA +19.3 +- 17.3 Elo
 // (171 pairs at 500 ms; Teams plays the same games as before at fixed nodes).
+// Round 3 (2026-12-17, king capture; 1100 FFA games and 1597 Teams games of `ktools v4data` at
+// 1500 nodes, 1 s, 100 turns, fit2.py / select.py on top of the eval's terms): a king standing
+// a rank up from its back rank costs FFA 1.3 / Teams 0.76 logit (the best new term in both),
+// a Teams king attacked by the seat just before it 0.85; FFA king attacks fit at about 4x the
+// eval (before 7.1, the mover 1.7, after 1.5 logit, 1 logit ~ 950 cp of the eval), hanging
+// pieces at about half and material at 0.2 of it. Teams: king rank 400 + previous seat 400
+// +102.5 +- 36.7 Elo (150 pairs, 500 ms), 800/800 +92.5 +- 36.9, + king_before 1000 -4.6 +- 28.8,
+// the full fit (also threats, mobility, own hanging pieces) -6.9 +- 35.0. FFA: king rank 600
+// +27.9 +- 16.5 (150 pairs), with the larger king / smaller hanging terms below +32 over the
+// base and +22.0 +- 18.9 over rank alone (150 pairs each, vs bcdea34). All against 62b8cad
+// (doomed kings), `vsprt ffa,teams` 300 pairs at 500 ms: +23.2 +- 19.1 Elo (FFA +6.9 +- 16.0,
+// Teams +39.5 +- 34.9, 150 pairs each). Partner coordination, elimination proximity (attacked on
+// several boards, no flight square), threats on the next seat's king and Teams material by
+// phase gained < 0.0003 held-out loss each and are not in the eval.
+// Opening (2026-12-17): FFA seats pushed their edge pawns (next to the rooks) first. The open
+// term charged 110 for any central pawn step in front of the king and for moving the queen or
+// the bishop beside it (their square, empty, was "open"); no term rewarded development. Open
+// squares with an own pawn one step ahead no longer count, and a moved knight or bishop gets
+// 30 (FFA; Teams 30 measured -4.6 +- 34.8, 150 pairs; FFA 60 -9.7 +- 17.5): FFA +13.7 +- 11.6
+// Elo (300 pairs at 500 ms vs daf3f72); knights come out first.
 /// King safety and mobility (centipawns), Teams and free-for-all.
 struct KingW {
     /// Per own piece next to the king (at most 4).
@@ -77,19 +100,30 @@ struct KingW {
     zone_after: i32,
     /// Per square a seat attacks on an active board.
     mobility: i32,
-    /// Per square next to the king that no own piece holds and no opponent attacks (in the open).
+    /// Per square next to the king that no own piece holds and no opponent attacks (in the open),
+    /// unless an own pawn stands one step ahead of it (a pawn pushed one step still shelters).
     open: i32,
     /// Per timeline of its own (active).
     timeline: i32,
+    /// Per rank the king stands from its back rank.
+    rank: i32,
+    /// The king's square attacked by the seat just before it in the seats' order (s+3).
+    king_prev: i32,
+    /// Per knight or bishop moved from its square (developed).
+    develop: i32,
 }
-const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400 };
-const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 1500, king_mover: 500, king_after: 200, zone_before: 50, zone_mover: 10, zone_after: 50, mobility: 10, open: 80, timeline: 100 };
+const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400, rank: 400, king_prev: 400, develop: 0 };
+const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 3000, king_mover: 1000, king_after: 700, zone_before: 100, zone_mover: 30, zone_after: 70, mobility: 10, open: 110, timeline: 50, rank: 600, king_prev: 0, develop: 30 };
 /// FFA hanging pieces, percent of the value at hang=50: the board's owner attacks it, another
 /// attacker moves before its owner, its owner moves first.
-const HANG_NOW: i32 = 150;
-const HANG_BEFORE: i32 = 250;
-const HANG_AFTER: i32 = 40;
+const HANG_NOW: i32 = 60;
+const HANG_BEFORE: i32 = 120;
+const HANG_AFTER: i32 = 0;
 const RFP_MARGIN: i32 = 150;
+/// King capture: a seat whose king an opponent takes off the present before it can move there
+/// (`Pos::doomed`), all but out. The check rule the search plays by passes only the present's
+/// boards, so it sees no mate there; the seat only delays it with travels moving the present back.
+const DOOMED: i32 = 10000;
 /// The parameters Kairos plays with (Params::parse).
 /// Measured with `ktools v4match` (50 ms a turn) against the first version ("old"): Teams
 /// 0.89 of the points (tl=400,avg,tlast,tred=2), free-for-all 0.71 of the placement points with
@@ -225,6 +259,12 @@ pub struct Search {
     understanding: i32,
     skill_tred: i32,
     excluded: Vec<Move>,
+    /// Turns played from the root on the line searched (mate scores count them).
+    turns: u32,
+    /// The check rule's view of king capture (`Pos::safe`) for this search (`think`).
+    view: bool,
+    /// Seats on the line searched that had no turn the check rule allows: they play every turn.
+    free: u8,
 }
 
 impl Search {
@@ -247,6 +287,9 @@ impl Search {
             understanding: 100,
             skill_tred: 0,
             excluded: Vec::new(),
+            turns: 0,
+            view: false,
+            free: 0,
         }
     }
 
@@ -314,6 +357,9 @@ impl Search {
                     // Out of the corner arms: towards the centre.
                     let (x, y) = xy(i);
                     v += 12 - ((2 * x - 13).abs() + (2 * y - 13).abs()) / 2;
+                    if moved(c) {
+                        v += w.develop;
+                    }
                 }
                 side[s] += v;
             }
@@ -326,6 +372,13 @@ impl Search {
                     continue;
                 }
                 let (kx, ky) = xy(ks as usize);
+                let rank = match s {
+                    0 => ky,
+                    1 => kx,
+                    2 => 13 - ky,
+                    _ => 13 - kx,
+                };
+                side[s] -= rank * w.rank;
                 let mut cover = 0;
                 let mut enemies = 0;
                 let mut colors = 0u8;
@@ -397,11 +450,20 @@ impl Search {
                                 if q != 0 && (seat(q) == s || p.partners(s, seat(q))) {
                                     continue;
                                 }
+                                let (fx, fy) = FWD[s];
+                                let (ax, ay) = (kx + dx + fx, ky + dy + fy);
+                                if q == 0 && on_xy(ax, ay) && b.sq[idx(ax, ay)] & 0x1f == piece(P, s) {
+                                    continue;
+                                }
                                 if !(0..4).any(|t| t != s && !p.partners(s, t) && p.alive[t] && hits(a, t, j)) {
                                     open += 1;
                                 }
                             }
                         }
+                    }
+                    let prev = (s + 3) % 4;
+                    if w.king_prev != 0 && !p.partners(s, prev) && p.alive[prev] && hits(a, prev, ks as usize) {
+                        side[s] -= w.king_prev;
                     }
                     side[s] -= pen + kpen + open * w.open;
                 }
@@ -454,6 +516,9 @@ impl Search {
         let tl = w.timeline;
         for (s, v) in sc.iter_mut().enumerate() {
             *v = *v / div - tl * own[s] * self.understanding / 100;
+            if p.safe && p.alive[s] && p.doomed(s) != 0 {
+                *v -= DOOMED;
+            }
         }
         sc
     }
@@ -496,13 +561,18 @@ impl Search {
             return 0;
         }
         let win = if self.p.teams { (0..4).any(|s| o.winners >> s & 1 != 0 && TEAM[s] == sd) } else { (o.winners >> self.root & 1 != 0) == (sd == 0) };
-        if win { MATE - ply as i32 } else { -(MATE - ply as i32) }
+        if win { MATE - self.dist(ply) } else { -(MATE - self.dist(ply)) }
+    }
+
+    /// A mate's distance from the root: the turns played to it, then its steps (at most TURN - 1).
+    fn dist(&self, ply: usize) -> i32 {
+        self.turns as i32 * TURN + (ply as i32).min(TURN - 1)
     }
 
     // ------------------------------------------------------------------ the tree
 
     fn key(&self, mover: usize, brs: u8) -> u64 {
-        let mut k = self.p.hash ^ mix(mover as u64 + 11) ^ mix(0xb7 + brs as u64);
+        let mut k = self.p.hash ^ mix(mover as u64 + 11) ^ mix(0xb7 + brs as u64) ^ mix(0x5afe + self.free as u64);
         if !self.p.teams {
             for s in 0..4 {
                 k ^= mix(((s as u64) << 32) ^ (self.p.points[s] as u64) ^ 0x9071);
@@ -604,8 +674,19 @@ impl Search {
         true
     }
 
+    /// `negamax_at` with the check rule's view set for `mover` (`view`, not a seat in `free`) and
+    /// the caller's restored after: each node searches by its own mover's view.
     #[allow(clippy::too_many_arguments)]
-    fn negamax(&mut self, depth: i32, mut alpha: i32, beta: i32, mover: usize, ply: usize, turn_start: bool, brs: u8, searched: bool) -> i32 {
+    fn negamax(&mut self, depth: i32, alpha: i32, beta: i32, mover: usize, ply: usize, turn_start: bool, brs: u8, searched: bool) -> i32 {
+        let was = self.p.safe;
+        self.p.safe = self.view && self.free >> mover & 1 == 0;
+        let v = self.negamax_at(depth, alpha, beta, mover, ply, turn_start, brs, searched);
+        self.p.safe = was;
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn negamax_at(&mut self, depth: i32, mut alpha: i32, beta: i32, mover: usize, ply: usize, turn_start: bool, brs: u8, searched: bool) -> i32 {
         self.nodes += 1;
         self.check_time();
         if self.stopped {
@@ -762,7 +843,10 @@ impl Search {
     #[allow(clippy::too_many_arguments)]
     fn child(&mut self, depth: i32, alpha: i32, beta: i32, next: usize, ply: usize, flip: bool, brs: u8, full: bool) -> i32 {
         let run = |s: &mut Search, a: i32, b: i32| -> i32 {
-            if flip { -s.negamax(depth, -b, -a, next, ply + 1, true, brs, false) } else { s.negamax(depth, a, b, next, ply + 1, true, brs, false) }
+            s.turns += 1;
+            let v = if flip { -s.negamax(depth, -b, -a, next, ply + 1, true, brs, false) } else { s.negamax(depth, a, b, next, ply + 1, true, brs, false) };
+            s.turns -= 1;
+            v
         };
         if full {
             return run(self, alpha, beta);
@@ -793,6 +877,22 @@ impl Search {
     /// goes on with the next living seat (or ends).
     fn stuck_child(&mut self, depth: i32, alpha: i32, beta: i32, mover: usize, ply: usize, brs: u8) -> i32 {
         let sd = self.side(mover);
+        // By the check rule (`safe`) every turn of this seat leaves a royal to be taken: it plays
+        // its turns as the rules allow (all of them) and the opponents take what they can, so
+        // its best defence and the capture itself are searched (the mate counts to there). Only
+        // a seat with no move at all is stuck (stalemate).
+        if self.p.safe && self.free >> mover & 1 == 0 {
+            self.p.safe = false;
+            let mut path = Vec::new();
+            let any = self.p.find_turn(mover, LEGAL_BUDGET, None, &mut path) != Legal::None;
+            self.p.safe = true;
+            if any {
+                self.free |= 1 << mover;
+                let v = self.negamax(depth, alpha, beta, mover, ply, true, brs, false);
+                self.free &= !(1 << mover);
+                return v;
+            }
+        }
         let u = self.p.stuck(mover);
         let v = if self.p.over.is_some() {
             self.terminal(sd, ply)
@@ -809,8 +909,19 @@ impl Search {
     }
 
     /// Captures until quiet (a static value stands for the quiet rest of a turn).
+    /// `qsearch_at` with the check rule's view set for `mover` (`view`, not a seat in `free`) and
+    /// the caller's restored after: each node searches by its own mover's view.
     #[allow(clippy::too_many_arguments)]
-    fn qsearch(&mut self, mut alpha: i32, beta: i32, mover: usize, ply: usize, qd: u32, turn_start: bool, brs: u8, searched: bool) -> i32 {
+    fn qsearch(&mut self, alpha: i32, beta: i32, mover: usize, ply: usize, qd: u32, turn_start: bool, brs: u8, searched: bool) -> i32 {
+        let was = self.p.safe;
+        self.p.safe = self.view && self.free >> mover & 1 == 0;
+        let v = self.qsearch_at(alpha, beta, mover, ply, qd, turn_start, brs, searched);
+        self.p.safe = was;
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn qsearch_at(&mut self, mut alpha: i32, beta: i32, mover: usize, ply: usize, qd: u32, turn_start: bool, brs: u8, searched: bool) -> i32 {
         self.nodes += 1;
         self.check_time();
         if self.stopped {
@@ -826,11 +937,12 @@ impl Search {
         }
         if self.p.to_move() != mover {
             if !self.p.can_submit(mover) {
-                return -(MATE - ply as i32 - 1);
+                return -(MATE - self.dist(ply + 1));
             }
             let (next, u) = self.next_turn();
             let flip = self.side(next) != sd;
             let nb = self.brs_after(next, brs, searched);
+            self.turns += 1;
             let v = if self.p.over.is_some() {
                 self.terminal(sd, ply)
             } else if flip {
@@ -838,6 +950,7 @@ impl Search {
             } else {
                 self.qsearch(alpha, beta, next, ply + 1, qd + 1, true, nb, false)
             };
+            self.turns -= 1;
             self.p.undo(u);
             return v;
         }
@@ -874,23 +987,30 @@ impl Search {
         best
     }
 
-    /// King capture (`Pos::king_capture`) is searched by the check rule: a turn that leaves the
-    /// king to an opponent moving before the seat's next turn loses it, so the tree plays only
-    /// turns that don't, and a seat without one is out at once (mated, as the king is taken a
-    /// turn later). Only a seat with no such turn searches the king-capture turns.
+    /// The search looks at king capture by the check rule (`Pos::safe`): a turn that leaves a
+    /// royal to an opponent moving before the seat's next turn is not played, and a seat without
+    /// another loses its king to the first opponent that can take it (that many turns on: the
+    /// mate's distance counts to the capture). Far fewer turns to search (+85.5 +- 10.9 Elo,
+    /// Teams +168, four_kc_checkrule). Only a root seat without such a turn searches every turn.
     pub fn think(&mut self, lim: &Limits, info: &mut dyn FnMut(i32, u64, u64, &[(i32, Vec<String>)])) -> Thought {
-        if self.p.king_capture && self.p.over.is_none() {
+        if self.p.over.is_none() {
             let mover = self.p.to_move();
-            self.p.king_capture = false;
-            if self.p.find_legal_turn(mover, LEGAL_BUDGET) != Legal::None {
+            self.view = true;
+            self.p.safe = true;
+            // Timed: with hundreds of timelines the untimed check ran 21 s and still did not know.
+            let limit = lim.movetime.map_or(Duration::from_secs(1), |d| d / 4).max(Duration::from_millis(20));
+            let mut path = Vec::new();
+            if self.p.find_turn(mover, LEGAL_BUDGET, Some(Instant::now() + limit), &mut path) != Legal::None {
                 let t = self.think_rules(lim, info);
                 if !t.turn.is_empty() {
-                    self.p.king_capture = true;
+                    self.view = false;
+                    self.p.safe = false;
                     return t;
                 }
                 self.tt.iter_mut().for_each(|e| *e = Tte::default());
             }
-            self.p.king_capture = true;
+            self.view = false;
+            self.p.safe = false;
         }
         self.think_rules(lim, info)
     }
@@ -922,6 +1042,10 @@ impl Search {
         let mut best = Thought::default();
         let mut best_pv: Vec<Step> = Vec::new();
         let mut have = false;
+        // Teams: the score shown is the mean of the last two depths. A depth ending on the root
+        // team's step scores high and the next one low (the start: +1.7, 0, +1.7, 0, ...); a tempo
+        // term in the eval removes that but lost 29 Elo, so only what is shown is smoothed.
+        let mut prev: Option<i32> = None;
         for d in 1..=max_depth {
             self.lim_nodes = if have { lim_nodes } else { 0 };
             let v = self.negamax(d, -INF, INF, mover, 0, true, 0, false);
@@ -958,9 +1082,15 @@ impl Search {
                 best.score = lines[0].0;
             }
             let v = best.score;
-            let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
+            let shift = match prev {
+                Some(p) if self.p.teams && v.abs() < MATE_BOUND && p.abs() < MATE_BOUND => (p - v) / 2,
+                _ => 0,
+            };
+            prev = Some(v);
+            best.score += shift;
+            let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (if v.abs() < MATE_BOUND { *v + shift } else { *v }, self.pv_text(pv))).collect();
             info(d, self.nodes, t0.elapsed().as_millis() as u64, &text);
-            if self.stopped || (v.abs() >= MATE_BOUND && d >= MATE - v.abs() + 1) {
+            if self.stopped || (v.abs() >= MATE_BOUND && (MATE - v.abs()) % TURN < TURN - 1 && d >= (MATE - v.abs()) % TURN + 1) {
                 break;
             }
             if let Some(mt) = lim.movetime {
@@ -1086,6 +1216,10 @@ const M_SCALE: f32 = 400.0;
 const M_CPUCT: f32 = 1.4;
 /// First-play urgency: an unvisited step counts as its parent's value less this.
 const M_FPU: f32 = 0.15;
+/// The most tree nodes (a power of two, so the vector's doubling stops there: about 256 MB).
+/// A long analysis fills it in a few seconds (30 s took 4 GB, more than the browser's memory);
+/// past it leaves are evaluated without being expanded.
+const M_MAX_NODES: usize = 1 << (usize::BITS - 1 - ((256usize << 20) / std::mem::size_of::<MNode>()).leading_zeros());
 
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -1196,6 +1330,9 @@ impl Search {
             }
             buf.push((MStep::Stuck, 1.0));
         }
+        if tree.len() + buf.len() > M_MAX_NODES {
+            return Some(self.mvalue());
+        }
         let base = tree.len() as u32;
         for &(st, pr) in buf.iter() {
             let (actor, start) = match st {
@@ -1235,7 +1372,8 @@ impl Search {
     /// One playout: down the tree by PUCT (each chooser by its own value), a new node's
     /// evaluation, and the values backed up. Dead nodes (no legal way to finish the turn) are
     /// taken out with what they added to their ancestors.
-    fn miter(&mut self, tree: &mut Vec<MNode>, buf: &mut Vec<(MStep, f32)>) {
+    /// Returns the playout's depth in the tree (its steps from the root).
+    fn miter(&mut self, tree: &mut Vec<MNode>, buf: &mut Vec<(MStep, f32)>) -> u64 {
         let mut path = vec![0usize];
         let mut us: Vec<Undo> = Vec::new();
         let mut cur = 0;
@@ -1249,6 +1387,9 @@ impl Search {
                 None => {
                     // Every step leads nowhere legal: at a turn's start the seat is stuck.
                     if tree[cur].start {
+                        if tree.len() >= M_MAX_NODES {
+                            break Some(self.mvalue());
+                        }
                         let base = tree.len() as u32;
                         tree.push(MNode { step: MStep::Stuck, prior: 1.0, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor: 0, start: true, state: M_NEW });
                         tree[cur].kids = base;
@@ -1299,6 +1440,7 @@ impl Search {
             }
         }
         self.p.undo_many(us);
+        path.len() as u64 - 1
     }
 
     /// The tree's line from node `i`: the most visited living child each step.
@@ -1323,6 +1465,24 @@ impl Search {
         cp.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
     }
 
+    /// The root's best `multipv` steps (most visited first), each with its line and score.
+    fn mlines(&self, tree: &[MNode], mover: usize, multipv: usize) -> Vec<(i32, Vec<Step>)> {
+        let root = &tree[0];
+        let mut kids: Vec<usize> = if root.state == M_OPEN { (root.kids as usize..(root.kids + root.nkids) as usize).filter(|&c| tree[c].state != M_DEAD && tree[c].n > 0).collect() } else { Vec::new() };
+        kids.sort_by_key(|&c| std::cmp::Reverse(tree[c].n));
+        let mut lines: Vec<(i32, Vec<Step>)> = Vec::new();
+        for &c in kids.iter().take(multipv.max(1)) {
+            let mut line = vec![match tree[c].step {
+                MStep::Move(m) => Step::Move(m),
+                MStep::Submit => Step::Submit,
+                MStep::Stuck => Step::Cheap,
+            }];
+            line.extend(Self::mline(tree, c, 40));
+            lines.push((Self::mscore(&tree[c], mover), line));
+        }
+        lines
+    }
+
     /// Free-for-all at level 8: Monte Carlo tree search over steps (moves, submits, stuck
     /// seats), max^n style: every seat steers by its own value (PUCT, priors from captures and
     /// history), leaves valued by the static evaluation (a captures search at the leaves lost).
@@ -1338,8 +1498,23 @@ impl Search {
         let mut tree: Vec<MNode> = Vec::with_capacity(1 << 16);
         tree.push(MNode { step: MStep::Submit, prior: 1.0, n: 0, w: [0.0; 4], kids: 0, nkids: 0, actor: mover as u8, start: true, state: M_NEW });
         let mut buf = Vec::new();
+        // The lines so far, every half second at first and then less often (an analysis shows them
+        // while it runs).
+        let mut next_info = Duration::from_millis(500);
+        // The depth reported (as Lc0's, which the best line's length is not: it shrinks while the
+        // visits spread out): the playouts' average depth in the tree since the last report, never
+        // below the depth reported before.
+        let (mut depth_sum, mut since) = (0u64, (0u64, 0u64));
+        let mut depth = 1;
+        let mut report_depth = |sum: u64, nodes: u64, depth: &mut i32| {
+            let (s0, n0) = std::mem::replace(&mut since, (sum, nodes));
+            if nodes > n0 {
+                *depth = (*depth).max(((sum - s0) as f64 / (nodes - n0) as f64).round() as i32);
+            }
+            *depth
+        };
         loop {
-            self.miter(&mut tree, &mut buf);
+            depth_sum += self.miter(&mut tree, &mut buf);
             if tree[0].state == M_DEAD || tree[0].state == M_END {
                 break;
             }
@@ -1347,9 +1522,18 @@ impl Search {
                 if super::search::VSTOP.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
+                let now = Instant::now();
                 if let Some(d) = deadline {
-                    if Instant::now() >= d {
+                    if now >= d {
                         break;
+                    }
+                }
+                if now - t0 >= next_info {
+                    next_info = (next_info * 2).min(next_info + Duration::from_secs(2));
+                    let lines = self.mlines(&tree, mover, lim.multipv);
+                    if !lines.is_empty() {
+                        let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
+                        info(report_depth(depth_sum, self.nodes, &mut depth), self.nodes, t0.elapsed().as_millis() as u64, &text);
                     }
                 }
             }
@@ -1358,23 +1542,10 @@ impl Search {
             }
         }
         let mut best = Thought::default();
-        let root = &tree[0];
-        let mut kids: Vec<usize> = if root.state == M_OPEN { (root.kids as usize..(root.kids + root.nkids) as usize).filter(|&c| tree[c].state != M_DEAD && tree[c].n > 0).collect() } else { Vec::new() };
-        kids.sort_by_key(|&c| std::cmp::Reverse(tree[c].n));
-        let mut lines: Vec<(i32, Vec<Step>)> = Vec::new();
-        for &c in kids.iter().take(lim.multipv.max(1)) {
-            let mut line = vec![match tree[c].step {
-                MStep::Move(m) => Step::Move(m),
-                MStep::Submit => Step::Submit,
-                MStep::Stuck => Step::Cheap,
-            }];
-            line.extend(Self::mline(&tree, c, 40));
-            lines.push((Self::mscore(&tree[c], mover), line));
-        }
-        let mut depth = 0;
-        if let Some((v, pv)) = lines.first() {
+        let lines = self.mlines(&tree, mover, lim.multipv);
+        report_depth(depth_sum, self.nodes, &mut depth);
+        if let Some((v, _)) = lines.first() {
             best.score = *v;
-            depth = pv.len() as i32;
             let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
             info(depth, self.nodes, t0.elapsed().as_millis() as u64, &text);
         }
@@ -1405,18 +1576,19 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     };
     let mb = j.get("hashMb").int().unwrap_or(16).clamp(1, 1024) as usize;
     let mover = p.to_move();
+    let (alive, teams) = (p.alive, p.teams);
     let mut s = Search::new(p.clone(), mb);
     let mut last: Vec<Json> = Vec::new();
     let t = s.think(&lim, &mut |d, nodes, ms, lines| {
         let nps = if ms > 0 { nodes * 1000 / ms } else { 0 };
         let v = lines[0].0;
-        let arr = lines.iter().map(|(v, pv)| obj![("score", (*v).clamp(-MATE, MATE)), ("mate", mate_json(*v, pv)), ("pv", pv_turns(pv))]).collect();
+        let arr = lines.iter().map(|(v, pv)| obj![("score", (*v).clamp(-MATE, MATE)), ("mate", mate_json(*v, mover, alive, teams)), ("pv", pv_turns(pv))]).collect();
         last = arr;
         let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("lines", Json::Arr(last.clone()))];
         info(&format!("vinfo {}", o));
     });
     // The best line as played (a level below 8 may pick another), then the other lines of the last depth.
-    let mut lines = vec![obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, &t.pv)), ("pv", pv_turns(&t.pv))]];
+    let mut lines = vec![obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, mover, alive, teams)), ("pv", pv_turns(&t.pv))]];
     lines.extend(last.into_iter().skip(1));
     Ok(obj![
         ("turn", Json::Arr(t.turn.iter().map(super::four_api::step_json).collect())),
@@ -1429,14 +1601,27 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     ])
 }
 
-/// A won or lost game's score as the turns its line plays to the end (each player's turn is one;
-/// the score's own distance counts steps, two or more a turn), signed for the side to move (the
-/// analysis board shows it as #N); null for any other score.
-fn mate_json(v: i32, pv: &[String]) -> Json {
+/// A won or lost game's score as #N: the winning side's turns to the king's capture, the
+/// capturing turn included (Blue's bishop that leaves a king to be taken by Green next is #2: the
+/// bishop, then Green; by Blue itself a round later, #3). The score counts the turns played
+/// before the capture (`TURN` each); seats move in order from `mover`, skipping the dead. The
+/// winners: the side to move's team (Teams) or itself (free-for-all) for a won score, the others
+/// for a lost one. Signed for the side to move; null for any other score.
+fn mate_json(v: i32, mover: usize, alive: [bool; 4], teams: bool) -> Json {
     if v.abs() < MATE_BOUND {
         return Json::Null;
     }
-    let n = (pv.iter().filter(|s| s.as_str() == "submit" || s.as_str() == "cheap").count() as i32).max(1);
+    let turns = (MATE - v.abs()) / TURN;
+    let ours = |s: usize| if teams { TEAM[s] == TEAM[mover] } else { s == mover };
+    let mut n = 0;
+    let mut s = mover;
+    for _ in 0..=turns {
+        if ours(s) == (v > 0) {
+            n += 1;
+        }
+        s = (1..=4).map(|k| (s + k) % 4).find(|&x| alive[x]).unwrap_or(s);
+    }
+    let n = n.max(1);
     Json::from(if v > 0 { n } else { -n })
 }
 
@@ -1498,7 +1683,15 @@ pub fn cli(args: &[String]) {
             eprintln!("turn {turn} seat {mover}: no legal turn, out; points {:?} alive {:?}", p.points, p.alive);
             continue;
         }
+        let mut text = Vec::new();
         for m in &t.turn {
+            // (L)TV piece from-to, files a-n and ranks 1-14 as the site shows them.
+            let sq = |s: u8| {
+                let (x, y) = xy(s as usize);
+                format!("{}{}", (b'a' + x as u8) as char, y + 1)
+            };
+            let c = p.line(m.fl).and_then(|l| l.boards.get((m.fv - l.start) as usize)).map_or(0, |b| b.sq[m.fs as usize]);
+            text.push(format!("({}T{}){}{}{}", m.fl, m.fv, b" PNBRQK"[kind(c) as usize] as char, sq(m.fs), sq(m.ts)));
             std::mem::forget(p.apply(m));
         }
         if !p.can_submit(mover) {
@@ -1506,7 +1699,7 @@ pub fn cli(args: &[String]) {
             break;
         }
         std::mem::forget(p.submit(mover));
-        eprintln!("turn {turn} seat {mover}: {} moves depth {} score {} lines {} points {:?} alive {:?}", t.turn.len(), t.depth, t.score, p.line_ids().count(), p.points, p.alive);
+        eprintln!("turn {turn} seat {mover}: {} depth {} score {} lines {} points {:?} alive {:?}", text.join(" "), t.depth, t.score, p.line_ids().count(), p.points, p.alive);
     }
     eprintln!("over {:?} points {:?} alive {:?}", p.over, p.points, p.alive);
 }
@@ -1681,7 +1874,10 @@ fn attack_maps(b: &Board) -> [[u64; 4]; 4] {
 // ---------------------------------------------------------------------- eval-fit data (v4data)
 
 /// Features per seat for `ktools v4data` (the eval fit): see `data_cli`.
-pub const NF: usize = 48;
+/// (48..=50: active boards with the seat's king attacked by seat s+1..s+3, counted; 51/52: the
+/// king's neighbours attacked by its partner / itself; 53: active boards with the king attacked and
+/// no free neighbour; 54: active boards with its king.)
+pub const NF: usize = 56;
 
 /// Each seat's raw eval features at a turn start (timelines weighted as seat_terms with avg:
 /// active 2, inactive 1, over the weights' sum).
@@ -1828,6 +2024,7 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
             let mut colors = 0u8;
             let mut zcol = 0u8;
             let mut zn = 0;
+            let mut esc = 0;
             for dy in -2..=2 {
                 for dx in -2..=2 {
                     if !on_xy(kx + dx, ky + dy) {
@@ -1846,6 +2043,16 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
                         let q = b.sq[j];
                         if (dx != 0 || dy != 0) && !hit && (q == 0 || (seat(q) != s && !p.partners(s, seat(q)))) {
                             g[s][43] += 1.0;
+                            esc += 1;
+                        }
+                        if dx != 0 || dy != 0 {
+                            // The zone held by the partner's attacks / the seat's own.
+                            if (0..4).any(|t| t != s && p.partners(s, t) && p.alive[t] && hits(t, j)) {
+                                g[s][51] += 1.0;
+                            }
+                            if hits(s, j) {
+                                g[s][52] += 1.0;
+                            }
                         }
                     }
                     if dx == 0 && dy == 0 {
@@ -1888,7 +2095,14 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
                     g[s][33 + kk] += 1.0;
                     if active {
                         f[s][42] += 1.0;
+                        f[s][47 + kk] += 1.0;
                     }
+                }
+            }
+            if active {
+                f[s][54] += 1.0;
+                if g[s][19] > 0.0 && esc == 0 {
+                    f[s][53] += 1.0;
                 }
             }
             // Attack weight: opponents' pieces within 2 of the king (pawns 1, minors 2, rook 3, queen 5).
@@ -1905,7 +2119,7 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
         }
         for s in 0..4 {
             for j in 0..NF {
-                if !matches!(j, 13 | 38 | 39 | 42) {
+                if !matches!(j, 13 | 38 | 39 | 42 | 48..=50 | 53 | 54) {
                     f[s][j] += g[s][j] * wt;
                 }
             }
@@ -1913,7 +2127,7 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
     }
     for s in 0..4 {
         for j in 0..NF {
-            if !matches!(j, 13 | 38 | 39 | 42) {
+            if !matches!(j, 13 | 38 | 39 | 42 | 48..=50 | 53 | 54) {
                 f[s][j] /= wsum.max(1.0);
             }
         }
