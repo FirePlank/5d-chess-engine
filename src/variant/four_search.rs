@@ -58,6 +58,20 @@ const POINT_CP: i32 = 40;
 // mobility 14, open 120) with smaller
 // hanging terms 50/120/0 -3 +- 30 (500 ms). These against round 1: FFA +19.3 +- 17.3 Elo
 // (171 pairs at 500 ms; Teams plays the same games as before at fixed nodes).
+// Round 3 (2026-12-17, king capture; 1100 FFA games and 1597 Teams games of `ktools v4data` at
+// 1500 nodes, 1 s, 100 turns, fit2.py / select.py on top of the eval's terms): a king standing
+// a rank up from its back rank costs FFA 1.3 / Teams 0.76 logit (the best new term in both),
+// a Teams king attacked by the seat just before it 0.85; FFA king attacks fit at about 4x the
+// eval (before 7.1, the mover 1.7, after 1.5 logit, 1 logit ~ 950 cp of the eval), hanging
+// pieces at about half and material at 0.2 of it. Teams: king rank 400 + previous seat 400
+// +102.5 +- 36.7 Elo (150 pairs, 500 ms), 800/800 +92.5 +- 36.9, + king_before 1000 -4.6 +- 28.8,
+// the full fit (also threats, mobility, own hanging pieces) -6.9 +- 35.0. FFA: king rank 600
+// +27.9 +- 16.5 (150 pairs), with the larger king / smaller hanging terms below +32 over the
+// base and +22.0 +- 18.9 over rank alone (150 pairs each, vs bcdea34). All against 62b8cad
+// (doomed kings), `vsprt ffa,teams` 300 pairs at 500 ms: +23.2 +- 19.1 Elo (FFA +6.9 +- 16.0,
+// Teams +39.5 +- 34.9, 150 pairs each). Partner coordination, elimination proximity (attacked on
+// several boards, no flight square), threats on the next seat's king and Teams material by
+// phase gained < 0.0003 held-out loss each and are not in the eval.
 /// King safety and mobility (centipawns), Teams and free-for-all.
 struct KingW {
     /// Per own piece next to the king (at most 4).
@@ -81,14 +95,18 @@ struct KingW {
     open: i32,
     /// Per timeline of its own (active).
     timeline: i32,
+    /// Per rank the king stands from its back rank.
+    rank: i32,
+    /// The king's square attacked by the seat just before it in the seats' order (s+3).
+    king_prev: i32,
 }
-const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400 };
-const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 1500, king_mover: 500, king_after: 200, zone_before: 50, zone_mover: 10, zone_after: 50, mobility: 10, open: 80, timeline: 100 };
+const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400, rank: 400, king_prev: 400 };
+const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 3000, king_mover: 1000, king_after: 700, zone_before: 100, zone_mover: 30, zone_after: 70, mobility: 10, open: 110, timeline: 50, rank: 600, king_prev: 0 };
 /// FFA hanging pieces, percent of the value at hang=50: the board's owner attacks it, another
 /// attacker moves before its owner, its owner moves first.
-const HANG_NOW: i32 = 150;
-const HANG_BEFORE: i32 = 250;
-const HANG_AFTER: i32 = 40;
+const HANG_NOW: i32 = 60;
+const HANG_BEFORE: i32 = 120;
+const HANG_AFTER: i32 = 0;
 const RFP_MARGIN: i32 = 150;
 /// King capture: a seat whose king an opponent takes off the present before it can move there
 /// (`Pos::doomed`), all but out. The check rule the search plays by passes only the present's
@@ -333,6 +351,13 @@ impl Search {
                     continue;
                 }
                 let (kx, ky) = xy(ks as usize);
+                let rank = match s {
+                    0 => ky,
+                    1 => kx,
+                    2 => 13 - ky,
+                    _ => 13 - kx,
+                };
+                side[s] -= rank * w.rank;
                 let mut cover = 0;
                 let mut enemies = 0;
                 let mut colors = 0u8;
@@ -409,6 +434,10 @@ impl Search {
                                 }
                             }
                         }
+                    }
+                    let prev = (s + 3) % 4;
+                    if w.king_prev != 0 && !p.partners(s, prev) && p.alive[prev] && hits(a, prev, ks as usize) {
+                        side[s] -= w.king_prev;
                     }
                     side[s] -= pen + kpen + open * w.open;
                 }
@@ -1694,7 +1723,10 @@ fn attack_maps(b: &Board) -> [[u64; 4]; 4] {
 // ---------------------------------------------------------------------- eval-fit data (v4data)
 
 /// Features per seat for `ktools v4data` (the eval fit): see `data_cli`.
-pub const NF: usize = 48;
+/// (48..=50: active boards with the seat's king attacked by seat s+1..s+3, counted; 51/52: the
+/// king's neighbours attacked by its partner / itself; 53: active boards with the king attacked and
+/// no free neighbour; 54: active boards with its king.)
+pub const NF: usize = 56;
 
 /// Each seat's raw eval features at a turn start (timelines weighted as seat_terms with avg:
 /// active 2, inactive 1, over the weights' sum).
@@ -1841,6 +1873,7 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
             let mut colors = 0u8;
             let mut zcol = 0u8;
             let mut zn = 0;
+            let mut esc = 0;
             for dy in -2..=2 {
                 for dx in -2..=2 {
                     if !on_xy(kx + dx, ky + dy) {
@@ -1859,6 +1892,16 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
                         let q = b.sq[j];
                         if (dx != 0 || dy != 0) && !hit && (q == 0 || (seat(q) != s && !p.partners(s, seat(q)))) {
                             g[s][43] += 1.0;
+                            esc += 1;
+                        }
+                        if dx != 0 || dy != 0 {
+                            // The zone held by the partner's attacks / the seat's own.
+                            if (0..4).any(|t| t != s && p.partners(s, t) && p.alive[t] && hits(t, j)) {
+                                g[s][51] += 1.0;
+                            }
+                            if hits(s, j) {
+                                g[s][52] += 1.0;
+                            }
                         }
                     }
                     if dx == 0 && dy == 0 {
@@ -1901,7 +1944,14 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
                     g[s][33 + kk] += 1.0;
                     if active {
                         f[s][42] += 1.0;
+                        f[s][47 + kk] += 1.0;
                     }
+                }
+            }
+            if active {
+                f[s][54] += 1.0;
+                if g[s][19] > 0.0 && esc == 0 {
+                    f[s][53] += 1.0;
                 }
             }
             // Attack weight: opponents' pieces within 2 of the king (pawns 1, minors 2, rook 3, queen 5).
@@ -1918,7 +1968,7 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
         }
         for s in 0..4 {
             for j in 0..NF {
-                if !matches!(j, 13 | 38 | 39 | 42) {
+                if !matches!(j, 13 | 38 | 39 | 42 | 48..=50 | 53 | 54) {
                     f[s][j] += g[s][j] * wt;
                 }
             }
@@ -1926,7 +1976,7 @@ pub fn seat_features(p: &Pos) -> [[f32; NF]; 4] {
     }
     for s in 0..4 {
         for j in 0..NF {
-            if !matches!(j, 13 | 38 | 39 | 42) {
+            if !matches!(j, 13 | 38 | 39 | 42 | 48..=50 | 53 | 54) {
                 f[s][j] /= wsum.max(1.0);
             }
         }
