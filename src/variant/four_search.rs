@@ -29,7 +29,10 @@ use std::time::{Duration, Instant};
 
 pub const MATE: i32 = 30000;
 pub const INF: i32 = 31000;
-const MATE_BOUND: i32 = MATE - 1000;
+const MATE_BOUND: i32 = MATE - 4000;
+/// A won or lost game's distance in a mate score: whole turns (`TURN` each) before the steps of
+/// the last one, so a shorter mate is one in fewer turns and the turns are read back for #N.
+const TURN: i32 = 32;
 /// A partial turn that cannot be completed.
 const NONE: i32 = -32000;
 const MAXPLY: usize = 160;
@@ -249,6 +252,8 @@ pub struct Search {
     excluded: Vec<Move>,
     /// A king-capture game (searched by the check rule): doomed kings count (`DOOMED`).
     kc: bool,
+    /// Turns played from the root on the line searched (mate scores count them).
+    turns: u32,
 }
 
 impl Search {
@@ -272,6 +277,7 @@ impl Search {
             skill_tred: 0,
             excluded: Vec::new(),
             kc: false,
+            turns: 0,
         }
     }
 
@@ -535,7 +541,12 @@ impl Search {
             return 0;
         }
         let win = if self.p.teams { (0..4).any(|s| o.winners >> s & 1 != 0 && TEAM[s] == sd) } else { (o.winners >> self.root & 1 != 0) == (sd == 0) };
-        if win { MATE - ply as i32 } else { -(MATE - ply as i32) }
+        if win { MATE - self.dist(ply) } else { -(MATE - self.dist(ply)) }
+    }
+
+    /// A mate's distance from the root: the turns played to it, then its steps (at most TURN - 1).
+    fn dist(&self, ply: usize) -> i32 {
+        self.turns as i32 * TURN + (ply as i32).min(TURN - 1)
     }
 
     // ------------------------------------------------------------------ the tree
@@ -801,7 +812,10 @@ impl Search {
     #[allow(clippy::too_many_arguments)]
     fn child(&mut self, depth: i32, alpha: i32, beta: i32, next: usize, ply: usize, flip: bool, brs: u8, full: bool) -> i32 {
         let run = |s: &mut Search, a: i32, b: i32| -> i32 {
-            if flip { -s.negamax(depth, -b, -a, next, ply + 1, true, brs, false) } else { s.negamax(depth, a, b, next, ply + 1, true, brs, false) }
+            s.turns += 1;
+            let v = if flip { -s.negamax(depth, -b, -a, next, ply + 1, true, brs, false) } else { s.negamax(depth, a, b, next, ply + 1, true, brs, false) };
+            s.turns -= 1;
+            v
         };
         if full {
             return run(self, alpha, beta);
@@ -865,11 +879,12 @@ impl Search {
         }
         if self.p.to_move() != mover {
             if !self.p.can_submit(mover) {
-                return -(MATE - ply as i32 - 1);
+                return -(MATE - self.dist(ply + 1));
             }
             let (next, u) = self.next_turn();
             let flip = self.side(next) != sd;
             let nb = self.brs_after(next, brs, searched);
+            self.turns += 1;
             let v = if self.p.over.is_some() {
                 self.terminal(sd, ply)
             } else if flip {
@@ -877,6 +892,7 @@ impl Search {
             } else {
                 self.qsearch(alpha, beta, next, ply + 1, qd + 1, true, nb, false)
             };
+            self.turns -= 1;
             self.p.undo(u);
             return v;
         }
@@ -1015,7 +1031,7 @@ impl Search {
             best.score += shift;
             let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (if v.abs() < MATE_BOUND { *v + shift } else { *v }, self.pv_text(pv))).collect();
             info(d, self.nodes, t0.elapsed().as_millis() as u64, &text);
-            if self.stopped || (v.abs() >= MATE_BOUND && d >= MATE - v.abs() + 1) {
+            if self.stopped || (v.abs() >= MATE_BOUND && (MATE - v.abs()) % TURN < TURN - 1 && d >= (MATE - v.abs()) % TURN + 1) {
                 break;
             }
             if let Some(mt) = lim.movetime {
@@ -1501,18 +1517,19 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     };
     let mb = j.get("hashMb").int().unwrap_or(16).clamp(1, 1024) as usize;
     let mover = p.to_move();
+    let seats = p.alive.iter().filter(|&&a| a).count();
     let mut s = Search::new(p.clone(), mb);
     let mut last: Vec<Json> = Vec::new();
     let t = s.think(&lim, &mut |d, nodes, ms, lines| {
         let nps = if ms > 0 { nodes * 1000 / ms } else { 0 };
         let v = lines[0].0;
-        let arr = lines.iter().map(|(v, pv)| obj![("score", (*v).clamp(-MATE, MATE)), ("mate", mate_json(*v, pv)), ("pv", pv_turns(pv))]).collect();
+        let arr = lines.iter().map(|(v, pv)| obj![("score", (*v).clamp(-MATE, MATE)), ("mate", mate_json(*v, seats)), ("pv", pv_turns(pv))]).collect();
         last = arr;
         let o = obj![("depth", d), ("score", v), ("nodes", nodes as f64), ("nps", nps as f64), ("time", ms as f64), ("seat", mover as i32), ("lines", Json::Arr(last.clone()))];
         info(&format!("vinfo {}", o));
     });
     // The best line as played (a level below 8 may pick another), then the other lines of the last depth.
-    let mut lines = vec![obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, &t.pv)), ("pv", pv_turns(&t.pv))]];
+    let mut lines = vec![obj![("score", t.score.clamp(-MATE, MATE)), ("mate", mate_json(t.score, seats)), ("pv", pv_turns(&t.pv))]];
     lines.extend(last.into_iter().skip(1));
     Ok(obj![
         ("turn", Json::Arr(t.turn.iter().map(super::four_api::step_json).collect())),
@@ -1525,14 +1542,16 @@ pub fn search_json(p: &mut Pos, j: &Json, info: &mut dyn FnMut(&str)) -> Result<
     ])
 }
 
-/// A won or lost game's score as the turns its line plays to the end (each player's turn is one;
-/// the score's own distance counts steps, two or more a turn), signed for the side to move (the
-/// analysis board shows it as #N); null for any other score.
-fn mate_json(v: i32, pv: &[String]) -> Json {
+/// A won or lost game's score as #N: the rounds to its end, N = 1 when the game ends before the
+/// side to move's next turn after this one (the winner's own turns, as chess counts a mate: Blue's
+/// bishop check under king capture is #2, the king taken on Blue's next turn #1). The score counts
+/// the turns played to the end (`TURN` each); `seats` is how many seats still play. Signed for
+/// the side to move; null for any other score.
+fn mate_json(v: i32, seats: usize) -> Json {
     if v.abs() < MATE_BOUND {
         return Json::Null;
     }
-    let n = (pv.iter().filter(|s| s.as_str() == "submit" || s.as_str() == "cheap").count() as i32).max(1);
+    let n = (MATE - v.abs()) / TURN / seats.max(1) as i32 + 1;
     Json::from(if v > 0 { n } else { -n })
 }
 
