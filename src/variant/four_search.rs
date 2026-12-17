@@ -691,11 +691,10 @@ impl Search {
         if ffa_opp && turn_start && brs == 1 {
             return self.cheap_child(depth, alpha, beta, mover, ply, brs);
         }
-        let mut depth = depth;
+        // An attacked king is not extended: under king capture it can stay attacked turn after
+        // turn, and each extension undid the depth (depth 4 never finished). It is only spared
+        // the pruning below.
         let in_check = turn_start && depth > 0 && self.p.king_attacked(mover);
-        if in_check {
-            depth += 1;
-        }
         if depth <= 0 {
             return self.qsearch(alpha, beta, mover, ply, 0, turn_start, brs, searched);
         }

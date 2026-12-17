@@ -1228,7 +1228,7 @@ impl Pos {
     }
 
     /// Whether an opponent's piece attacks a living king of `s` from a latest board (king
-    /// capture: the king may be taken unless `s` deals with it; the search extends there).
+    /// capture: the king may be taken unless `s` deals with it; the search prunes less there).
     pub fn king_attacked(&self, s: usize) -> bool {
         (0..SEATS).any(|a| a != s && self.alive[a] && !self.partners(a, s) && self.projected_hits(a) >> s & 1 != 0)
     }
