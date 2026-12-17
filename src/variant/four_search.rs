@@ -846,9 +846,15 @@ impl Search {
     /// goes on with the next living seat (or ends).
     fn stuck_child(&mut self, depth: i32, alpha: i32, beta: i32, mover: usize, ply: usize, brs: u8) -> i32 {
         let sd = self.side(mover);
+        let live = self.p.alive.iter().filter(|&&a| a).count() as i32;
         let u = self.p.stuck(mover);
         let v = if self.p.over.is_some() {
-            self.terminal(sd, ply)
+            // King capture searched by the check rule (`kc`): the seat without a safe turn is out
+            // here, but its king is taken a round later, by the player who checked it (most often
+            // the one who just moved): that many turns further.
+            let v = self.terminal(sd, ply);
+            let later = if self.kc { (live - 1).max(0) * TURN } else { 0 };
+            if v > 0 { v - later } else if v < 0 { v + later } else { v }
         } else if !self.p.teams && !self.p.alive[self.root] {
             self.eval(sd)
         } else {
