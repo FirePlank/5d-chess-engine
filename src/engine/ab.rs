@@ -318,6 +318,45 @@ impl std::hash::Hasher for KeyHasher {
 
 type KeyBuild = std::hash::BuildHasherDefault<KeyHasher>;
 
+/// The actions a node has already searched or set aside (`pre_tried`): a list, indexed by a
+/// hash of the moves once it is long (a node enumerating its whole action space sets aside
+/// hundreds of travels, and each action generated after them was compared with every one).
+#[derive(Default)]
+struct Tried {
+    list: Vec<MoveSeq>,
+    /// Move hashes of `list`, once it is longer than `TRIED_SCAN`.
+    keys: std::collections::HashSet<u64, KeyBuild>,
+}
+
+/// Lengths of `Tried` searched by a plain scan.
+const TRIED_SCAN: usize = 16;
+
+impl Tried {
+    fn key(a: &MoveSeq) -> u64 {
+        let mut h = 0x9e3779b97f4a7c15u64;
+        for m in a.iter() {
+            h = (h ^ ((m.from.0 as u64) << 32 | m.to.0 as u64)).wrapping_mul(0xbf58476d1ce4e5b9);
+            h ^= h >> 31;
+        }
+        h
+    }
+    fn push(&mut self, a: MoveSeq) {
+        if self.list.len() >= TRIED_SCAN {
+            if self.keys.is_empty() {
+                self.keys.extend(self.list.iter().map(Self::key));
+            }
+            self.keys.insert(Self::key(&a));
+        }
+        self.list.push(a);
+    }
+    fn contains(&self, a: &MoveSeq) -> bool {
+        if self.list.len() > TRIED_SCAN && !self.keys.contains(&Self::key(a)) {
+            return false;
+        }
+        self.list.contains(a)
+    }
+}
+
 /// State shared by a node's mate-in-one scans: positions already reached (skipped when seen
 /// again) and checks whose escape search ran out (retried with larger budgets).
 #[derive(Default)]
@@ -4083,7 +4122,7 @@ impl AlphaBeta {
 
         // Remembered actions first, before paying for the action space: the TT action,
         // then the killers.
-        let mut pre_tried: Vec<MoveSeq> = Vec::new();
+        let mut pre_tried = Tried::default();
         let mut tt_ext = 0;
         if depth >= SING_DEPTH && !excl_node && ply > 0 && self.sing_exts[ply] < SING_LINE_CAP
             && let Some(ta) = tt_action.clone() {
