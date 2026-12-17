@@ -75,6 +75,12 @@ const POINT_CP: i32 = 40;
 // Teams +39.5 +- 34.9, 150 pairs each). Partner coordination, elimination proximity (attacked on
 // several boards, no flight square), threats on the next seat's king and Teams material by
 // phase gained < 0.0003 held-out loss each and are not in the eval.
+// Opening (2026-12-17): FFA seats pushed their edge pawns (next to the rooks) first. The open
+// term charged 110 for any central pawn step in front of the king and for moving the queen or
+// the bishop beside it (their square, empty, was "open"); no term rewarded development. Open
+// squares with an own pawn one step ahead no longer count, and a moved knight or bishop gets
+// 30 (FFA; Teams 30 measured -4.6 +- 34.8, 150 pairs; FFA 60 -9.7 +- 17.5): FFA +13.7 +- 11.6
+// Elo (300 pairs at 500 ms vs daf3f72); knights come out first.
 /// King safety and mobility (centipawns), Teams and free-for-all.
 struct KingW {
     /// Per own piece next to the king (at most 4).
@@ -94,7 +100,8 @@ struct KingW {
     zone_after: i32,
     /// Per square a seat attacks on an active board.
     mobility: i32,
-    /// Per square next to the king that no own piece holds and no opponent attacks (in the open).
+    /// Per square next to the king that no own piece holds and no opponent attacks (in the open),
+    /// unless an own pawn stands one step ahead of it (a pawn pushed one step still shelters).
     open: i32,
     /// Per timeline of its own (active).
     timeline: i32,
@@ -102,9 +109,11 @@ struct KingW {
     rank: i32,
     /// The king's square attacked by the seat just before it in the seats' order (s+3).
     king_prev: i32,
+    /// Per knight or bishop moved from its square (developed).
+    develop: i32,
 }
-const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400, rank: 400, king_prev: 400 };
-const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 3000, king_mover: 1000, king_after: 700, zone_before: 100, zone_mover: 30, zone_after: 70, mobility: 10, open: 110, timeline: 50, rank: 600, king_prev: 0 };
+const KING_TEAMS: KingW = KingW { cover: 100, enemies: 12, colors2: 15, king_before: 500, king_mover: 500, king_after: 500, zone_before: 80, zone_mover: 80, zone_after: 80, mobility: 0, open: 0, timeline: 400, rank: 400, king_prev: 400, develop: 0 };
+const KING_FFA: KingW = KingW { cover: 140, enemies: 0, colors2: 0, king_before: 3000, king_mover: 1000, king_after: 700, zone_before: 100, zone_mover: 30, zone_after: 70, mobility: 10, open: 110, timeline: 50, rank: 600, king_prev: 0, develop: 30 };
 /// FFA hanging pieces, percent of the value at hang=50: the board's owner attacks it, another
 /// attacker moves before its owner, its owner moves first.
 const HANG_NOW: i32 = 60;
@@ -345,6 +354,9 @@ impl Search {
                     // Out of the corner arms: towards the centre.
                     let (x, y) = xy(i);
                     v += 12 - ((2 * x - 13).abs() + (2 * y - 13).abs()) / 2;
+                    if moved(c) {
+                        v += w.develop;
+                    }
                 }
                 side[s] += v;
             }
@@ -433,6 +445,11 @@ impl Search {
                                 let j = idx(kx + dx, ky + dy);
                                 let q = b.sq[j];
                                 if q != 0 && (seat(q) == s || p.partners(s, seat(q))) {
+                                    continue;
+                                }
+                                let (fx, fy) = FWD[s];
+                                let (ax, ay) = (kx + dx + fx, ky + dy + fy);
+                                if q == 0 && on_xy(ax, ay) && b.sq[idx(ax, ay)] & 0x1f == piece(P, s) {
                                     continue;
                                 }
                                 if !(0..4).any(|t| t != s && !p.partners(s, t) && p.alive[t] && hits(a, t, j)) {
@@ -1619,7 +1636,15 @@ pub fn cli(args: &[String]) {
             eprintln!("turn {turn} seat {mover}: no legal turn, out; points {:?} alive {:?}", p.points, p.alive);
             continue;
         }
+        let mut text = Vec::new();
         for m in &t.turn {
+            // (L)TV piece from-to, files a-n and ranks 1-14 as the site shows them.
+            let sq = |s: u8| {
+                let (x, y) = xy(s as usize);
+                format!("{}{}", (b'a' + x as u8) as char, y + 1)
+            };
+            let c = p.line(m.fl).and_then(|l| l.boards.get((m.fv - l.start) as usize)).map_or(0, |b| b.sq[m.fs as usize]);
+            text.push(format!("({}T{}){}{}{}", m.fl, m.fv, b" PNBRQK"[kind(c) as usize] as char, sq(m.fs), sq(m.ts)));
             std::mem::forget(p.apply(m));
         }
         if !p.can_submit(mover) {
@@ -1627,7 +1652,7 @@ pub fn cli(args: &[String]) {
             break;
         }
         std::mem::forget(p.submit(mover));
-        eprintln!("turn {turn} seat {mover}: {} moves depth {} score {} lines {} points {:?} alive {:?}", t.turn.len(), t.depth, t.score, p.line_ids().count(), p.points, p.alive);
+        eprintln!("turn {turn} seat {mover}: {} depth {} score {} lines {} points {:?} alive {:?}", text.join(" "), t.depth, t.score, p.line_ids().count(), p.points, p.alive);
     }
     eprintln!("over {:?} points {:?} alive {:?}", p.over, p.points, p.alive);
 }
