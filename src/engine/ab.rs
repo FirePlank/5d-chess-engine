@@ -163,9 +163,8 @@ const TRAVEL_MATE_PLY: usize = 2;
 /// hundreds with many timelines; past this the check counts as no mate).
 const TRAVEL_MATE_STEPS: u32 = 1024;
 /// Legal completions (moves on the other boards the side to move must play) tried with each
-/// checking travel of `travel_mate`. Of the mates it finds, 84% come with the first completion
-/// and 98.5% within three, while every completion costs an evasion search (`is_mate`).
-const TRAVEL_MATE_COMPLETIONS: usize = 3;
+/// checking travel of `travel_mate`.
+const TRAVEL_MATE_COMPLETIONS: usize = 8;
 /// The same at the root, which has the time for more.
 const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 /// Hypercuboids the cursor may take on a capturing travel (`optional_travels`) before it gives
