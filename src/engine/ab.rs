@@ -220,8 +220,9 @@ const NMP_MIN_DEPTH: i32 = 2;
 const NMP_R: i32 = 2;
 const NMP_DIV: i32 = 4;
 const DEFAULT_HASH_MB: usize = 64;
-/// The evaluation's divisor when only kings can move (no mate can be forced with kings alone,
-/// short of a mate the search finds, which is not divided).
+/// The evaluation's divisor when only kings can move. Kings alone can still mate across
+/// timelines (a travel onto a king left in check), but those mates are found by the search and
+/// are not divided; only the static terms' claims of a winning position are.
 const NO_MATERIAL_DIV: i32 = 16;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
