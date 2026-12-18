@@ -3536,25 +3536,6 @@ impl AlphaBeta {
         c
     }
 
-    /// Whether colour `c` has a royal with at most one pawn of its own next to it on the latest
-    /// board of an active timeline while the opponent has a queen on one (which can reach it by
-    /// travel if not on that board).
-    fn exposed_royal(s: &State, c: bool) -> bool {
-        use crate::core::bitboard::king_attack;
-        let (amin, amax) = s.get_active_range();
-        let (mut queen, mut exposed) = (false, false);
-        for l in amin..=amax {
-            let (t, col) = s.get_timeline_end(l);
-            let b = s.board(l, t, col);
-            queen |= b.queen() & b.hostile(c) != 0;
-            exposed = exposed || marked_pos(b.royal() & b.friendly(c)).any(|r| (king_attack(r) & b.pawn() & b.friendly(c)).count_ones() <= 1);
-            if queen && exposed {
-                return true;
-            }
-        }
-        false
-    }
-
     /// Null move is allowed only when some active board has two non-pawn, non-royal pieces of
     /// the side to move (counted per board); otherwise zugzwang is too common.
     fn has_null_material(s: &State) -> bool {
@@ -4401,12 +4382,6 @@ impl AlphaBeta {
             let (amin, amax) = s.get_active_range();
             (amax - amin + 1).max(3)
         };
-        // The side to move's royal is exposed (see `exposed_royal`): its quiet actions are
-        // reduced a ply less. Against an attack on an exposed king the defence is found deep, and
-        // reduced replies overrate the side that has one (site loss vb6Snk: Black a queen up with
-        // its king open, until White's quiet 23.h4, seen only at depth 11). (Worked out at the
-        // first quiet action late-move reduction reaches.)
-        let mut own_exposed: Option<bool> = None;
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
         let outcome: Option<i32> = 'search: {
@@ -4540,9 +4515,6 @@ impl AlphaBeta {
                     };
                     let bad_capture = !reducible && !pv && cap_stat.is_some_and(|c| c < -CAP_LMR);
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
-                    if quiet && own_exposed.is_none() && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX {
-                        own_exposed = Some(Self::exposed_royal(s, s.get_present().1));
-                    }
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -4585,8 +4557,6 @@ impl AlphaBeta {
                             r += (quiet && tt_cap) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
-                            // A quiet action of a side whose royal is exposed: a ply less.
-                            r -= (quiet && own_exposed == Some(true)) as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
                             // (To a quiescence search only where the formula alone reaches the
