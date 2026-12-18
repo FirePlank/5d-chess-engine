@@ -53,6 +53,8 @@ pub fn run(engine: AlphaBeta) {
     let busy = Arc::new(AtomicBool::new(false));
     let debug = Arc::new(AtomicBool::new(false));
     let mut state: Option<State> = None;
+    // `State::repetition_key` of every position of the game so far, the current one included.
+    let mut game_keys: Vec<u64> = Vec::new();
     let mut worker: Option<JoinHandle<()>> = None;
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
@@ -118,6 +120,7 @@ pub fn run(engine: AlphaBeta) {
                     out("info engine is busy, please run 'stop' first");
                 } else {
                     state = None;
+                    game_keys.clear();
                     engine.lock().unwrap().new_game();
                 }
             }
@@ -136,10 +139,24 @@ pub fn run(engine: AlphaBeta) {
                 };
                 let base = if pos.trim() == "startpos" { Ok(startpos()) } else { position_from_uci(pos) };
                 match base {
-                    Ok(mut s) => match apply_uci_moves(&mut s, moves) {
-                        Ok(()) => state = Some(s),
-                        Err(e) => out(&format!("info {}", e)),
-                    },
+                    Ok(mut s) => {
+                        // Move by move, keeping the key of each position after a submit.
+                        let mut keys = vec![s.repetition_key()];
+                        let applied = moves.split_whitespace().try_for_each(|tok| {
+                            apply_uci_moves(&mut s, tok)?;
+                            if tok == "submit" {
+                                keys.push(s.repetition_key());
+                            }
+                            Ok::<(), String>(())
+                        });
+                        match applied {
+                            Ok(()) => {
+                                state = Some(s);
+                                game_keys = keys;
+                            }
+                            Err(e) => out(&format!("info {}", e)),
+                        }
+                    }
                     Err(e) => out(&format!("info position error: {}", e)),
                 }
             }
@@ -157,8 +174,10 @@ pub fn run(engine: AlphaBeta) {
                 stop.store(false, Ordering::SeqCst);
                 busy.store(true, Ordering::SeqCst);
                 let (engine, stop, busy) = (engine.clone(), stop.clone(), busy.clone());
+                let keys = game_keys.clone();
                 worker = Some(std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
                     let mut eng = engine.lock().unwrap();
+                    eng.set_game_history(&keys);
                     let best = eng.find_best_move(&s, &limits, &stop, &mut |msg| out(&format!("info {}", msg)));
                     let reply = match best {
                         Some(act) => {
