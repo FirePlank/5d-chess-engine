@@ -399,6 +399,24 @@ impl Multiverse {
             .filter_map(|tl| tl.keys.last().map(|k| k ^ mix64(tl.start as u32 as u64 ^ 0xa5a5_1234_dead_beef)))
             .fold(0, |h, k| h ^ k)
     }
+    /// Hash of the boards in play for the repetition rule: every timeline's last board (its
+    /// contents, its timeline and how far it lies from `present_v`, a half-turn index), but no
+    /// board's own time. Time only moves forward, so the same position comes round with every
+    /// board a few turns later: it is what a shuffling game repeats.
+    pub fn repetition_hash(&self, present_v: i32) -> u64 {
+        let mut out = 0u64;
+        for (u, tl) in self.lines.iter().enumerate() {
+            let Some(b) = tl.boards.last() else { continue };
+            let end = tl.start + tl.boards.len() as i32 - 1;
+            let l = u_to_l(u as i32);
+            let mut h = mix64(((l as u32 as u64) << 32 | (end - present_v) as u32 as u64) ^ 0x7e1f_5c0d_aa31_9b27);
+            for w in b.raw_bbs() {
+                h = mix64(h ^ w).wrapping_add(0x632be59bd9b4e019);
+            }
+            out ^= h;
+        }
+        out
+    }
     /// `board_key` of the board (l, t, c), which must exist.
     #[inline(always)]
     pub fn key_of(&self, l: i32, t: i32, c: bool) -> u64 {

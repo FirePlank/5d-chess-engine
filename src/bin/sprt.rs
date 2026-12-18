@@ -708,6 +708,7 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
         pv_played: prog.pv_played.clone(),
         crash: None,
     };
+    let mut repeats: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
     loop {
         let player = s.get_present().1;
         // 0 = NEW, 1 = BASE
@@ -723,6 +724,12 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
                 _ => (GameResult::Draw, "stalemate"),
             };
             return Ok(finish(r.0, r.1.into(), prog));
+        }
+        // Seven-fold repetition (the site's rule; mate and stalemate come first): a draw.
+        let seen = repeats.entry(s.repetition_key()).or_insert(0);
+        *seen += 1;
+        if *seen >= kairos::web::tree::REPETITION_DRAW {
+            return Ok(finish(GameResult::Draw, "repetition".into(), prog));
         }
         if prog.actions >= cfg.max_actions {
             return Ok(finish(GameResult::Draw, "action limit".into(), prog));

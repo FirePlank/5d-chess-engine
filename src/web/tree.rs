@@ -49,9 +49,17 @@ pub enum Status {
     /// latest board of every active timeline).
     WhiteExiled,
     BlackExiled,
+    /// Drawn: the same position (its boards in play and the side to move, whatever their
+    /// times) has now arisen `REPETITION_DRAW` times in the game.
+    Repetition,
     /// Not decided: the position is too large for an exhaustive legal-action search.
     Unknown,
 }
+
+/// How many times a position must arise for the game to be drawn. Seven, not the chess three or
+/// five: a bishop (or any long traveller) crosses a position's many boards in so many ways that
+/// fewer repeats are no sign of a stuck game.
+pub const REPETITION_DRAW: usize = 7;
 
 /// Timelines beyond which exhaustive searches (has the side to move any legal action? is a
 /// check mate?) are skipped: with many boards on the present they can take minutes.
@@ -86,6 +94,7 @@ impl Status {
             Status::Playing => "playing",
             Status::Checkmate => "checkmate",
             Status::Stalemate => "stalemate",
+            Status::Repetition => "repetition",
             Status::WhiteExiled => "exiled-white",
             Status::BlackExiled => "exiled-black",
             Status::Unknown => "unknown",
@@ -292,13 +301,30 @@ impl Game {
         Ok(id)
     }
 
+    /// How many times the position of node `id` has arisen on the way to it (itself included).
+    pub fn repetitions(&self, id: usize) -> usize {
+        let key = self.nodes[id].state.repetition_key();
+        let mut n = 0;
+        let mut at = Some(id);
+        while let Some(i) = at {
+            if self.nodes[i].state.repetition_key() == key {
+                n += 1;
+            }
+            at = self.nodes[i].parent;
+        }
+        n
+    }
+
     pub fn status(&mut self, id: usize) -> Status {
         if let Some(s) = self.nodes[id].status {
             return s;
         }
         // A node with a continuation has a legal action; large positions are not searched.
+        // Mate and stalemate come before the repetition draw.
         let s = if !self.nodes[id].children.is_empty() {
             Status::Playing
+        } else if self.repetitions(id) >= REPETITION_DRAW && (!searchable(&self.nodes[id].state) || status_of(&self.nodes[id].state) == Status::Playing) {
+            Status::Repetition
         } else if searchable(&self.nodes[id].state) {
             status_of(&self.nodes[id].state)
         } else {
@@ -562,5 +588,32 @@ impl Game {
             ("status", status.map(|s| s.name())),
             ("position", self.position_command(id))
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Knights out and back, again and again: the starting position is on the board for the
+    /// seventh time after six rounds (24 actions), and the game is then drawn, not before.
+    #[test]
+    fn seven_fold_repetition_is_a_draw() {
+        let pos = crate::web::record::variant_position("Standard").unwrap();
+        let mut g = Game::new(&pos).unwrap();
+        let mut node = 0;
+        let mut counts = Vec::new();
+        for round in 0..6 {
+            for (t, mv) in [(1, "(0T1)b1c3"), (1, "(0T1)b8c6"), (2, "(0T2)c3b1"), (2, "(0T2)c6b8")] {
+                let _ = t;
+                let mv = mv.replace("(0T1)", &format!("(0T{})", round * 2 + t)).replace("(0T2)", &format!("(0T{})", round * 2 + t));
+                node = g.add_child(node, &parse_lan_moves(&mv).unwrap()).unwrap();
+            }
+            counts.push(g.repetitions(node));
+        }
+        assert_eq!(counts, vec![2, 3, 4, 5, 6, 7], "the start position's occurrences after each round");
+        assert_eq!(g.status(node), Status::Repetition);
+        let before = g.nodes[node].parent.unwrap();
+        assert_ne!(g.status(before), Status::Repetition);
     }
 }
