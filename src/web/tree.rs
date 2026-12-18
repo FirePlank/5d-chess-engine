@@ -616,4 +616,51 @@ mod tests {
         let before = g.nodes[node].parent.unwrap();
         assert_ne!(g.status(before), Status::Repetition);
     }
+
+    /// Two active timelines: the position repeats only when both boards have, at the same time.
+    #[test]
+    fn repetition_with_two_timelines() {
+        let pos = crate::web::record::variant_position("Standard - Two Timelines").unwrap();
+        let mut g = Game::new(&pos).unwrap();
+        let mut node = 0;
+        let mut counts = Vec::new();
+        for round in 0..6 {
+            let t = round * 2;
+            for (dt, a, b) in [(1, "b1c3", "b8c6"), (2, "c3b1", "c6b8")] {
+                // White moves a knight on each board, then Black does.
+                for (side, from_to) in [("w", a), ("b", b)] {
+                    let _ = side;
+                    let mv = format!("(0T{n}){m} (-1T{n}){m}", n = t + dt, m = from_to);
+                    node = g.add_child(node, &parse_lan_moves(&mv).unwrap()).unwrap();
+                }
+            }
+            counts.push(g.repetitions(node));
+        }
+        assert_eq!(counts, vec![2, 3, 4, 5, 6, 7]);
+        assert_eq!(g.status(node), Status::Repetition);
+    }
+
+    /// One board repeating while the other keeps changing is no repetition.
+    #[test]
+    fn no_repetition_while_a_timeline_changes() {
+        let pos = crate::web::record::variant_position("Standard - Two Timelines").unwrap();
+        let mut g = Game::new(&pos).unwrap();
+        let mut node = 0;
+        // L0: knights out and back; L-1: a different pawn move each time, so it never returns.
+        let white = ["a2a3", "b2b3", "c2c3", "d2d3", "e2e3", "f2f3", "g2g3", "h2h3"];
+        let black = ["a7a6", "b7b6", "c7c6", "d7d6", "e7e6", "f7f6", "g7g6", "h7h6"];
+        let knights = [("b1c3", "b8c6"), ("c3b1", "c6b8")];
+        for round in 0..3 {
+            for (k, (kw, kb)) in knights.iter().enumerate() {
+                let n = round * 2 + k;
+                let t = n + 1;
+                let w = format!("(0T{t}){kw} (-1T{t}){}", white[n]);
+                node = g.add_child(node, &parse_lan_moves(&w).unwrap()).unwrap();
+                let b = format!("(0T{t}){kb} (-1T{t}){}", black[n]);
+                node = g.add_child(node, &parse_lan_moves(&b).unwrap()).unwrap();
+            }
+        }
+        assert_eq!(g.repetitions(node), 1);
+        assert_ne!(g.status(node), Status::Repetition);
+    }
 }

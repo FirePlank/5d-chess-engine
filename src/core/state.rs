@@ -104,7 +104,7 @@ impl State {
     /// The repetition rule's key: the boards in play and the side to move, without their times
     /// (see `Multiverse::repetition_hash`).
     pub fn repetition_key(&self) -> u64 {
-        self.m.repetition_hash(tc_to_v(self.present, self.player)) ^ (self.player as u64).wrapping_mul(0x9e3779b97f4a7c15)
+        self.m.repetition_hash(tc_to_v(self.present, self.player), self.m.get_active_range()) ^ (self.player as u64).wrapping_mul(0x9e3779b97f4a7c15)
     }
     /// Hash of the position in play: every timeline's last board, side to move and stored
     /// present, but none of the earlier boards. Positions reached by different move orders
