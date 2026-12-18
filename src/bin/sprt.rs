@@ -11,7 +11,7 @@ use kairos::core::promotion::PromotionOptions;
 use kairos::core::state::{MateType, State};
 use kairos::core::variants::{apply_uci_moves, position_from_uci};
 use kairos::engine::ab::{AlphaBeta, MATE};
-use kairos::engine::{report_cp, Limits, OptionValue, REPORT_SCALE};
+use kairos::engine::{display_to_record, report_cp, Limits, OptionValue, REPORT_SCALE};
 use kairos::misc::ordering::{AxisOrders, HcOrdering};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -237,6 +237,9 @@ struct Proc {
     name: String,
     /// Last search score reported in an info line (mover's view; mates as +-20000).
     last_score: Option<i32>,
+    /// The engine displays scores per timeline count ("id scale timelines"): records convert
+    /// them back to the linear REPORT_SCALE.
+    tl_scale: bool,
     /// That info line's depth and the first action of its line (the moves before `submit`).
     last_depth: Option<i32>,
     last_pv: Option<String>,
@@ -317,7 +320,7 @@ impl Proc {
                 t.push_back(line);
             }
         });
-        let mut p = Proc { child, stdin, rx, name: name.into(), last_score: None, last_depth: None, last_pv: None, stderr, stderr_reader: Some(stderr_reader) };
+        let mut p = Proc { child, stdin, rx, name: name.into(), last_score: None, tl_scale: false, last_depth: None, last_pv: None, stderr, stderr_reader: Some(stderr_reader) };
         p.send("5duci")?;
         p.wait_for("5duciok", Duration::from_secs(30))?;
         p.send("setoption name debug value false")?;
@@ -338,6 +341,10 @@ impl Proc {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
                 Ok(l) if l.starts_with(prefix) => return Ok(l),
+                Ok(l) if l == "id scale timelines" => {
+                    self.tl_scale = true;
+                    continue;
+                }
                 Ok(l) if prefix == "bestmove" && l.starts_with("nobestmove") => return Ok(l),
                 Ok(l) => {
                     if l.starts_with("info")
@@ -760,7 +767,12 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
                 None => return Ok(finish(new_result(false), "time forfeit".into(), prog)),
             }
         }
-        prog.evals.push(proc.last_score);
+        // Records keep the linear scale (eval_scale): a per-timeline display is converted back.
+        let ev = match proc.last_score {
+            Some(x) if proc.tl_scale && x.abs() < 20000 => Some(display_to_record(x, { let (a, b) = s.get_lines_range(); (b - a + 1).max(1) as usize })),
+            x => x,
+        };
+        prog.evals.push(ev);
         prog.depths.push(proc.last_depth);
         prog.pv_played.push(proc.last_pv.as_deref().is_some_and(|pv| reply.split_whitespace().skip(1).collect::<Vec<_>>().join(" ") == pv));
         if reply.starts_with("nobestmove") {

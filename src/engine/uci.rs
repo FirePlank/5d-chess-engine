@@ -74,6 +74,8 @@ pub fn run(engine: AlphaBeta) {
             "5duci" => {
                 out("id name kairos");
                 out("id author kairos");
+                // Scores are displayed per timeline count (engine::display_cp), not linear.
+                out("id scale timelines");
                 out("option name Hash type spin default 64 min 1 max 65536");
                 out(&format!("option name Threads type spin default 1 min 1 max {}", super::ab::MAX_THREADS));
                 out(&format!("option name MultiPV type spin default 1 min 1 max {}", super::ab::MAX_MULTIPV));
@@ -82,9 +84,35 @@ pub fn run(engine: AlphaBeta) {
                 out("option name Skill Level type spin default 8 min 1 max 8");
                 out("option name EvalFile type string default <empty>");
                 out("option name EvalBlend type spin default 75 min 0 max 100");
+                // The site's rule variants this build searches with `vsearch` (desktop app proto 3).
+                #[cfg(feature = "variants")]
+                out("option name RuleVariants type string default atomic,duck,hex");
                 out("5duciok");
             }
             "isready" => out("readyok"),
+            // The site's rule variants (`variants` feature): `vsearch <json>`, the JSON API's
+            // vsearch request, searched in the background (`stop` ends it); progress as
+            // `info string vinfo {...}`, the answer as `vresult {...}`.
+            #[cfg(feature = "variants")]
+            "vsearch" => {
+                if busy.load(Ordering::SeqCst) {
+                    out("info search already running");
+                    continue;
+                }
+                let req = line["vsearch".len()..].trim().to_string();
+                crate::variant::search::VSTOP.store(false, Ordering::SeqCst);
+                busy.store(true, Ordering::SeqCst);
+                let busy = busy.clone();
+                worker = Some(std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+                    let r = crate::web::json::Json::parse(&req)
+                        .and_then(|j| crate::variant::command("vsearch", &j, &mut |l| out(&format!("info string {l}"))));
+                    busy.store(false, Ordering::SeqCst);
+                    match r {
+                        Ok(j) => out(&format!("vresult {j}")),
+                        Err(e) => out(&format!("vresult {}", crate::obj![("error", e)])),
+                    }
+                }).expect("spawn search thread"));
+            }
             "5ducinewgame" => {
                 if busy.load(Ordering::SeqCst) {
                     out("info engine is busy, please run 'stop' first");
@@ -151,7 +179,11 @@ pub fn run(engine: AlphaBeta) {
                     out(&reply);
                 }).expect("spawn search thread"));
             }
-            "stop" => stop.store(true, Ordering::SeqCst),
+            "stop" => {
+                stop.store(true, Ordering::SeqCst);
+                #[cfg(feature = "variants")]
+                crate::variant::search::VSTOP.store(true, Ordering::SeqCst);
+            }
             "setoption" => {
                 let rest = line["setoption".len()..].trim();
                 let Some(rest) = rest.strip_prefix("name ") else { continue };

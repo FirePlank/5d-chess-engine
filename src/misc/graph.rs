@@ -67,15 +67,11 @@ impl Graph {
         for &v in include {
             w.must_include[v as usize] = true;
         }
-        w.parent.clear();
+        // (Only sized: each search resets these before reading them.)
         w.parent.resize(n, NIL);
-        w.base.clear();
-        w.base.extend(0..n as Index);
-        w.even.clear();
+        w.base.resize(n, 0);
         w.even.resize(n, false);
-        w.in_blossom.clear();
         w.in_blossom.resize(n, false);
-        w.in_anc.clear();
         w.in_anc.resize(n, false);
         if !augment_all(n, self.stride, &self.adj, include, w) {
             return None;
@@ -96,6 +92,13 @@ fn augment_all(n: usize, stride: usize, adj: &[u64], include: &[Index], w: &mut 
         if mate[root as usize] != NIL {
             continue;
         }
+        // The search's first step: the root's first neighbour, when free, is the path.
+        if let Some(v) = neighbors(root as usize).iter().next()
+            && mate[v as usize] == NIL {
+                mate[root as usize] = v;
+                mate[v as usize] = root;
+                continue;
+            }
         // ---- find_augmenting_path(root)
         parent.iter_mut().for_each(|x| *x = NIL);
         for (i, b) in base.iter_mut().enumerate() {

@@ -1,0 +1,99 @@
+# Builds the kairos binary for every platform and publishes a GitHub release when a version tag
+# (v2.0.0, ...) is pushed. x86-64 gets two builds: `-avx2` (x86-64-v3, nearly every CPU since
+# 2015) and a compatible one (x86-64-v2) for older processors. The 5D Chess Lab Engine app
+# downloads the right one by these asset names, so keep them stable:
+#   kairos-<os>-<arch>[-avx2][.exe], os = windows | linux | macos, arch = x64 | arm64
+# SHA256SUMS.txt lists every asset's checksum. Notes come from .github/release-notes/<tag>.md
+# when there is one.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and release
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64-avx2, os: windows-2022, target: x86_64-pc-windows-msvc, cpu: x86-64-v3, ext: .exe, test: true }
+          - { name: windows-x64, os: windows-2022, target: x86_64-pc-windows-msvc, cpu: x86-64-v2, ext: .exe, test: true }
+          - { name: linux-x64-avx2, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cpu: x86-64-v3, ext: '', test: true }
+          - { name: linux-x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cpu: x86-64-v2, ext: '', test: true }
+          - { name: linux-arm64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, cpu: generic, ext: '', test: true }
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin, cpu: apple-m1, ext: '', test: true }
+          - { name: macos-x64-avx2, os: macos-latest, target: x86_64-apple-darwin, cpu: x86-64-v3, ext: '', test: false }
+          - { name: macos-x64, os: macos-latest, target: x86_64-apple-darwin, cpu: x86-64-v2, ext: '', test: false }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+      - name: Build
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
+        run: cargo build --release --locked --features variants --bin kairos --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/${{ matrix.target }}/release/kairos${{ matrix.ext }} dist/kairos-${{ matrix.name }}${{ matrix.ext }}
+      - name: Smoke test
+        if: matrix.test
+        shell: bash
+        run: |
+          out=$( (printf '5duci\nisready\nposition startpos\ngo depth 5\n'; sleep 10) | dist/kairos-${{ matrix.name }}${{ matrix.ext }})
+          echo "$out" | tail -n 3
+          echo "$out" | grep -q 5duciok
+          echo "$out" | grep -q '^bestmove'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kairos-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          chmod +x kairos-linux-* kairos-macos-*
+          sha256sum kairos-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          notes=../.github/release-notes/$TAG.md
+          if [ -f "$notes" ]; then args=(--notes-file "$notes"); else args=(--generate-notes); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" kairos-* SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" kairos-* SHA256SUMS.txt --title "Kairos ${TAG#v}" "${args[@]}"
+          fi

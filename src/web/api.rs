@@ -245,6 +245,8 @@ impl Api {
                 Ok(ok(obj![("pgn", pgn), ("uci", g.position_command(last))]))
             }
             "search" => self.search(j, info),
+            #[cfg(feature = "variants")]
+            "vmoves" | "vplay" | "vperft" | "vsearch" => crate::variant::command(cmd, j, info).map(ok),
             "book" => {
                 // The opening book's actions for a node of the game (or a 5DUCI `position`):
                 // [{lan, pgn, play, weight}], `play` ones first by weight, then the known ones.
@@ -319,6 +321,44 @@ impl Api {
         Ok(s)
     }
 
+    /// A search's restriction (Hand and Brain): `draft`, the moves of this turn already played
+    /// (each a move object, from the position searched), and `require` {board: [l, t], kind}
+    /// ("n", "q"...), the board and the kind of piece the turn's next move is made with.
+    fn root_require(s: &crate::core::state::State, j: &Json) -> Result<Option<crate::engine::ab::RootRequire>, String> {
+        let draft = moves_of(j.get("draft"))?;
+        let req = j.get("require");
+        if draft.is_empty() && matches!(req, Json::Null) {
+            return Ok(None);
+        }
+        let from = match req {
+            Json::Null => None,
+            r => {
+                let b = r.get("board").arr();
+                let (l, t) = match (b.first().and_then(|v| v.int()), b.get(1).and_then(|v| v.int())) {
+                    (Some(l), Some(t)) => (l as i32, t as i32),
+                    _ => return Err("bad require board".into()),
+                };
+                let kind = r.get("kind").str().and_then(|k| k.bytes().next()).ok_or("bad require kind")?.to_ascii_uppercase();
+                let c = s.player();
+                let (w, h) = s.get_board_size();
+                let mut squares = Vec::new();
+                for y in 0..h {
+                    for x in 0..w {
+                        let v = crate::core::vec4::Vec4::new(x, y, t, l);
+                        let p = s.get_piece(v, c);
+                        let name = crate::core::piece::piece_name(p);
+                        if p != crate::core::piece::NO_PIECE && p != crate::core::piece::WALL_PIECE
+                            && crate::core::piece::piece_color(name) == c && crate::core::piece::to_white(name) == kind {
+                            squares.push(v);
+                        }
+                    }
+                }
+                Some(squares)
+            }
+        };
+        Ok(Some(crate::engine::ab::RootRequire { moves: draft.iter().map(|m| m.fm).collect(), from }))
+    }
+
     /// Run the engine on a 5DUCI position, answering from the opening book first if `book`.
     /// Takes search limits, clock fields (`timeLeft`, `increment`, `delay`, `delayPerTimeline`)
     /// and `multiPV` (see README).
@@ -355,9 +395,55 @@ impl Api {
         eng.set_option("MultiPV", &OptionValue::Int(multipv));
         let skill = j.get("skillLevel").int().or_else(|| int_option(options, "Skill Level")).unwrap_or(8);
         eng.set_option("Skill Level", &OptionValue::Int(skill));
+        eng.set_root_require(Self::root_require(&s, j)?);
         let stop = AtomicBool::new(false);
         let best = eng.find_best_move(&s, &limits, &stop, &mut |m| info(&m));
         let bestmove = best.map(|a| super::tree::action_lan(&s, &a));
         Ok(ok(obj![("bestmove", bestmove)]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn search(api: &mut Api, req: String) -> Vec<ExtMove> {
+        let r = Json::parse(&api.call(&req, &mut |_| {})).unwrap();
+        assert_eq!(r.get("ok").bool(), Some(true), "{req}");
+        parse_lan_moves(r.get("bestmove").str().expect("an action")).unwrap()
+    }
+
+    fn mv(m: &ExtMove) -> String {
+        let (f, t) = (m.fm.from, m.fm.to);
+        format!("{{\"from\":[{},{},{},{}],\"to\":[{},{},{},{}]}}", f.l(), f.t(), f.x(), f.y(), t.l(), t.t(), t.x(), t.y())
+    }
+
+    /// Hand and Brain: a search restricted to the rest of a turn, its next move from a named board
+    /// with a named kind of piece.
+    #[test]
+    fn restricted_root_searches_the_rest_of_the_turn() {
+        let mut api = Api::new();
+        let pos = record::variant_position("Standard - Two Timelines").unwrap();
+        let q = |extra: &str| format!("{{\"cmd\":\"search\",\"position\":{:?},\"depth\":2{}}}", pos, extra);
+        let free = search(&mut api, q(""));
+        assert_eq!(free.len(), 2, "a move on each board");
+        // The first move played: the rest of the turn keeps it.
+        let kept = search(&mut api, q(&format!(",\"draft\":[{}]", mv(&free[0]))));
+        assert!(kept.iter().any(|m| m.fm == free[0].fm), "the played move stays in the action");
+        // The other board's next move with a knight.
+        let other = free[1].fm.from;
+        let s = Api::uci_state(&pos).unwrap();
+        let knight = search(&mut api, q(&format!(",\"draft\":[{}],\"require\":{{\"board\":[{},{}],\"kind\":\"n\"}}", mv(&free[0]), other.l(), other.t())));
+        assert!(knight.iter().any(|m| m.fm == free[0].fm));
+        let k = knight.iter().find(|m| m.fm.from.l() == other.l() && m.fm.from.t() == other.t()).expect("a move from the named board");
+        let p = s.get_piece(k.fm.from, s.player());
+        assert_eq!(crate::core::piece::to_white(crate::core::piece::piece_name(p)), b'N');
+        // A plain search afterwards is not restricted.
+        let again = search(&mut api, q(""));
+        assert_eq!(again.len(), 2);
+        // Weaker levels keep the restriction too.
+        let weak = search(&mut api, q(&format!(",\"skillLevel\":2,\"require\":{{\"board\":[{},{}],\"kind\":\"p\"}}", other.l(), other.t())));
+        let pm = weak.iter().find(|m| m.fm.from.l() == other.l() && m.fm.from.t() == other.t()).expect("a pawn move from the named board");
+        assert_eq!(crate::core::piece::to_white(crate::core::piece::piece_name(s.get_piece(pm.fm.from, s.player()))), b'P');
     }
 }

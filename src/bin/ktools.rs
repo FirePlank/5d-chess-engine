@@ -1,5 +1,19 @@
 //! Command-line utilities: perft, legal-action dumps and node-count benchmarks.
 //! Positions are read as "G <promotions> <5duci position> moves <lan|submit>*" lines.
+#[cfg(feature = "prof")]
+struct CountAlloc;
+#[cfg(feature = "prof")]
+unsafe impl std::alloc::GlobalAlloc for CountAlloc {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 { kairos::misc::prof::note_alloc(); unsafe { std::alloc::System.alloc(l) } }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) { unsafe { std::alloc::System.dealloc(p, l) } }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 { kairos::misc::prof::note_alloc(); unsafe { std::alloc::System.realloc(p, l, n) } }
+}
+#[cfg(feature = "prof")]
+#[global_allocator]
+static GA: CountAlloc = CountAlloc;
+#[cfg(not(feature = "prof"))]
+#[global_allocator]
+static GA: kairos::misc::small_alloc::SmallAlloc = kairos::misc::small_alloc::SmallAlloc;
 
 use kairos::core::action::MoveSeq;
 use kairos::core::hypercuboid::HcInfo;
@@ -89,6 +103,27 @@ fn main() {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     match mode {
+        // The site's rule variants: engine matches (`vmatch <variant> <games> <A> <B> [threads]`).
+        #[cfg(feature = "variants")]
+        "vmatch" => kairos::variant::play::vmatch_cli(&args[2..]),
+        // Old against new over engine processes (the variant SPRT's shards: scripts/vsprt_run.sh).
+        #[cfg(feature = "variants")]
+        "vsprt" => kairos::variant::play::vsprt_cli(&args[2..]),
+        // 4-player 5D: a search or a self-play game (`v4 think|play ffa|teams [ms] [turns]`).
+        #[cfg(feature = "variants")]
+        "v4" => kairos::variant::four_search::cli(&args[2..]),
+        #[cfg(feature = "variants")]
+        "v4json" => kairos::variant::four_search::json_cli(&args[2..]),
+        #[cfg(feature = "variants")]
+        "v4match" => kairos::variant::four_search::match_cli(&args[2..]),
+        // Self-play records for the 4-player eval fit (`v4data <ffa|teams> <games> <nodes> <seed> <out.bin> [threads]`).
+        #[cfg(feature = "variants")]
+        "v4data" => kairos::variant::four_search::data_cli(&args[2..]),
+        // Self-play records for the variants' residual nets.
+        #[cfg(feature = "variants")]
+        "vdata" => kairos::variant::play::vdata_cli(&args[2..]),
+        #[cfg(feature = "variants")]
+        "vthink" => kairos::variant::play::vthink_cli(&args[2..]),
         "dump" => {
             let cap: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2000);
             for line in stdin.lock().lines() {
@@ -589,6 +624,8 @@ fn main() {
         "nnuedata" => nnuedata(&args[2..], &mut out),
         "xthreat" => xthreat(&args[2..], &mut out),
         "blendfit" => blendfit(&args[2..], &mut out),
+        "corrbias" => corrbias(&args[2..], &mut out),
+        "corrsim" => corrsim(&args[2..], &mut out),
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
         "nnuerecs" => nnuerecs(&args[2..], &mut out),
@@ -1178,6 +1215,7 @@ fn main() {
         "biasmine" => biasmine(&args[2..], &mut out),
         "biasprobe" => biasprobe(&args[2..], &mut out),
         "branchgen" => branchgen(&args[2..], &mut out),
+        "sacgen" => sacgen(&args[2..], &mut out),
         "tactics" => tactics(
             args.get(2).map(|s| s.as_str()).unwrap_or("data/tactics.g"),
             args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2000),
@@ -1593,6 +1631,8 @@ fn abbench(path: &str, depth: u32, out: &mut impl Write) {
     let nnue_file = std::env::var("NNUE_FILE").ok();
     let nnue_blend = std::env::var("NNUE_BLEND").ok().map(|v| v.parse::<i64>().expect("NNUE_BLEND must be an integer from 0 to 100"));
     let verbose = std::env::var_os("BENCH_VERBOSE").is_some();
+    let audit = std::env::var_os("THREAT_AUDIT").is_some();
+    kairos::engine::ab::THREAT_AUDIT.store(audit, std::sync::atomic::Ordering::Relaxed);
     let text = std::fs::read_to_string(path).expect("bench positions");
     let positions: Vec<State> = text.lines().filter(|l| l.starts_with("G ")).map(|l| parse_g_line(l).unwrap()).collect();
     assert!(!positions.is_empty(), "benchmark file has no G positions");
@@ -1633,6 +1673,12 @@ fn abbench(path: &str, depth: u32, out: &mut impl Write) {
     }
     let wall = t0.elapsed().as_secs_f64();
     let secs = search_time.as_secs_f64();
+    if audit {
+        let st: Vec<u64> = kairos::engine::ab::THREAT_STATS.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect();
+        let pct = |a: u64, b: u64| 100.0 * a as f64 / b.max(1) as f64;
+        writeln!(out, "threat audit: nodes {} | null threat {:.1}% | static threat {:.1}% | null squares in static {:.1}% of {} | static only {:.1}% | big null {:.1}% | big static {:.1}%",
+            st[0], pct(st[1], st[0]), pct(st[2], st[0]), pct(st[4], st[3]), st[3], pct(st[5], st[0]), pct(st[6], st[0]), pct(st[7], st[0])).unwrap();
+    }
     writeln!(out, "aboracle {:016x} | v2 depth {} | nodes {} in {:.6}s ({:.0} nps) | wall {:.6}s | mate counted | node-cap {}",
         h.finish(), depth, total_nodes, secs, total_nodes as f64 / secs.max(f64::MIN_POSITIVE), wall,
         node_cap.map_or_else(|| "none".into(), |n| n.to_string())).unwrap();
@@ -2306,6 +2352,112 @@ fn branchgen(args: &[String], out: &mut impl Write) {
         }
     });
     writeln!(out, "{} records from {} games -> {}", count.into_inner(), lines.len(), args[0]).unwrap();
+}
+
+/// `sacgen <out.jsonl> <plies> <nodes> <per_game> <games.jsonl>...`: positions around king-side
+/// travel sacrifices, for deep relabelling (`labelrun`). In every position of each game where
+/// the side to move has an exposure travel (`sac::exposure_travels`, any turn: a queen or bishop
+/// travelling onto a square next to an enemy royal on a past board, capturing or checking) that
+/// is a legal action on its own, up to `per_game` of them (spread by a per-game seed) are
+/// played, followed by `plies` engine actions of `nodes` nodes (+-30%). Each is written as a
+/// `labelpick` record: the game's actions up to there as opening, the sacrifice and the engine
+/// actions as the record's actions (no scores), and `label_plies` = the position before the
+/// sacrifice and every position from the reply on (the static evaluation misjudges these by
+/// pawns; a deep search does not).
+fn sacgen(args: &[String], out: &mut impl Write) {
+    use kairos::core::action::ExtMove;
+    use kairos::core::variants::{apply_uci_moves, position_from_uci};
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::Limits;
+    let (plies, nodes, per_game): (usize, u64, usize) = (args[1].parse().expect("plies"), args[2].parse().expect("nodes"), args[3].parse().expect("per_game"));
+    let mut lines: Vec<String> = Vec::new();
+    for f in &args[4..] {
+        lines.extend(std::fs::read_to_string(f).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from));
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let sink = std::sync::Mutex::new(std::fs::File::create(&args[0]).expect("create output"));
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            let (lines, next, sink, count) = (&lines, &next, &sink, &count);
+            std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn_scoped(sc, move || loop {
+                    let g = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(line) = lines.get(g) else { break };
+                    let (Some(pos), Some(moves)) = (json_field(line, "position"), json_field(line, "moves")) else { continue };
+                    let Ok(mut s) = position_from_uci(pos) else { continue };
+                    let acts: Vec<&str> = moves.split(" submit").map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+                    let mut z = (g as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+                    let mut rnd = move || {
+                        z ^= z << 13;
+                        z ^= z >> 7;
+                        z ^= z << 17;
+                        z
+                    };
+                    // (random key, actions played before, the position, the sacrifice's text, the position after it)
+                    let mut cands: Vec<(u64, usize, String, State)> = Vec::new();
+                    for (i, a) in acts.iter().enumerate() {
+                        for fm in kairos::engine::sac::exposure_travels(&s, i32::MAX) {
+                            let mut b = s.clone();
+                            let Some(em) = b.normalize_promotion(ExtMove::new(fm, kairos::core::piece::NO_PIECE)) else { continue };
+                            let text = em.lan(&b);
+                            if b.apply_ext::<false>(em) && b.submit::<false>() && !b.royal_capturable(b.get_present().1) {
+                                cands.push((rnd(), i, text, b));
+                            }
+                        }
+                        if apply_uci_moves(&mut s, &format!("{} submit", a)).is_err() {
+                            break;
+                        }
+                    }
+                    cands.sort_by_key(|c| c.0);
+                    let mut recs: Vec<String> = Vec::new();
+                    let mut e = AlphaBeta::new();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    for (_, i, sac, mut b) in cands.into_iter().take(per_game) {
+                        let prefix: String = acts[..i].iter().map(|x| format!("{} submit ", x)).collect();
+                        let mut bm = format!("{} submit ", sac);
+                        let mut n_act = 1;
+                        for _ in 0..plies {
+                            let n = nodes * (70 + rnd() % 61) / 100;
+                            e.new_game();
+                            let Some(act) = e.find_best_move(&b, &Limits { nodes: Some(n), ..Default::default() }, &stop, &mut |_| {}) else { break };
+                            let mut text = String::new();
+                            let mut ok = true;
+                            for em in act.moves() {
+                                text += &em.lan(&b);
+                                text.push(' ');
+                                let Some(nm) = b.normalize_promotion(*em) else { ok = false; break };
+                                b.apply_ext::<false>(nm);
+                            }
+                            if !ok || !b.submit::<false>() {
+                                break;
+                            }
+                            bm += &format!("{}submit ", text);
+                            n_act += 1;
+                        }
+                        // Position 2 (the reply to the sacrifice) is in check more often than not.
+                        if n_act < 3 {
+                            continue;
+                        }
+                        let label: Vec<String> = std::iter::once(1).chain(3..=n_act).map(|p| p.to_string()).collect();
+                        recs.push(format!(
+                            "{{\"game\": \"{}s{}\", \"new_first\": true, \"score\": 0.5, \"reason\": \"action limit\", \"actions\": {}, \"evals\": [{}], \"position\": \"{}\", \"moves\": \"{}{}\",\"label_plies\":[{}]}}",
+                            g, i, n_act, vec!["null"; n_act].join(","), esc(pos), prefix, bm.trim_end(), label.join(",")
+                        ));
+                    }
+                    let mut f = sink.lock().unwrap();
+                    for r in &recs {
+                        writeln!(f, "{}", r).unwrap();
+                    }
+                    count.fetch_add(recs.len(), std::sync::atomic::Ordering::Relaxed);
+                })
+                .unwrap();
+        }
+    });
+    writeln!(out, "{} sacrifice lines from {} games -> {}", count.into_inner(), lines.len(), args[0]).unwrap();
 }
 
 /// `biasprobe <file.g> <short nodes> <deep nodes>`: per G line, from the side to move's view:
@@ -4576,6 +4728,231 @@ fn matescan(args: &[String], out: &mut impl Write) {
 /// `blendfit games.jsonl...`: per quiet position (as `NNUE_QUIET` keeps them) of games with a
 /// result: active timelines, all timelines, handcrafted and NNUE evaluation (side to move's view)
 /// and the result for the side to move, tab-separated, for fitting `EvalBlend` per timeline count.
+/// `corrbias <labels.tsv> <games.jsonl>`: per labelled position (labels keyed by game line and
+/// ply, as `nnuedata` reads them), the deep score, the engine's static evaluation (blend as in
+/// play) and the correction-history keys of the corrhist5d patch with readable 5D features, as
+/// TSV, to measure which keys explain the static evaluation's error.
+fn corrbias(args: &[String], out: &mut impl Write) {
+    let labels: std::collections::HashMap<(usize, usize), i32> = std::fs::read_to_string(&args[0])
+        .expect("labels")
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let mate = f.get(4) == Some(&"1");
+            let score: i32 = f.get(2)?.parse().ok()?;
+            (!mate && score.abs() < 20000).then_some(((f[0].parse().ok()?, f[1].parse().ok()?), score))
+        })
+        .collect();
+    let lines: Vec<String> = std::fs::read_to_string(&args[1]).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    let threads = 14;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(256);
+    fn mix(k: u64, x: u64) -> u64 {
+        let k = (k ^ x).wrapping_mul(0xbf58476d1ce4e5b9);
+        k ^ (k >> 29)
+    }
+    std::thread::scope(|sc| {
+        for tid in 0..threads {
+            let (lines, tx, labels) = (&lines, tx.clone(), &labels);
+            sc.spawn(move || {
+                let mut e = kairos::engine::ab::AlphaBeta::new();
+                let mut g = tid;
+                while g < lines.len() {
+                    let game = g;
+                    g += threads;
+                    let mut ply = 0;
+                    let mut text = String::new();
+                    let _ = replay_game(&lines[game], |s, _, _| {
+                        ply += 1;
+                        let Some(&deep) = labels.get(&(game, ply)) else { return };
+                        let (h, n) = e.eval_parts(s);
+                        let stat = n.map_or(h, |n| (h * 25 + n * 75) / 100);
+                        let (amin, amax) = s.get_active_range();
+                        let (lmin, lmax) = s.get_lines_range();
+                        let (pt, pc) = s.get_present();
+                        let mut k = [0x9e3779b97f4a7c15u64, 0x6a09e667f3bcc909, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1];
+                        k[3] = mix(mix(k[3], (amin as u64) << 32 | amax as u32 as u64), (lmin as u64) << 32 | lmax as u32 as u64);
+                        let mut lags = String::new();
+                        let (mut roy_w, mut roy_b) = (0u32, 0u32);
+                        for l in amin..=amax {
+                            let (t, c) = s.get_timeline_end(l);
+                            let b = s.board(l, t, c);
+                            let (w, bl) = (b.white(), b.black());
+                            let pawns = b.lpawn();
+                            let line = l as u64;
+                            k[0] = mix(mix(mix(k[0], pawns & w), pawns & bl), line);
+                            for (i, own) in [(1, w), (2, bl)] {
+                                let pieces = own & !pawns;
+                                k[i] = mix(mix(mix(mix(k[i], pieces), pieces & b.sliding()), pieces & b.lknight()), line);
+                            }
+                            let lag = ((pt * 2 + pc as i32) - (t * 2 + c as i32)).clamp(-3, 3);
+                            lags.push_str(&lag.to_string());
+                            lags.push(',');
+                            k[3] = mix(k[3], (lag + 4) as u64);
+                            k[4] = mix(mix(mix(k[4], b.royal() & w), b.royal() & bl), line);
+                            roy_w += (b.royal() & w).count_ones();
+                            roy_b += (b.royal() & bl).count_ones();
+                        }
+                        text.push_str(&format!(
+                            "{deep}\t{stat}\t{h}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{amin}\t{amax}\t{lmin}\t{lmax}\t{lags}\t{roy_w}\t{roy_b}\t{game}\t{ply}\n",
+                            n.unwrap_or(h), pc as u8, k[0], k[1], k[2], k[3], k[4]
+                        ));
+                    });
+                    if !text.is_empty() && tx.send(text).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        writeln!(out, "deep\tstatic\thce\tnn\tblack\tk_pawn\tk_npw\tk_npb\tk_shape\tk_royal\tamin\tamax\tlmin\tlmax\tlags\troy_w\troy_b\tgame\tply").unwrap();
+        for t in rx {
+            out.write_all(t.as_bytes()).unwrap();
+        }
+    });
+}
+
+/// `corrsim <dump dir>`: replays the correction-history learning events an instrumented
+/// corrhist5d build logged (CORR_DUMP) and scores settings prequentially (each event predicted
+/// before it updates the tables, as in the search). An event bounds the true value (lower when
+/// the node raised alpha, upper on a fail low): the loss counts only misses on the side the
+/// bound vouches for, capped at 3000.
+fn corrsim(args: &[String], out: &mut impl Write) {
+    const SLOTS: usize = 1 << 14;
+    #[derive(Clone, Copy)]
+    struct Ev {
+        raw: i32,
+        best: i32,
+        raised: bool,
+        depth: i32,
+        keys: [u32; 5],
+    }
+    let mut runs: Vec<Vec<Ev>> = Vec::new();
+    let mut files: Vec<_> = std::fs::read_dir(&args[0]).expect("dir").filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    files.sort();
+    for f in files {
+        let text = std::fs::read_to_string(&f).expect("read");
+        let mut v = Vec::new();
+        for l in text.lines() {
+            let x: Vec<i64> = l.split('\t').filter_map(|t| t.parse().ok()).collect();
+            if x.len() < 10 {
+                continue;
+            }
+            let keys = std::array::from_fn(|i| (x[5 + i] as usize - i * 2 * SLOTS) as u32);
+            v.push(Ev { raw: x[0] as i32, best: x[1] as i32, raised: x[2] != 0, depth: x[3] as i32, keys });
+        }
+        runs.push(v);
+    }
+    let n: usize = runs.iter().map(|r| r.len()).sum();
+    writeln!(out, "{} runs, {} events", runs.len(), n).unwrap();
+    struct Cfg {
+        name: String,
+        weight: [i64; 5],
+        share: [i64; 5],
+        limit: i64,
+        mul: (i64, i64),
+        cap: i64,
+    }
+    let sim = |c: &Cfg| -> f64 {
+        let (mut loss, mut base) = (0f64, 0f64);
+        for r in &runs {
+            let mut corr = vec![[0i64; 2 * SLOTS]; 5];
+            for e in r {
+                let pred: i64 = (0..5).map(|i| corr[i][e.keys[i] as usize] * c.weight[i]).sum::<i64>() / c.limit;
+                let ev = e.raw as i64 + pred;
+                let (best, raw) = (e.best as i64, e.raw as i64);
+                let (m, m0) = if e.raised { ((best - ev).max(0), (best - raw).max(0)) } else { ((ev - best).max(0), (raw - best).max(0)) };
+                loss += (m.min(3000) as f64).powi(2);
+                base += (m0.min(3000) as f64).powi(2);
+                if (best > ev) != e.raised {
+                    continue;
+                }
+                let b = ((best - ev) * e.depth as i64 * if e.raised { c.mul.0 } else { c.mul.1 } / 128).clamp(-c.cap, c.cap);
+                for i in 0..5 {
+                    if c.weight[i] == 0 {
+                        continue;
+                    }
+                    let bi = b * c.share[i] / 128;
+                    let h = &mut corr[i][e.keys[i] as usize];
+                    *h = (*h + bi - *h * bi.abs() / c.limit).clamp(-c.limit, c.limit);
+                }
+            }
+        }
+        1.0 - loss / base
+    };
+    let pw = [60i64, 50, 50, 80, 60];
+    let ps = [128i64, 179, 179, 128, 144];
+    let names = ["pawn", "np_w", "np_b", "shape", "royal"];
+    let cfg = |name: String, weight: [i64; 5], share: [i64; 5]| Cfg { name, weight, share, limit: 1024, mul: (12, 19), cap: 256 };
+    let mut best = (f64::MIN, String::new(), [0i64; 5]);
+    let report = |c: Cfg, best: &mut (f64, String, [i64; 5]), out: &mut dyn Write| {
+        let g = sim(&c);
+        writeln!(out, "{:48} gain {:+.4}", c.name, g).unwrap();
+        out.flush().unwrap();
+        if g > best.0 {
+            *best = (g, c.name.clone(), c.weight);
+        }
+    };
+    for m in [1i64, 2, 4, 8, 16, 32] {
+        report(cfg(format!("patch weights x{m}"), pw.map(|w| w * m), ps), &mut best, out);
+    }
+    let w = best.2;
+    for i in 0..5 {
+        let mut w2 = w;
+        w2[i] = 0;
+        report(cfg(format!("best without {}", names[i]), w2, ps), &mut best, out);
+    }
+    let w = best.2;
+    for i in 0..5 {
+        for f in [2i64, 4] {
+            let mut w2 = w;
+            w2[i] *= f;
+            report(cfg(format!("best with {} x{f}", names[i]), w2, ps), &mut best, out);
+        }
+    }
+    let w = best.2;
+    for i in 0..5 {
+        let mut w2 = w;
+        w2[i] /= 2;
+        report(cfg(format!("best with {} halved", names[i]), w2, ps), &mut best, out);
+    }
+    let w = best.2;
+    report(cfg("best, equal shares".into(), w, [128; 5]), &mut best, out);
+    for (a, b) in [(6i64, 10i64), (24, 38), (48, 76)] {
+        let mut c = cfg(format!("best, bonus {a}/{b}"), w, ps);
+        c.mul = (a, b);
+        report(c, &mut best, out);
+    }
+    for cap in [128i64, 512] {
+        let mut c = cfg(format!("best, bonus cap {cap}"), w, ps);
+        c.cap = cap;
+        report(c, &mut best, out);
+    }
+    writeln!(out, "best: {:+.4} {} weights {:?}", best.0, best.1, best.2).unwrap();
+    // Coordinate descent from the best weights with equal shares and a 128 bonus cap.
+    let mut c = Cfg { name: "descent".into(), weight: best.2, share: [128; 5], limit: 1024, mul: (12, 19), cap: 128 };
+    let mut g = sim(&c);
+    for round in 0..3 {
+        for p in 0..8 {
+            for f in [7i64, 14] {
+                let mut t = Cfg { name: String::new(), ..c };
+                match p {
+                    0..=4 => t.weight[p] = (t.weight[p] * f / 10).max(1),
+                    5 => t.cap = (t.cap * f / 10).max(8),
+                    6 => t.mul.0 = (t.mul.0 * f / 10).max(1),
+                    _ => t.mul.1 = (t.mul.1 * f / 10).max(1),
+                }
+                let gt = sim(&t);
+                if gt > g + 0.0005 {
+                    g = gt;
+                    c = t;
+                }
+            }
+        }
+        writeln!(out, "round {round}: gain {g:+.4} weights {:?} cap {} bonus {}/{}", c.weight, c.cap, c.mul.0, c.mul.1).unwrap();
+        out.flush().unwrap();
+    }
+}
+
 fn blendfit(args: &[String], out: &mut impl Write) {
     use kairos::engine::hce;
     let mut lines: Vec<String> = Vec::new();
