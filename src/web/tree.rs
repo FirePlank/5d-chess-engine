@@ -56,7 +56,7 @@ pub enum Status {
     Unknown,
 }
 
-/// How many times a position must arise for the game to be drawn. Seven, not the chess three or
+/// How many times in a row a position must come round (see `Game::repetitions`) for the game to be drawn. Seven, not the chess three or
 /// five: a bishop (or any long traveller) crosses a position's many boards in so many ways that
 /// fewer repeats are no sign of a stuck game.
 pub const REPETITION_DRAW: usize = 7;
@@ -86,6 +86,23 @@ pub fn action_san_pair(s: &State, act: &Action) -> (String, String) {
 pub fn lone_board(s: &State) -> bool {
     let ts = s.get_timeline_status();
     ts.mandatory.len() + ts.optional.len() <= 1
+}
+
+/// The repetition count of a game's positions, newest first (`keys[0]` the current one): the
+/// largest `n` such that, for some even loop length `p`, the last `p * (n - 1)` positions each
+/// equal the one `p` before them. Each loop length is followed back only as far as it keeps
+/// repeating, so a game with no loop costs a comparison or two per length.
+pub fn loops_of(keys: &[u64]) -> usize {
+    let mut best = 1;
+    let mut p = 2;
+    while p < keys.len() {
+        // How far back the sequence keeps repeating with period p: keys[m] == keys[m + p] for
+        // m = 0..run, so the loop's position stands at 0, p, 2p, ... up to run + p - 1.
+        let run = (0..keys.len() - p).take_while(|&m| keys[m] == keys[m + p]).count();
+        best = best.max(1 + (run + p - 1) / p);
+        p += 2;
+    }
+    best
 }
 
 impl Status {
@@ -301,18 +318,20 @@ impl Game {
         Ok(id)
     }
 
-    /// How many times the position of node `id` has arisen on the way to it (itself included).
+    /// How many times in a row the position of node `id` has come round: the game is going round
+    /// a loop of `p` actions (an even number: the side to move is part of a position), and this
+    /// is how many times it has been through the loop's position, this one included. The count
+    /// is of one unbroken loop (every position of the last `p * (n - 1)` actions equals the one
+    /// `p` actions before it), not of the position's visits anywhere in the game. 1: not in a loop.
     pub fn repetitions(&self, id: usize) -> usize {
-        let key = self.nodes[id].state.repetition_key();
-        let mut n = 0;
+        let mut keys = Vec::with_capacity(self.nodes[id].ply + 1);
         let mut at = Some(id);
         while let Some(i) = at {
-            if self.nodes[i].state.repetition_key() == key {
-                n += 1;
-            }
+            keys.push(self.nodes[i].state.repetition_key());
             at = self.nodes[i].parent;
         }
-        n
+        // keys[0] is the position itself, keys[m] the one m actions earlier.
+        loops_of(&keys)
     }
 
     pub fn status(&mut self, id: usize) -> Status {
@@ -661,6 +680,29 @@ mod tests {
             }
         }
         assert_eq!(g.repetitions(node), 1);
+        assert_ne!(g.status(node), Status::Repetition);
+    }
+
+    /// The start position seven times, but by routes that never settle into a loop: not a draw.
+    #[test]
+    fn scattered_visits_are_not_repetition() {
+        let pos = crate::web::record::variant_position("Standard").unwrap();
+        let mut g = Game::new(&pos).unwrap();
+        let mut node = 0;
+        // Out by the c3 or the a3 square, and back: 2 + 4 turns of the same position, but the
+        // routes (c, c, a, c, a, a, c) never repeat with a fixed period.
+        let routes = ['c', 'c', 'a', 'c', 'a', 'a', 'c'];
+        for (round, r) in routes.iter().enumerate() {
+            let t = round * 2;
+            let (out_w, out_b, back_w, back_b) = if *r == 'c' { ("b1c3", "b8c6", "c3b1", "c6b8") } else { ("b1a3", "b8a6", "a3b1", "a6b8") };
+            for (dt, mv) in [(1, out_w), (1, out_b), (2, back_w), (2, back_b)] {
+                node = g.add_child(node, &parse_lan_moves(&format!("(0T{}){}", t + dt, mv)).unwrap()).unwrap();
+            }
+        }
+        let start_key = g.nodes[0].state.repetition_key();
+        let visits = (0..g.nodes.len()).filter(|&i| g.nodes[i].state.repetition_key() == start_key).count();
+        assert_eq!(visits, 8, "the start position is on the board eight times, counting the start");
+        assert!(g.repetitions(node) < REPETITION_DRAW);
         assert_ne!(g.status(node), Status::Repetition);
     }
 }
