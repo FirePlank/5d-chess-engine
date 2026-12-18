@@ -163,8 +163,9 @@ const TRAVEL_MATE_PLY: usize = 2;
 /// hundreds with many timelines; past this the check counts as no mate).
 const TRAVEL_MATE_STEPS: u32 = 1024;
 /// Legal completions (moves on the other boards the side to move must play) tried with each
-/// checking travel of `travel_mate`.
-const TRAVEL_MATE_COMPLETIONS: usize = 8;
+/// checking travel of `travel_mate`. Of the mates it finds, 84% come with the first completion
+/// and 98.5% within three, while every completion costs an evasion search (`is_mate`).
+const TRAVEL_MATE_COMPLETIONS: usize = 3;
 /// The same at the root, which has the time for more.
 const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 /// Hypercuboids the cursor may take on a capturing travel (`optional_travels`) before it gives
@@ -909,6 +910,9 @@ pub struct AlphaBeta {
     last_proven: bool,
     /// The main thread's last search, for a resumed one.
     resume: Option<SearchResume>,
+    /// The checking moves of each root action that gives check with other moves beside them
+    /// (an interior node's `check_part`): from the root's generation, shared with the helpers.
+    root_checks: Arc<std::collections::HashMap<MoveSeq, Vec<FullMove>>>,
     /// Search threads (`Threads`), this one included.
     threads: usize,
     /// `MultiPV`: root lines searched exactly and reported (1: the plain search).
@@ -1480,6 +1484,7 @@ impl AlphaBeta {
             last_score: 0,
             last_proven: false,
             resume: None,
+            root_checks: Arc::default(),
             threads: 1,
             multipv: 1,
             own_book: false,
@@ -5123,6 +5128,7 @@ struct HelperJob {
     /// Node counters of this search's helpers (this one's: `thread_id - 1`).
     counters: Arc<Vec<NodeCounter>>,
     done: std::sync::mpsc::Sender<ThreadResult>,
+    root_checks: Arc<std::collections::HashMap<MoveSeq, Vec<FullMove>>>,
 }
 
 enum HelperMsg {
@@ -5174,12 +5180,13 @@ impl Helper {
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
-                            let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done } = *job;
+                            let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done, root_checks } = *job;
                             if stop.load(Ordering::Relaxed) {
                                 continue; // That search is over already.
                             }
                             e.tt = tt;
                             e.multipv = multipv;
+                            e.root_checks = root_checks;
                             if !match (&e.nnue, &nnue) {
                                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                                 (None, None) => true,
@@ -5555,6 +5562,7 @@ impl AlphaBeta {
         agen.limit_classes(travels as i32, TRAVEL_CAPTURE_STEPS);
         let mut full = Some(ss);
         let mut roots: Vec<(i32, MoveSeq)> = Vec::new();
+        let mut root_checks = std::collections::HashMap::new();
         // Enumerating every root action can take seconds with many timelines: spend at most
         // a quarter of the budget on it (always keeping at least one action), and stop at once
         // when told to.
@@ -5582,6 +5590,16 @@ impl AlphaBeta {
                     // Restricted: the cap counts only the actions that may be searched.
                     if restricted && self.root_excluded(&a) {
                         continue;
+                    }
+                    let part: Vec<FullMove> = Self::check_part(&agen)
+                        .into_iter()
+                        .filter_map(|(n, c)| match hc.entry(n, c) {
+                            Entry::Physical { m, .. } | Entry::Arriving { m, .. } => Some(*m),
+                            _ => None,
+                        })
+                        .collect();
+                    if !part.is_empty() {
+                        root_checks.insert(a.clone(), part);
                     }
                     if full.is_some() && Self::travel_class(&mut agen, travels) {
                         travel_acts.push(a.clone());
@@ -5640,6 +5658,7 @@ impl AlphaBeta {
             roots.retain(|r| r.1 != *m);
             roots.insert(0, (i32::MAX, m.clone()));
         }
+        self.root_checks = Arc::new(root_checks);
         let best = self.search_roots(root, roots, roots_complete, max_depth, start, plan.as_ref(), info, None);
         match future_mate {
             Some(m) if self.last_score < MATE - 1 => {
@@ -5706,6 +5725,7 @@ impl AlphaBeta {
                 stop: helper_stop.clone(),
                 counters: counters.clone(),
                 done: done.clone(),
+                root_checks: self.root_checks.clone(),
             };
             if h.tx.send(HelperMsg::Search(Box::new(job))).is_ok() {
                 launched += 1;
@@ -5839,6 +5859,11 @@ impl AlphaBeta {
                     all_proven = roots_complete;
                     scores = Vec::with_capacity(roots.len());
                     let mut top = -INF;
+                    // The checks searched so far (see `check_part`): the same check again with
+                    // other moves on the other boards is reduced as a quiet action is, as at
+                    // interior nodes (at many timelines most late root actions are such variants).
+                    let mut checks_seen: Vec<&[FullMove]> = Vec::new();
+                    let root_checks = self.root_checks.clone();
                     let (iter_nodes0, mut best_nodes) = (self.nodes, 0u64);
                     for (k, (_, act)) in roots.iter().enumerate() {
                         let act_nodes0 = self.nodes;
@@ -5858,7 +5883,14 @@ impl AlphaBeta {
                             // child is a quiescence search (re-searched at full depth if it
                             // beats alpha).
                             let base = lmr(depth, k) - 1;
-                            let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else { 0 };
+                            let variant = child_check == Some(true) && root_checks.get(act).is_some_and(|p| {
+                                let seen = checks_seen.contains(&p.as_slice());
+                                if !seen {
+                                    checks_seen.push(p);
+                                }
+                                seen
+                            });
+                            let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else if variant { base.clamp(0, (depth - 2).max(0)) } else { 0 };
                             self.known_check = child_check;
                             let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
                             if !self.aborted && v > alpha && r > 0 {
