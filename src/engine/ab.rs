@@ -224,6 +224,9 @@ const DEFAULT_HASH_MB: usize = 64;
 /// timelines (a travel onto a king left in check), but those mates are found by the search and
 /// are not divided; only the static terms' claims of a winning position are.
 const NO_MATERIAL_DIV: i32 = 16;
+/// The search watches for the draw by repetition (`docs/repetition_rule.md`) only when the
+/// game's own last positions already go this many times round a loop.
+const REP_WATCH: usize = 3;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -971,6 +974,10 @@ pub struct AlphaBeta {
     threat_ext: Vec<u8>,
     /// Fail highs at each ply since the parent's move loop began (Stockfish's `cutoffCnt`).
     cutoff_cnt: Vec<u32>,
+    /// `State::repetition_key` of the game's positions (oldest first) followed by those of the
+    /// current search path, for the draw by repetition (`docs/repetition_rule.md`). Empty unless
+    /// the game is already in a loop (`REP_WATCH`), and then the search does no repetition work.
+    rep: Vec<u64>,
 }
 
 // The raw stop and node-count pointers are only dereferenced during a search, while what
@@ -1515,6 +1522,7 @@ impl AlphaBeta {
             pv_lens: vec![0; MAX_PLY + 2],
             threat_ext: vec![0; MAX_PLY + 2],
             cutoff_cnt: vec![0; MAX_PLY + 3],
+            rep: Vec::new(),
         }
     }
 
@@ -3588,10 +3596,61 @@ impl AlphaBeta {
     }
 
     fn qsearch(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
+        let watch = !self.rep.is_empty();
+        if watch && self.rep_enter(s, ply, known_check) {
+            return 0;
+        }
+        let v = self.qsearch_here(s, ply, alpha, beta, qd, known_check);
+        if watch {
+            self.rep.pop();
+        }
+        v
+    }
+
+    /// `qsearch` of the node's own position (already counted for repetitions).
+    fn qsearch_here(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
         let saved = self.hist_chk;
         let v = self.qsearch_inner(s, ply, alpha, beta, qd, known_check);
         self.hist_chk = saved;
         v
+    }
+
+    /// Puts the position on the repetition path (`rep`): true when it draws by repetition (then
+    /// it is not left on the path). A royal in check may be mated, which decides the game
+    /// first: such a position is searched as usual.
+    #[cold]
+    fn rep_enter(&mut self, s: &State, ply: usize, known_check: Option<bool>) -> bool {
+        self.rep.push(s.repetition_key());
+        if Self::loops(&self.rep) >= crate::web::tree::REPETITION_DRAW && !known_check.unwrap_or_else(|| self.in_check(s)) {
+            self.rep.pop();
+            self.pv_clear(ply);
+            self.proven = false;
+            return true;
+        }
+        false
+    }
+
+    /// `web::tree::loops_of` of positions given oldest first: the largest `n` such that, for
+    /// some even loop length `p`, the last `p * (n - 1)` positions each equal the one `p` before.
+    fn loops(keys: &[u64]) -> usize {
+        let n = keys.len();
+        let mut best = 1;
+        let mut p = 2;
+        while p < n {
+            let run = (0..n - p).take_while(|&m| keys[n - 1 - m] == keys[n - 1 - m - p]).count();
+            best = best.max(1 + (run + p - 1) / p);
+            p += 2;
+        }
+        best
+    }
+
+    /// The game's positions up to the one searched next (`State::repetition_key` of each, oldest
+    /// first, the current one last), for the draw by repetition.
+    pub fn set_game_history(&mut self, keys: &[u64]) {
+        self.rep.clear();
+        if Self::loops(keys) >= REP_WATCH {
+            self.rep.extend_from_slice(keys);
+        }
     }
 
     fn qsearch_inner(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
@@ -3922,6 +3981,23 @@ impl AlphaBeta {
     }
 
     fn negamax(&mut self, s: &mut State, depth: i32, ply: usize, alpha: i32, beta: i32, pv: bool) -> i32 {
+        let watch = !self.rep.is_empty();
+        if watch {
+            let kc = self.known_check.take();
+            if self.rep_enter(s, ply, kc) {
+                return 0;
+            }
+            self.known_check = kc;
+        }
+        let v = self.negamax_here(s, depth, ply, alpha, beta, pv);
+        if watch {
+            self.rep.pop();
+        }
+        v
+    }
+
+    /// `negamax` of the node's own position (already counted for repetitions).
+    fn negamax_here(&mut self, s: &mut State, depth: i32, ply: usize, alpha: i32, beta: i32, pv: bool) -> i32 {
         let saved = self.hist_chk;
         let v = self.negamax_inner(s, depth, ply, alpha, beta, pv);
         self.hist_chk = saved;
@@ -3932,7 +4008,7 @@ impl AlphaBeta {
         let known_check = self.known_check.take();
         self.pv_clear(ply);
         if depth <= 0 {
-            return self.qsearch(s, ply, alpha, beta, QDEPTH, known_check);
+            return self.qsearch_here(s, ply, alpha, beta, QDEPTH, known_check);
         }
         self.nodes += 1;
         let (lmin, lmax) = s.get_lines_range();
@@ -4066,7 +4142,7 @@ impl AlphaBeta {
             {
                 let e = self.static_eval(s);
                 if e < beta - 1 - RAZOR_BASE - RAZOR_SQ * depth * depth {
-                    let v = self.qsearch(s, ply, beta - 1, beta, QDEPTH, Some(false));
+                    let v = self.qsearch_here(s, ply, beta - 1, beta, QDEPTH, Some(false));
                     if self.aborted {
                         return 0;
                     }
@@ -4167,7 +4243,7 @@ impl AlphaBeta {
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
-                        let v = self.negamax(s, (depth - 1) / 2, ply, sb - 1, sb, false);
+                        let v = self.negamax_here(s, (depth - 1) / 2, ply, sb - 1, sb, false);
                         (self.excluded, self.excl_key) = outer;
                         if self.aborted {
                             return 0;
@@ -5150,6 +5226,8 @@ struct HelperJob {
     /// The main thread's evaluation network (`EvalFile`) and its share (`EvalBlend`).
     nnue: Option<Arc<super::nnue::Model>>,
     nnue_blend: i32,
+    /// The main thread's repetition watch (`AlphaBeta::rep`).
+    rep: Vec<u64>,
     start: Instant,
     tt: Arc<TtTable>,
     stop: Arc<AtomicBool>,
@@ -5208,12 +5286,13 @@ impl Helper {
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
-                            let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, start, tt, stop, counters, done, root_checks } = *job;
+                            let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, rep, start, tt, stop, counters, done, root_checks } = *job;
                             if stop.load(Ordering::Relaxed) {
                                 continue; // That search is over already.
                             }
                             e.tt = tt;
                             e.multipv = multipv;
+                            e.rep = rep;
                             e.root_checks = root_checks;
                             if !match (&e.nnue, &nnue) {
                                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -5748,6 +5827,7 @@ impl AlphaBeta {
                 multipv: self.multipv,
                 nnue: self.nnue.clone(),
                 nnue_blend: self.nnue_blend,
+                rep: self.rep.clone(),
                 start,
                 tt: self.tt.clone(),
                 stop: helper_stop.clone(),
@@ -6356,6 +6436,53 @@ mod tests {
             _ => rest.find(' ').unwrap_or(rest.len()),
         };
         &rest[..end]
+    }
+
+    /// Knight shuffle Nc3 Nc6 Nb1 Nb8 from the start: the keys of the positions after each of
+    /// `actions` actions (the start included), and the state after the last.
+    fn knight_shuffle(actions: usize) -> (State, Vec<u64>) {
+        let mut s = crate::core::variants::startpos();
+        let mut keys = vec![s.repetition_key()];
+        for a in 0..actions {
+            let t = a / 2 + 1;
+            let mv = ["b1c3", "b8c6", "c3b1", "c6b8"][a % 4];
+            crate::core::variants::apply_uci_moves(&mut s, &format!("(0T{t}){mv} submit")).expect("shuffle");
+            keys.push(s.repetition_key());
+        }
+        (s, keys)
+    }
+
+    /// The search draws the seventh round of a loop (`docs/repetition_rule.md`), counting the
+    /// game's history, and with no loop in the history it searches exactly as without one.
+    #[test]
+    fn seventh_round_of_a_loop_is_a_draw() {
+        // Six rounds less one action: the start position has come round six times.
+        let (s, keys) = knight_shuffle(23);
+        let newest_first: Vec<u64> = keys.iter().rev().copied().collect();
+        assert_eq!(AlphaBeta::loops(&keys), crate::web::tree::loops_of(&newest_first));
+        let (mut seventh, all) = knight_shuffle(24);
+        assert_eq!(AlphaBeta::loops(&all), crate::web::tree::REPETITION_DRAW);
+        let mut e = AlphaBeta::new();
+        e.set_option("Hash", &OptionValue::Int(1));
+        e.set_game_history(&keys);
+        assert!(!e.rep.is_empty(), "a game six rounds into a loop is watched");
+        // Black's Nb8 makes the seventh: a draw, whatever the evaluation says.
+        assert_eq!(e.negamax(&mut seventh, 3, 1, -INF, INF, true), 0);
+        assert_eq!(e.rep, keys, "the search path is left as it was");
+        // A history with no loop is not watched, and the search is unchanged.
+        let (s2, keys2) = knight_shuffle(2);
+        e.set_game_history(&keys2);
+        assert!(e.rep.is_empty());
+        let stop = AtomicBool::new(false);
+        let limits = Limits { depth: Some(4), ..Default::default() };
+        let (mut a, mut b) = (AlphaBeta::new(), AlphaBeta::new());
+        a.set_option("Hash", &OptionValue::Int(1));
+        b.set_option("Hash", &OptionValue::Int(1));
+        b.set_game_history(&keys2);
+        let ra = a.find_best_move(&s2, &limits, &stop, &mut |_| {}).map(|x| crate::web::tree::action_lan(&s2, &x));
+        let rb = b.find_best_move(&s2, &limits, &stop, &mut |_| {}).map(|x| crate::web::tree::action_lan(&s2, &x));
+        assert_eq!((ra, a.nodes, a.last_score), (rb, b.nodes, b.last_score));
+        let _ = s;
     }
 
     #[test]
