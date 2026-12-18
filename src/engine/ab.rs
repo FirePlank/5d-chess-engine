@@ -3382,16 +3382,15 @@ impl AlphaBeta {
         false
     }
 
-    /// Whether a quiet physical move of `act` newly attacks the zone of an exposed enemy royal
-    /// (its square and the squares next to it) on its board: one with at most one pawn of its
-    /// own next to it.
+    /// Whether a quiet move of `act` newly attacks the zone of an exposed enemy royal (its square
+    /// and the squares next to it) on the board it lands on: one with at most one pawn of its own
+    /// next to it. A travel's arrival counts as new on its board (the exposed royal is reached by
+    /// travel).
     fn king_pressure(s: &State, act: &MoveSeq) -> Vec<FullMove> {
         let c = s.get_present().1;
         act.iter().copied().filter(|m| {
-            if m.from.tl() != m.to.tl() {
-                return false;
-            }
-            let b = s.board(m.from.l(), m.from.t(), c);
+            let travel = m.from.tl() != m.to.tl();
+            let b = if travel { s.board(m.to.l(), m.to.t(), c) } else { s.board(m.from.l(), m.from.t(), c) };
             let royals = b.royal() & b.hostile(c);
             if royals == 0 {
                 return false;
@@ -3406,15 +3405,15 @@ impl AlphaBeta {
             }
             let (f, t) = (m.from.xy(), m.to.xy());
             let occ = b.occupied();
-            let occ_after = (occ & !pmask(f)) | pmask(t);
-            let att = |sq: i32, o| match b.kind(f) {
+            let (kind, occ_after) = if travel { (s.board(m.from.l(), m.from.t(), c).kind(f), occ | pmask(t)) } else { (b.kind(f), (occ & !pmask(f)) | pmask(t)) };
+            let att = |sq: i32, o| match kind {
                 QUEEN_W | PRINCESS_W => queen_attack(sq, o),
                 BISHOP_W => bishop_attack(sq, o),
                 ROOK_W => rook_attack(sq, o),
                 KNIGHT_W => knight_attack(sq),
                 _ => 0,
             };
-            att(t, occ_after) & zone != 0 && att(f, occ) & zone == 0
+            att(t, occ_after) & zone != 0 && (travel || att(f, occ) & zone == 0)
         })
         .collect()
     }
