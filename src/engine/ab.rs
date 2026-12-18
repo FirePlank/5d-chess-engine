@@ -220,9 +220,6 @@ const NMP_MIN_DEPTH: i32 = 2;
 const NMP_R: i32 = 2;
 const NMP_DIV: i32 = 4;
 const DEFAULT_HASH_MB: usize = 64;
-/// The evaluation's divisor when only kings can move (no mate can be forced with kings alone,
-/// short of a mate the search finds, which is not divided).
-const NO_MATERIAL_DIV: i32 = 16;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -1543,35 +1540,11 @@ impl AlphaBeta {
             }
             (n, None) => n.unwrap_or(0),
         };
-        let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
             e.eval = v;
             e.flags |= KNOWN_EVAL;
         });
         v
-    }
-
-    /// Whether a piece other than a king can still move: one on a timeline's latest board,
-    /// unless that board is the opponent's to play on an inactive timeline (the opponent need
-    /// never play it, so the piece stays where it is). Without such a piece only kings move,
-    /// and the evaluation's timeline and king terms claim wins that cannot be forced.
-    fn movable_material(s: &State) -> bool {
-        let (lmin, lmax) = s.get_lines_range();
-        let (amin, amax) = s.get_active_range();
-        for l in lmin..=lmax {
-            let (t, c) = s.get_timeline_end(l);
-            let Some(b) = s.get_board_ptr(l, t, c) else { continue };
-            let walls = b.white() & b.black();
-            let pieces = (b.white() | b.black()) & !walls & !b.king();
-            if pieces == 0 {
-                continue;
-            }
-            let mover = if c { b.black() } else { b.white() } & !walls;
-            if pieces & mover != 0 || (amin..=amax).contains(&l) {
-                return true;
-            }
-        }
-        false
     }
 
     /// The handcrafted and network evaluations of `s` (side to move's view) before the blend,
