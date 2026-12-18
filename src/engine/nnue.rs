@@ -805,11 +805,17 @@ mod kernels {
             let e = sum.len();
             let ones = _mm256_set1_epi16(1);
             let mut acc = [_mm256_setzero_si256(); N];
+            // The non-zero groups first, without branching on each (zeros come and go
+            // unpredictably), then only those in order.
+            let mut nz = [0u16; 2 * super::MAX_ACC / 4];
+            let mut n = 0;
             for (c, x) in a.chunks_exact(4).enumerate() {
-                let v = u32::from_le_bytes([x[0], x[1], x[2], x[3]]);
-                if v == 0 {
-                    continue;
-                }
+                *nz.get_unchecked_mut(n) = c as u16;
+                n += (u32::from_le_bytes([x[0], x[1], x[2], x[3]]) != 0) as usize;
+            }
+            for &c in &nz[..n] {
+                let c = c as usize;
+                let v = (a.as_ptr().add(4 * c) as *const u32).read_unaligned();
                 let xv = _mm256_set1_epi32(v as i32);
                 let g = w.as_ptr().add(c * e * 4) as *const __m256i;
                 for k in 0..N {
@@ -881,11 +887,16 @@ mod kernels {
             use std::arch::x86_64::*;
             let h = sum.len();
             let mut acc = [_mm256_setzero_si256(); N];
+            // The non-zero pairs first, without branching on each, then only those in order.
+            let mut nz = [0u16; super::MAX_INPUTS / 2];
+            let mut n = 0;
             for (p, v) in x.chunks_exact(2).enumerate() {
-                let both = (v[0] as u16 as u32) | (v[1] as u16 as u32) << 16;
-                if both == 0 {
-                    continue;
-                }
+                *nz.get_unchecked_mut(n) = p as u16;
+                n += (v[0] | v[1] != 0) as usize;
+            }
+            for &p in &nz[..n] {
+                let p = p as usize;
+                let both = (x.as_ptr().add(2 * p) as *const u32).read_unaligned();
                 let xv = _mm256_set1_epi32(both as i32);
                 let g = w.as_ptr().add(p * h * 2) as *const __m256i;
                 for k in 0..N {
