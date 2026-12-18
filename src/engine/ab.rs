@@ -4906,8 +4906,9 @@ impl AlphaBeta {
     fn remember_boards(&mut self, s: &State, act: &MoveSeq) {
         let player = s.get_present().1;
         for m in act {
-            if let Some(b) = s.get_board_ptr(m.from.l(), m.from.t(), player) {
-                let k = crate::core::multiverse::board_key(m.from.l(), m.from.t() * 2 + player as i32, b);
+            if s.get_board_ptr(m.from.l(), m.from.t(), player).is_some() {
+                // The board's `board_key`, kept by the multiverse.
+                let k = s.multiverse().key_of(m.from.l(), m.from.t(), player);
                 self.board_cuts[k as usize & (BOARD_CUTS - 1)] = (k, *m);
             }
         }
@@ -5044,8 +5045,10 @@ impl AlphaBeta {
         let mut out = Vec::new();
         for l in s.mandatory_lines() {
             let (t, _) = s.get_timeline_end(l);
-            let Some(b) = s.get_board_ptr(l, t, player) else { continue };
-            let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
+            if s.get_board_ptr(l, t, player).is_none() {
+                continue;
+            }
+            let k = s.multiverse().key_of(l, t, player);
             let e = self.board_cuts[k as usize & (BOARD_CUTS - 1)];
             if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
                 out.push(e.1);
@@ -5060,8 +5063,8 @@ impl AlphaBeta {
         let mut hit = false;
         for l in s.mandatory_lines() {
             let (t, _) = s.get_timeline_end(l);
-            let b = s.get_board_ptr(l, t, player)?;
-            let k = crate::core::multiverse::board_key(l, t * 2 + player as i32, b);
+            s.get_board_ptr(l, t, player)?;
+            let k = s.multiverse().key_of(l, t, player);
             let e = self.board_cuts[k as usize & (BOARD_CUTS - 1)];
             if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
                 out.push(e.1);
