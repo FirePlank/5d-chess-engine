@@ -1290,6 +1290,47 @@ fn main() {
             let opts = PgnOptions { short: false, mate: false };
             writeln!(out, "{}", write_5dpgn_opts(&[], &setup, &actions, opts)).unwrap();
         }
+        "g2pgn" => {
+            // g2pgn <games.jsonl> [reason]: 5D PGN of the sprt referee's games (those that ended
+            // for `reason`, e.g. repetition), one per game, headed by its number and result.
+            use kairos::web::json::Json;
+            use kairos::web::tree::{parse_lan_moves, Game};
+            let want = args.get(3).cloned();
+            let text = std::fs::read_to_string(&args[2]).expect("games file");
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let j = Json::parse(line).expect("game json");
+                let reason = j.get("reason").str().unwrap_or("").to_string();
+                if want.as_deref().is_some_and(|w| w != reason) {
+                    continue;
+                }
+                let pos = j.get("position").str().expect("position");
+                let mut g = Game::new(pos).expect("start position");
+                let mut node = 0;
+                for act in j.get("moves").str().unwrap_or("").split("submit").map(str::trim).filter(|a| !a.is_empty()) {
+                    node = g.add_child(node, &parse_lan_moves(act).expect("action")).expect("legal action");
+                }
+                let mut path = vec![node];
+                while let Some(p) = g.nodes[*path.last().unwrap()].parent {
+                    path.push(p);
+                }
+                path.reverse();
+                let actions: Vec<_> = path.windows(2).map(|w| kairos::core::action::Action::from_vector(&g.nodes[w[1]].moves, &g.nodes[w[0]].state)).collect();
+                let setup = kairos::web::record::setup_of_state(&g.nodes[0].state);
+                let score = j.get("score").num().unwrap_or(0.0);
+                let new_white = j.get("new_first").bool().unwrap_or(true);
+                let white = if new_white { "new" } else { "base" };
+                let black = if new_white { "base" } else { "new" };
+                let headers = vec![
+                    ("Game".to_string(), format!("{}", j.get("game").num().unwrap_or(0.0))),
+                    ("White".to_string(), white.to_string()),
+                    ("Black".to_string(), black.to_string()),
+                    ("Termination".to_string(), reason.clone()),
+                    ("NewScore".to_string(), format!("{score}")),
+                ];
+                let opts = kairos::web::pgn::PgnOptions { short: false, mate: false };
+                writeln!(out, "{}\n", kairos::web::pgn::write_5dpgn_opts(&headers, &setup, &actions, opts)).ok();
+            }
+        }
         "pgn2g" => {
             // pgn2g [all] <file.5dpgn>... : the "G" line of each game's main-line end ("all":
             // of every position along the main line).
