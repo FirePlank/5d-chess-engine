@@ -625,6 +625,7 @@ fn main() {
         "xthreat" => xthreat(&args[2..], &mut out),
         "blendfit" => blendfit(&args[2..], &mut out),
         "corrbias" => corrbias(&args[2..], &mut out),
+        "reachaudit" => reachaudit(&args[2..], &mut out),
         "corrsim" => corrsim(&args[2..], &mut out),
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
@@ -4773,6 +4774,114 @@ fn matescan(args: &[String], out: &mut impl Write) {
 /// ply, as `nnuedata` reads them), the deep score, the engine's static evaluation (blend as in
 /// play) and the correction-history keys of the corrhist5d patch with readable 5D features, as
 /// TSV, to measure which keys explain the static evaluation's error.
+/// `reachaudit <games.jsonl> <labels.tsv|-> <nodes> <stride> [plies]`: where a deep search's
+/// line sits in the interior ordering. For every `stride`-th labelled position (with `-`: every
+/// `stride`-th position from the 10th ply on), a `nodes` search gives the principal variation;
+/// for each of its first `plies` actions (default 3) prints the position's id, the ply down the
+/// PV, the action's rank in `node_order` without optional boards, as interior nodes enumerate
+/// (-1: not among the first 6000), its rank with them (`full`), the boards the side to move
+/// must play, and the action's kind.
+fn reachaudit(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::apply_uci_moves;
+    use kairos::engine::Limits;
+    let lines: Vec<String> = std::fs::read_to_string(&args[0]).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    let labels: Option<std::collections::HashSet<(usize, usize)>> = (args[1] != "-").then(|| {
+        std::fs::read_to_string(&args[1]).expect("labels").lines().filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let score: i32 = f.get(2)?.parse().ok()?;
+            (f.get(4) != Some(&"1") && score.abs() < 20000).then_some((f[0].parse().ok()?, f[1].parse().ok()?))
+        }).collect()
+    });
+    let nodes: u64 = args[2].parse().expect("nodes");
+    let stride: usize = args[3].parse().expect("stride");
+    let plies: usize = args.get(4).and_then(|x| x.parse().ok()).unwrap_or(3);
+    let mut pos: Vec<(String, State)> = Vec::new();
+    let mut k = 0usize;
+    for (game, line) in lines.iter().enumerate() {
+        let mut ply = 0;
+        let _ = replay_game(line, |s, _, _| {
+            ply += 1;
+            let take = match &labels {
+                Some(l) => l.contains(&(game, ply)),
+                None => ply >= 10,
+            };
+            if take && !s.has_phantom_check() {
+                if k % stride == 0 {
+                    pos.push((format!("{game}:{ply}"), s.clone()));
+                }
+                k += 1;
+            }
+        });
+    }
+    eprintln!("{} positions", pos.len());
+    let key = |a: &[String]| { let mut v = a.to_vec(); v.sort(); v.join(" ") };
+    let threads = 14;
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::scope(|sc| {
+        for tid in 0..threads {
+            let (pos, tx) = (&pos, tx.clone());
+            sc.spawn(move || {
+                let mut i = tid;
+                while i < pos.len() {
+                    let (id, root) = &pos[i];
+                    i += threads;
+                    let mut e = kairos::engine::ab::AlphaBeta::new();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    let mut last = String::new();
+                    e.find_best_move(root, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |m| if m.contains(" pv ") && !m.contains("bound") { last = m });
+                    let Some(pv) = last.split(" pv ").nth(1) else { continue };
+                    let acts: Vec<Vec<String>> = pv.split("submit").map(|a| a.split_whitespace().map(String::from).collect::<Vec<_>>()).filter(|a: &Vec<String>| !a.is_empty()).collect();
+                    let mut s = root.clone();
+                    let mut text = String::new();
+                    for (d, act) in acts.iter().take(plies).enumerate() {
+                        let player = s.get_present().1;
+                        let (amin, amax) = s.get_active_range();
+                        let mand = (amin..=amax).filter(|&l| s.get_timeline_end(l) == s.get_present()).count();
+                        let want = key(act);
+                        let e0 = kairos::engine::ab::AlphaBeta::new();
+                        let order = e0.node_order_with(&s, 6000, true);
+                        let rank = order.iter().position(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want).map_or(-1, |r| r as i64);
+                        let full = e0.node_order_with(&s, 6000, false);
+                        let rank_full = full.iter().position(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want).map_or(-1, |r| r as i64);
+                        let mut child = s.clone();
+                        if apply_uci_moves(&mut child, &format!("{} submit", act.join(" "))).is_err() {
+                            break;
+                        }
+                        let mv = full.iter().find(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want);
+                        let (mut travel, mut branch, mut capture, mut pawn, mut king, mut optional) = (false, false, false, false, false, false);
+                        if let Some(mv) = mv {
+                            for m in mv.iter() {
+                                let b = s.board(m.from.l(), m.from.t(), player);
+                                let p = b.kind(m.from.xy());
+                                pawn |= p == kairos::core::piece::PAWN_W;
+                                king |= b.royal() & kairos::core::bitboard::pmask(m.from.xy()) != 0;
+                                let l = m.from.l();
+                                optional |= !(l >= amin && l <= amax && s.get_timeline_end(l) == s.get_present());
+                                if m.from.tl() != m.to.tl() {
+                                    travel = true;
+                                    branch |= s.get_timeline_end(m.to.l()) != (m.to.t(), player);
+                                }
+                                let tb = s.board(m.to.l(), m.to.t(), player);
+                                capture |= tb.hostile(player) & kairos::core::bitboard::pmask(m.to.xy()) != 0;
+                            }
+                        }
+                        let check = child.has_phantom_check();
+                        text.push_str(&format!("{id}\t{d}\t{rank}\t{rank_full}\t{mand}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", act.len(), travel as u8, branch as u8, capture as u8, check as u8, pawn as u8, king as u8, optional as u8, mv.is_some() as u8, act.join(" ")));
+                        s = child;
+                    }
+                    let _ = tx.send(text);
+                }
+            });
+        }
+        drop(tx);
+        writeln!(out, "id\tply\trank\trank_full\tmand\tmoves\ttravel\tbranch\tcapture\tcheck\tpawn\tking\toptional\tfound\taction").unwrap();
+        for t in rx {
+            out.write_all(t.as_bytes()).unwrap();
+            out.flush().unwrap();
+        }
+    });
+}
+
 fn corrbias(args: &[String], out: &mut impl Write) {
     let labels: std::collections::HashMap<(usize, usize), i32> = std::fs::read_to_string(&args[0])
         .expect("labels")
