@@ -172,8 +172,6 @@ const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 /// it up (when most of its combinations with the other boards' moves are illegal, finding one
 /// can take thousands).
 const TRAVEL_CAPTURE_STEPS: u32 = 16;
-/// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
-const LONE_CHECKS: usize = 4;
 /// Hypercuboids the cursors may take between two nodes of a search with a node limit before it
 /// ends as if out of nodes (`interrupt_bounded`). Searches take at most a few thousand; a node
 /// with many timelines can take millions finding no legal action, which no node count stops.
@@ -2288,42 +2286,6 @@ impl AlphaBeta {
             }
         }
         None
-    }
-
-    /// The lone actions of `s` made of one capturing travel that creates a timeline and gives
-    /// check (most valuable victim first, at most `LONE_CHECKS`), leaving out `tried` and `seen`.
-    fn lone_check_captures(&mut self, s: &mut State, info: &HcInfo, tried: &Tried, seen: &[MoveSeq]) -> Vec<MoveSeq> {
-        let fba = info.first_branch_axis();
-        let mut out = Vec::new();
-        if fba >= info.dimension() {
-            return out;
-        }
-        let mut caps: Vec<(i32, FullMove)> = Vec::new();
-        for i in info.get_universe()[fba].iter() {
-            let Some((m, _, _)) = info.branch_departure(i) else { continue };
-            let victim = mover_victim(s, &m).1;
-            if victim != NO_PIECE && !caps.iter().any(|c| c.1 == m) {
-                caps.push((piece_value(victim), m));
-            }
-        }
-        caps.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, m) in caps {
-            let mut act = MoveSeq::new();
-            act.push(m);
-            if tried.contains(&act) || seen.iter().any(|a| a[0] == m) {
-                continue;
-            }
-            let Some(mark) = Self::make_checked(s, &act) else { continue };
-            let check = self.in_check(s);
-            s.unmake(mark);
-            if check {
-                out.push(act);
-                if out.len() >= LONE_CHECKS {
-                    break;
-                }
-            }
-        }
-        out
     }
 
     /// Travels touching an optional board (left out by `without_future`) that create no
@@ -4507,14 +4469,9 @@ impl AlphaBeta {
         };
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
-        // The action cap stopped the loop with actions left (see the lone checks below).
-        let mut capped = false;
-        // Lone travels creating a timeline searched by the loop.
-        let mut lone_seen: Vec<MoveSeq> = Vec::new();
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched + pruned >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
-                    capped = true;
                     break;
                 }
                 // (ordering score, action, weak on boards, from the star, moves off the best)
@@ -4586,11 +4543,7 @@ impl AlphaBeta {
                 for (sc, act, weak, in_star, off, cpart, sloss) in batch {
                     if searched + pruned >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
-                        capped = true;
                         break;
-                    }
-                    if act.len() == 1 && act[0].from.tl() != act[0].to.tl() {
-                        lone_seen.push(act.clone());
                     }
                     // Quiet: no move of the action captures or promotes (an ordering score summed
                     // over boards tells neither).
@@ -4798,49 +4751,6 @@ impl AlphaBeta {
         // boards the side to move need not play, travels back from them among them) may
         // hold, so they are searched too, travels first, until one escapes the mate.
         let mut outcome = outcome;
-        // The action cap left actions unsearched: the lone capturing travels that create a
-        // timeline and give check are searched after all. Moving the present back, such a
-        // travel frees every other board, so it comes after all their combinations, past the
-        // cap until the depth left is large (a king hunt by travel sacrifices, site losses
-        // DWsGVQ and YcZ734: (-1T13)Bg5>>x(-1T12)g6+ ranked 1495th).
-        if outcome.is_none() && capped && !excl_node {
-            let lone = self.lone_check_captures(s, &nb.info, &pre_tried, &lone_seen);
-            for act in lone {
-                self.prev_keys[ply] = action_key(s, &act);
-                self.note_prior(s, &act, ply, true);
-                let mark = Self::make(s, &act);
-                let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
-                let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
-                if self.aborted {
-                    outcome = Some(0);
-                    break;
-                }
-                searched += 1;
-                all_proven &= self.proven;
-                if v > best {
-                    best = v;
-                    best_proven = self.proven;
-                    best_action = act.clone();
-                    if v > alpha {
-                        alpha = v;
-                        if pv {
-                            self.pv_update(ply, &act);
-                        }
-                    }
-                }
-                if alpha >= beta {
-                    self.on_cutoff(s, &act, depth, ply);
-                    if best >= MATE - 1000 && ply <= MAX_PLY {
-                        self.mate_killers[ply] = Some(act.clone());
-                    }
-                    let proven = mate_proven(best, best_proven, false);
-                    self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
-                    self.proven = proven;
-                    outcome = Some(best);
-                    break;
-                }
-            }
-        }
         let mut widen_complete = false;
         if outcome.is_none() && best < -MATE + 1000 && full.as_ref().is_some_and(|f| Self::trims_future(s, &nb.info, f)) {
             let space = Self::future_only(s, &nb.info, full.as_ref().expect("checked"));
