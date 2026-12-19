@@ -588,6 +588,7 @@ fn main() {
                     .unwrap_or(0);
                 let sg = if black { -1 } else { 1 };
                 writeln!(out, "present {:?}: hce {} net residual {} total {} (white's view)", s.get_present(), sg * base, sg * res, sg * (base + res)).unwrap();
+                writeln!(out, " travel lines (white, black): {:?}", sd.travel_lines).unwrap();
                 let mut terms: Vec<(f32, usize)> =
                     (0..hce::NF).filter(|&i| f[i] != 0).map(|i| (w[i] * f[i] as f32, i)).collect();
                 terms.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
@@ -625,6 +626,7 @@ fn main() {
         "xthreat" => xthreat(&args[2..], &mut out),
         "blendfit" => blendfit(&args[2..], &mut out),
         "corrbias" => corrbias(&args[2..], &mut out),
+        "featres" => featres(&args[2..], &mut out),
         "corrsim" => corrsim(&args[2..], &mut out),
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
@@ -4773,6 +4775,46 @@ fn matescan(args: &[String], out: &mut impl Write) {
 /// ply, as `nnuedata` reads them), the deep score, the engine's static evaluation (blend as in
 /// play) and the correction-history keys of the corrhist5d patch with readable 5D features, as
 /// TSV, to measure which keys explain the static evaluation's error.
+/// `featres <labels.tsv> <games.jsonl> [feature names...]`: per labelled position (as
+/// `corrbias`), the deep label, the static evaluation and its parts, and the named HCE
+/// features from the side to move's view (white-minus-black features negated for black).
+fn featres(args: &[String], out: &mut impl Write) {
+    use kairos::engine::hce;
+    let labels: std::collections::HashMap<(usize, usize), i32> = std::fs::read_to_string(&args[0])
+        .expect("labels")
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let mate = f.get(4) == Some(&"1");
+            let score: i32 = f.get(2)?.parse().ok()?;
+            (!mate && score.abs() < 20000).then_some(((f[0].parse().ok()?, f[1].parse().ok()?), score))
+        })
+        .collect();
+    let lines: Vec<String> = std::fs::read_to_string(&args[1]).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    let idx: Vec<usize> = args[2..].iter().map(|n| hce::FEATURE_NAMES.iter().position(|x| x == n).expect("feature name")).collect();
+    writeln!(out, "deep\tstatic\thce\tnn\tblack\tactive\ttl_stm\ttlc_stm\ttl_opp\ttlc_opp\t{}", args[2..].join("\t")).unwrap();
+    let mut e = kairos::engine::ab::AlphaBeta::new();
+    for (game, line) in lines.iter().enumerate() {
+        let mut ply = 0;
+        let _ = replay_game(line, |s, _, _| {
+            ply += 1;
+            let Some(&deep) = labels.get(&(game, ply)) else { return };
+            if s.has_phantom_check() {
+                return;
+            }
+            let (h, n) = e.eval_parts(s);
+            let stat = n.map_or(h, |n| (h * 25 + n * 75) / 100);
+            let black = s.get_present().1;
+            let f = hce::features_with(s, false);
+            let sign = if black { -1 } else { 1 };
+            let vals: Vec<String> = idx.iter().map(|&i| (sign * f[i]).to_string()).collect();
+            let tl = hce::sides(s).travel_lines;
+            let (me, op) = (tl[black as usize], tl[1 - black as usize]);
+            writeln!(out, "{deep}\t{stat}\t{h}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", n.unwrap_or(h), black as u8, s.active_timelines(), me[0], me[1], op[0], op[1], vals.join("\t")).unwrap();
+        });
+    }
+}
+
 fn corrbias(args: &[String], out: &mut impl Write) {
     let labels: std::collections::HashMap<(usize, usize), i32> = std::fs::read_to_string(&args[0])
         .expect("labels")
