@@ -174,6 +174,8 @@ const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 const TRAVEL_CAPTURE_STEPS: u32 = 16;
 /// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
 const LONE_CHECKS: usize = 4;
+/// Lone travels from optional boards a capped node searches after its cap (`lone_optional_travels`).
+const LONE_OPTIONAL: usize = 2;
 /// Hypercuboids the cursors may take between two nodes of a search with a node limit before it
 /// ends as if out of nodes (`interrupt_bounded`). Searches take at most a few thousand; a node
 /// with many timelines can take millions finding no legal action, which no node count stops.
@@ -2329,6 +2331,45 @@ impl AlphaBeta {
             if check {
                 out.push(act);
                 if out.len() >= LONE_CHECKS {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// The best lone travels creating a timeline from a board the side to move need not play
+    /// (by `action_score`, at most `LONE_OPTIONAL`), leaving out `tried` and `seen`:
+    /// `without_future` keeps every such travel out of interior nodes, yet deep principal
+    /// variations hold them (the reachability audit: ranked in the first ten of the full order).
+    fn lone_optional_travels(&mut self, s: &mut State, info: &HcInfo, tried: &Tried, seen: &[MoveSeq], ply: usize) -> Vec<MoveSeq> {
+        let fba = info.first_branch_axis();
+        let mut out = Vec::new();
+        if fba >= info.dimension() {
+            return out;
+        }
+        let present = s.get_present();
+        let (amin, amax) = s.get_active_range();
+        let mut cands: Vec<(i32, MoveSeq)> = Vec::new();
+        for i in info.get_universe()[fba].iter() {
+            let Some((m, _, _)) = info.branch_departure(i) else { continue };
+            let l = m.from.l();
+            if l >= amin && l <= amax && s.get_timeline_end(l) == present {
+                continue;
+            }
+            let mut act = MoveSeq::new();
+            act.push(m);
+            if cands.iter().any(|c| c.1 == act) || tried.contains(&act) || seen.contains(&act) {
+                continue;
+            }
+            cands.push((self.action_score(s, &act, ply), act));
+        }
+        cands.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, act) in cands {
+            if let Some(mark) = Self::make_checked(s, &act) {
+                s.unmake(mark);
+                out.push(act);
+                if out.len() >= LONE_OPTIONAL {
                     break;
                 }
             }
@@ -4840,7 +4881,9 @@ impl AlphaBeta {
         // cap until the depth left is large (a king hunt by travel sacrifices, site losses
         // DWsGVQ and YcZ734: (-1T13)Bg5>>x(-1T12)g6+ ranked 1495th).
         if outcome.is_none() && capped && !excl_node {
-            let lone = self.lone_check_captures(s, &nb.info, &pre_tried, &lone_seen);
+            let mut lone = self.lone_check_captures(s, &nb.info, &pre_tried, &lone_seen);
+            let more = self.lone_optional_travels(s, &nb.info, &pre_tried, &lone, ply);
+            lone.extend(more);
             for act in lone {
                 self.prev_keys[ply] = action_key(s, &act);
                 self.note_prior(s, &act, ply, true);
