@@ -3460,9 +3460,43 @@ impl AlphaBeta {
                 KNIGHT_W => knight_attack(sq),
                 _ => 0,
             };
-            att(t, occ_after) & zone != 0 && att(f, occ) & zone == 0
+            (att(t, occ_after) & zone != 0 && att(f, occ) & zone == 0)
+                || (Self::travel_hit(s, m.from.l(), m.from.t() + 1, c, t, b.kind(f)) && !Self::travel_hit(s, m.from.l(), m.from.t(), c, f, b.kind(f)))
         })
         .collect()
+    }
+
+    /// Whether a `kind` piece of `c` on `sq` of the board `(l, t0)` could travel back along its
+    /// own timeline (over the boards before `t0`, which must be clear on the way) and capture a
+    /// piece next to an enemy royal there: a travel sacrifice the move readies (the bishop
+    /// brought to h1 for (0T16)Bh1>>x(0T10)h7+ in site losses DWsGVQ and YcZ734).
+    fn travel_hit(s: &State, l: i32, t0: i32, c: bool, sq: i32, kind: Piece) -> bool {
+        const DIAG: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let dirs: &[(i32, i32)] = match kind {
+            BISHOP_W => &DIAG,
+            QUEEN_W | PRINCESS_W => &[(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1), (0, 0)],
+            ROOK_W => &[(0, 0)],
+            _ => return false,
+        };
+        let (sx, sy) = (sq & 7, sq >> 3);
+        for &(dx, dy) in dirs {
+            for k in 1..8 {
+                let (x, y, tt) = (sx + dx * k, sy + dy * k, t0 - k);
+                if !(0..8).contains(&x) || !(0..8).contains(&y) {
+                    break;
+                }
+                let Some(b) = s.get_board_ptr(l, tt, c) else { break };
+                let q = y * 8 + x;
+                if b.occupied() & pmask(q) == 0 {
+                    continue;
+                }
+                if b.hostile(c) & pmask(q) != 0 && marked_pos(b.royal() & b.hostile(c)).any(|r| crate::core::bitboard::king_attack(r) & pmask(q) != 0) {
+                    return true;
+                }
+                break;
+            }
+        }
+        false
     }
 
     /// Play an action generated as legal for `s`; undo with `s.unmake(mark)`.
@@ -4004,11 +4038,20 @@ impl AlphaBeta {
     fn sac_ext(&mut self, child: &State, act: &MoveSeq, ply: usize) -> i32 {
         let base = self.sac_exts[ply];
         let ext = (base == 0
-            && act.iter().any(|m| m.from.tl() != m.to.tl() && m.to.t() <= super::sac::SIG_TURN)
+            && act.iter().any(|m| m.from.tl() != m.to.tl() && (m.to.t() <= super::sac::SIG_TURN || Self::past_capture(child, m)))
             && self.in_check(child)) as u8;
         self.sac_exts[ply + 1] = base + ext;
         self.sing_exts[ply + 1] = self.sing_exts[ply];
         ext as i32
+    }
+
+    /// Whether the travel `m`, played to reach `child`, captured on a past board (one it left
+    /// as it was, creating a timeline): the target board is unchanged in `child`.
+    fn past_capture(child: &State, m: &FullMove) -> bool {
+        // The mover's board was replaced by the other side's: its timeline ends with them.
+        let c = !child.get_timeline_end(m.from.l()).1;
+        child.get_timeline_end(m.to.l()) != (m.to.t(), c)
+            && child.get_board_ptr(m.to.l(), m.to.t(), c).is_some_and(|b| b.hostile(c) & pmask(m.to.xy()) != 0)
     }
 
     /// Search one remembered action (TT move or killer) with PVS; returns its score.
