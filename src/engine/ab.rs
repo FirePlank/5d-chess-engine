@@ -3573,6 +3573,14 @@ impl AlphaBeta {
             })
     }
 
+    /// A draw's score in the search, as Stockfish's `value_draw`: -1 or +1 by the node count, so
+    /// the search does not settle on the first drawing line it finds (a repetition) when another
+    /// is as good.
+    #[inline]
+    fn value_draw(&self) -> i32 {
+        -1 + (self.nodes & 2) as i32
+    }
+
     fn terminal_score(&mut self, s: &State, ply: usize) -> i32 {
         self.proven = true;
         if self.in_check(s) {
@@ -3598,7 +3606,7 @@ impl AlphaBeta {
     fn qsearch(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
         let watch = !self.rep.is_empty();
         if watch && self.rep_enter(s, ply, known_check) {
-            return 0;
+            return self.value_draw();
         }
         let v = self.qsearch_here(s, ply, alpha, beta, qd, known_check);
         if watch {
@@ -3986,7 +3994,7 @@ impl AlphaBeta {
         if watch {
             let kc = self.known_check.take();
             if self.rep_enter(s, ply, kc) {
-                return 0;
+                return self.value_draw();
             }
             self.known_check = kc;
         }
@@ -4021,7 +4029,7 @@ impl AlphaBeta {
         }
         if ply >= MAX_PLY {
             // In check the static evaluation means nothing: a draw score, as Stockfish.
-            return if known_check.unwrap_or_else(|| self.in_check(s)) { 0 } else { self.static_eval(s) };
+            return if known_check.unwrap_or_else(|| self.in_check(s)) { self.value_draw() } else { self.static_eval(s) };
         }
         self.quiets[ply].0.clear();
         self.tacticals[ply].0.clear();
@@ -6471,7 +6479,7 @@ mod tests {
         e.set_game_history(&keys);
         assert!(!e.rep.is_empty(), "a game six rounds into a loop is watched");
         // Black's Nb8 makes the seventh: a draw, whatever the evaluation says.
-        assert_eq!(e.negamax(&mut seventh, 3, 1, -INF, INF, true), 0);
+        assert!(e.negamax(&mut seventh, 3, 1, -INF, INF, true).abs() <= 1, "a draw (value_draw)");
         assert_eq!(e.rep, keys, "the search path is left as it was");
         // A history with no loop is not watched, and the search is unchanged.
         let (s2, keys2) = knight_shuffle(2);
