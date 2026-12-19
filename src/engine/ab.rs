@@ -2290,9 +2290,8 @@ impl AlphaBeta {
         None
     }
 
-    /// The lone actions of `s` made of one travel that creates a timeline and gives check, and
-    /// captures or checks a royal on the board it lands on (captures first, most valuable victim
-    /// first; at most `LONE_CHECKS`), leaving out `tried` and `seen`.
+    /// The lone actions of `s` made of one capturing travel that creates a timeline and gives
+    /// check (most valuable victim first, at most `LONE_CHECKS`), leaving out `tried` and `seen`.
     fn lone_check_captures(&mut self, s: &mut State, info: &HcInfo, tried: &Tried, seen: &[MoveSeq]) -> Vec<MoveSeq> {
         let fba = info.first_branch_axis();
         let mut out = Vec::new();
@@ -2300,20 +2299,11 @@ impl AlphaBeta {
             return out;
         }
         let mut caps: Vec<(i32, FullMove)> = Vec::new();
-        let player = s.get_present().1;
         for i in info.get_universe()[fba].iter() {
             let Some((m, _, _)) = info.branch_departure(i) else { continue };
-            let (mover, victim) = mover_victim(s, &m);
-            // Captures by victim value, then quiet travels checking a royal on the board they land on.
-            let value = if victim != NO_PIECE {
-                piece_value(victim)
-            } else if Self::lands_checking(s, &m, mover, player) {
-                0
-            } else {
-                continue;
-            };
-            if !caps.iter().any(|c| c.1 == m) {
-                caps.push((value, m));
+            let victim = mover_victim(s, &m).1;
+            if victim != NO_PIECE && !caps.iter().any(|c| c.1 == m) {
+                caps.push((piece_value(victim), m));
             }
         }
         caps.sort_by(|a, b| b.0.cmp(&a.0));
@@ -2334,27 +2324,6 @@ impl AlphaBeta {
             }
         }
         out
-    }
-
-    /// Whether the piece `mover` of `player` travelling by `m` attacks an enemy royal on the
-    /// board it lands on (a direct check there; pawns left out).
-    fn lands_checking(s: &State, m: &FullMove, mover: Piece, player: bool) -> bool {
-        use crate::core::bitboard::{bishop_attack, king_attack, knight_attack, queen_attack, rook_attack};
-        let tb = s.board(m.to.l(), m.to.t(), player);
-        let royals = tb.royal() & tb.hostile(player);
-        if royals == 0 {
-            return false;
-        }
-        let (t, occ) = (m.to.xy(), tb.occupied());
-        let att = match mover {
-            QUEEN_W | PRINCESS_W => queen_attack(t, occ),
-            BISHOP_W => bishop_attack(t, occ),
-            ROOK_W => rook_attack(t, occ),
-            KNIGHT_W => knight_attack(t),
-            KING_W | COMMON_KING_W => king_attack(t),
-            _ => 0,
-        };
-        att & royals != 0
     }
 
     /// Travels touching an optional board (left out by `without_future`) that create no
