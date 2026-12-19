@@ -174,8 +174,6 @@ const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 const TRAVEL_CAPTURE_STEPS: u32 = 16;
 /// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
 const LONE_CHECKS: usize = 4;
-/// Victims (`piece_value`) whose lone capture by travel is searched after the cap as a check is.
-const LONE_BIG_VICTIM: i32 = 900;
 /// Hypercuboids the cursors may take between two nodes of a search with a node limit before it
 /// ends as if out of nodes (`interrupt_bounded`). Searches take at most a few thousand; a node
 /// with many timelines can take millions finding no legal action, which no node count stops.
@@ -2309,15 +2307,14 @@ impl AlphaBeta {
             }
         }
         caps.sort_by(|a, b| b.0.cmp(&a.0));
-        for (value, m) in caps {
+        for (_, m) in caps {
             let mut act = MoveSeq::new();
             act.push(m);
             if tried.contains(&act) || seen.iter().any(|a| a[0] == m) {
                 continue;
             }
             let Some(mark) = Self::make_checked(s, &act) else { continue };
-            // A queen's capture counts as a check: the reply must answer it as well.
-            let check = value >= LONE_BIG_VICTIM || self.in_check(s);
+            let check = self.in_check(s);
             s.unmake(mark);
             if check {
                 out.push(act);
