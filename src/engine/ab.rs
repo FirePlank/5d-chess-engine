@@ -173,7 +173,7 @@ const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 /// can take thousands).
 const TRAVEL_CAPTURE_STEPS: u32 = 16;
 /// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
-const LONE_CHECKS: usize = 4;
+const LONE_CHECKS: usize = 8;
 /// Hypercuboids the cursors may take between two nodes of a search with a node limit before it
 /// ends as if out of nodes (`interrupt_bounded`). Searches take at most a few thousand; a node
 /// with many timelines can take millions finding no legal action, which no node count stops.
