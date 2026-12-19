@@ -4004,11 +4004,20 @@ impl AlphaBeta {
     fn sac_ext(&mut self, child: &State, act: &MoveSeq, ply: usize) -> i32 {
         let base = self.sac_exts[ply];
         let ext = (base == 0
-            && act.iter().any(|m| m.from.tl() != m.to.tl() && m.to.t() <= super::sac::SIG_TURN)
+            && act.iter().any(|m| m.from.tl() != m.to.tl() && (m.to.t() <= super::sac::SIG_TURN || Self::past_capture(child, m)))
             && self.in_check(child)) as u8;
         self.sac_exts[ply + 1] = base + ext;
         self.sing_exts[ply + 1] = self.sing_exts[ply];
         ext as i32
+    }
+
+    /// Whether the travel `m`, played to reach `child`, captured on a past board (one it left
+    /// as it was, creating a timeline): the target board is unchanged in `child`.
+    fn past_capture(child: &State, m: &FullMove) -> bool {
+        // The mover's board was replaced by the other side's: its timeline ends with them.
+        let c = !child.get_timeline_end(m.from.l()).1;
+        child.get_timeline_end(m.to.l()) != (m.to.t(), c)
+            && child.get_board_ptr(m.to.l(), m.to.t(), c).is_some_and(|b| b.hostile(c) & pmask(m.to.xy()) != 0)
     }
 
     /// Search one remembered action (TT move or killer) with PVS; returns its score.
