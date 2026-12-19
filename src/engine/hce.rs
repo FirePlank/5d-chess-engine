@@ -85,10 +85,12 @@ pub mod fi {
     /// Time-travel exposure of the squares next to enemy royals (`ex::F7_WEAK` ..= `ex::KN_CHECKS`),
     /// white's minus black's.
     pub const F7: usize = 70;
+    /// Time-travel lines to enemy royals' zones on past boards (`Sides::travel_lines`): all,
+    /// and those landing on an enemy piece; white's minus black's.
+    pub const TRAVEL_LINE: usize = 75;
+    pub const TRAVEL_LINE_CAP: usize = 76;
     /// Always 0: the f7 sac table these terms came from is gone (the slots keep the weights'
     /// layout).
-    pub const SAC_LINE: usize = 75;
-    pub const SAC_CLOSE: usize = 76;
     pub const SAC_NOW: usize = 77;
     pub const SAC_NOW_STM: usize = 78;
     pub const SAC_OPEN: usize = 79;
@@ -130,7 +132,7 @@ pub const FEATURE_NAMES: [&str; NF] = [
     "king_prox_5d", "queen_prox", "travel_past", "travel_now", "travel_backed", "weak_sq", "open_orth5",
     "open_diag5", "open_multi5", "king_off", "king_off_new", "low_flight", "exiled", "inactive_royal_att",
     "travel_stm", "tl_slots_threat", "tl_slots_stm", "f7_weak", "f7_open", "f7_qreach", "f7_broute", "kn_checks",
-    "sac_line", "sac_close", "sac_now", "sac_now_stm", "sac_open", "zone_hot", "weak_hot", "dmax5", "zone_max",
+    "travel_line", "travel_line_cap", "sac_now", "sac_now_stm", "sac_open", "zone_hot", "weak_hot", "dmax5", "zone_max",
     "k_def", "k_flight",
     "tl_lost", "to_move", "zone_mand_stm", "zone_mand_opp",
     "def_hot", "def_board", "travel_hot",
@@ -241,9 +243,9 @@ pub fn tuned_weights() -> Weights {
         ("f7_qreach", 248.4),
         ("f7_broute", -11.6),
         ("kn_checks", 296.2),
-        // Unused: the features are always 0 (`fi::SAC_LINE`).
-        ("sac_line", 600.0),
-        ("sac_close", 100.0),
+        ("travel_line", 400.0),
+        ("travel_line_cap", 0.0),
+        // Unused: the features are always 0.
         ("sac_now", 0.0),
         ("sac_now_stm", 700.0),
         ("sac_open", 150.0),
@@ -464,6 +466,12 @@ pub struct Sides {
     pub chess: [[i32; chess::NG]; 2],
     /// Whether the chess terms were worked out (at most `CHESS_MAX_LINES` active timelines).
     pub chess_on: bool,
+    /// [white, black]: this side's sliders' clear time-travel lines back along their timeline
+    /// to a square next to an enemy royal on a past board (up to eight turns back), and those
+    /// landing on an enemy piece. Every landing counts, defended or not (`si::TRAVEL_PAST`
+    /// counts the undefended ones): the bishop on h1 for (0T16)Bh1>>x(0T10)h7+ in nikita's site
+    /// wins DWsGVQ and YcZ734. Not an eval net input.
+    pub travel_lines: [[i32; 2]; 2],
 }
 
 /// Extra per-side term indices of `Sides`.
@@ -486,7 +494,7 @@ pub mod ex {
     pub const F7_BROUTE: usize = 10;
     /// Knight checks available against enemy royals (Nh3-g5+ in the f7 attack).
     pub const KN_CHECKS: usize = 11;
-    /// Unused (`fi::SAC_LINE`): always 0.
+    /// Unused: always 0.
     pub const SAC_LINE: usize = 12;
     pub const SAC_CLOSE: usize = 13;
     pub const SAC_NOW: usize = 14;
@@ -731,10 +739,10 @@ pub trait TermSource {
     /// (`key`: the board's `board_key`, which places it in a cache.)
     fn terms(&mut self, b: &Board, key: u64, w: i32, h: i32) -> &BoardTerms;
     /// Memoized `past_line` results by `past_key`.
-    fn past_get(&mut self, _key: u64) -> Option<[i32; 2]> {
+    fn past_get(&mut self, _key: u64) -> Option<[i32; 4]> {
         None
     }
-    fn past_put(&mut self, _key: u64, _v: [i32; 2]) {}
+    fn past_put(&mut self, _key: u64, _v: [i32; 4]) {}
     /// The terms of board `b` and, when `chess`, its standard-chess terms
     /// (`chess::board_chess`), memoized where the terms are.
     fn terms_chess(&mut self, b: &Board, key: u64, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
@@ -758,7 +766,7 @@ pub struct TermCache {
     slots: Vec<(Board, bool, BoardTerms)>,
     /// Each slot's standard-chess terms, once asked for (`chess`).
     chess: Vec<Option<BoardChess>>,
-    past: Vec<(u64, [i32; 2])>,
+    past: Vec<(u64, [i32; 4])>,
 }
 
 impl Default for TermCache {
@@ -767,7 +775,7 @@ impl Default for TermCache {
             size: (0, 0),
             slots: vec![(Board::default(), false, BoardTerms::ZERO); 1 << 12],
             chess: vec![None; 1 << 12],
-            past: vec![(0, [0; 2]); 1 << 14],
+            past: vec![(0, [0; 4]); 1 << 14],
         }
     }
 }
@@ -799,12 +807,12 @@ impl TermCache {
 
 impl TermSource for TermCache {
     #[inline]
-    fn past_get(&mut self, key: u64) -> Option<[i32; 2]> {
+    fn past_get(&mut self, key: u64) -> Option<[i32; 4]> {
         let e = &self.past[(key >> 50) as usize];
         if e.0 == key && key != 0 { Some(e.1) } else { None }
     }
     #[inline]
-    fn past_put(&mut self, key: u64, v: [i32; 2]) {
+    fn past_put(&mut self, key: u64, v: [i32; 4]) {
         self.past[(key >> 50) as usize] = (key, v);
     }
     #[inline]
@@ -834,6 +842,7 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
         extra: [[0; ex::COUNT]; 2],
         chess: [[0; chess::NG]; 2],
         chess_on: false,
+        travel_lines: [[0; 2]; 2],
     };
     let (l_min, l_max) = s.get_lines_range();
     let (amin, amax) = s.get_active_range();
@@ -1088,8 +1097,8 @@ fn spread1(r: Bitboard) -> Bitboard {
 /// Squares next to enemy royals on line `l`'s past boards where attacker `c` can land:
 /// [undefended by other enemy pieces, and of those, also covered by `c`].
 /// Landings from other timelines are ignored.
-fn past_line(g: &Geo, l: i32, c: bool) -> [i32; 2] {
-    let mut past = [0i32; 2];
+fn past_line(g: &Geo, l: i32, c: bool) -> [i32; 4] {
+    let mut past = [0i32; 4];
     // The latest board (`at(l, src_v(end, c))`) and the past boards before it.
     let tl = g.m.timeline(l);
     let Some(b0) = tl.boards.last() else { return past };
@@ -1147,6 +1156,9 @@ fn past_line(g: &Geo, l: i32, c: bool) -> [i32; 2] {
     // Squares no other enemy piece defends, and those `c` also covers there.
     for k in 0..n {
         if hits[k] != 0 {
+            // Every landing, and those taking an enemy piece (`Sides::travel_lines`).
+            past[2] += hits[k].count_ones() as i32;
+            past[3] += (hits[k] & boards[k].hostile(c)).count_ones() as i32;
             let weak = hits[k] & !side_attacks(boards[k], !c).attacks_nr;
             if weak != 0 {
                 past[0] += weak.count_ones() as i32;
@@ -1212,7 +1224,7 @@ fn royal_5d(s: &State, sd: &mut Sides, src: &mut impl TermSource, atts: &[[Bitbo
     let (w, h) = s.get_board_size();
     let g = Geo { m: s.multiverse(), lo, hi };
     // Time travel into the past: walk every source line's pieces backwards.
-    let mut past = [[0i32; 2]; 2];
+    let mut past = [[0i32; 4]; 2];
     for l in lo..=hi {
         for (ci, pc) in past.iter_mut().enumerate() {
             let c = ci == 1;
@@ -1225,14 +1237,16 @@ fn royal_5d(s: &State, sd: &mut Sides, src: &mut impl TermSource, atts: &[[Bitbo
                     p
                 }
             };
-            pc[0] += p[0];
-            pc[1] += p[1];
+            for (a, b) in pc.iter_mut().zip(p) {
+                *a += b;
+            }
         }
     }
     for (ci, pc) in past.iter().enumerate() {
         let f = &mut sd.side[1 - ci];
         f[si::TRAVEL_PAST] += pc[0];
         f[si::TRAVEL_BACKED] += pc[1];
+        sd.travel_lines[ci] = [pc[2], pc[3]];
     }
     // Latest boards: lines to the enemy royals and landings next to them.
     let mut royals_active = [false; 2];
@@ -1541,6 +1555,8 @@ pub fn features_from(sd: &Sides, s: &State, checks: bool) -> Features {
     let dg = [royal_danger(&sd.side[0]), royal_danger(&sd.side[1])];
     f[fi::TL_SLOTS_THREAT] = sl[0] * dg[1] - sl[1] * dg[0];
     f[fi::TL_SLOTS_STM] = sign * sl[stm as usize];
+    f[fi::TRAVEL_LINE] = sd.travel_lines[0][0] - sd.travel_lines[1][0];
+    f[fi::TRAVEL_LINE_CAP] = sd.travel_lines[0][1] - sd.travel_lines[1][1];
     f
 }
 
@@ -1946,7 +1962,7 @@ mod royal_tests {
     }
 
     fn zero() -> Sides {
-        Sides { side: [[0; si::COUNT]; 2], heavy: 0, active: 0, inactive: 0, mandatory: 0, extra: [[0; ex::COUNT]; 2], chess: [[0; chess::NG]; 2], chess_on: false }
+        Sides { side: [[0; si::COUNT]; 2], heavy: 0, active: 0, inactive: 0, mandatory: 0, extra: [[0; ex::COUNT]; 2], chess: [[0; chess::NG]; 2], chess_on: false, travel_lines: [[0; 2]; 2] }
     }
 
     #[test]
