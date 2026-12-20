@@ -3484,14 +3484,15 @@ impl AlphaBeta {
             use crate::core::bitboard::{bishop_attack, king_attack, knight_attack, queen_attack, rook_attack};
             let mut zone = 0;
             let shield = b.pawn() & b.hostile(c);
-            // (Or one with a hole next to it: a square an enemy queen attacks that only the
-            // royal defends, as g7 after the h6 bishop trade with the queen on h6.)
-            let queens = b.queen() & b.hostile(!c);
+            // (Or one with a hole next to it: a square an enemy piece (pawns and royals aside)
+            // attacks that only the royal defends, as g7 after the h6 bishop trade with the
+            // queen on h6.)
+            let attackers = b.hostile(!c) & !b.pawn() & !b.royal();
             for r in marked_pos(royals) {
                 let near = king_attack(r);
-                let hole = queens != 0 && marked_pos(near & !b.friendly(!c)).any(|z| {
+                let hole = attackers != 0 && marked_pos(near & !b.friendly(!c)).any(|z| {
                     let att = b.attacks_to(z);
-                    att & queens != 0 && att & b.hostile(c) & !b.royal() == 0
+                    att & attackers != 0 && att & b.hostile(c) & !b.royal() == 0
                 });
                 if hole || marked_pos(near & shield).count() <= 1 {
                     zone |= near;
