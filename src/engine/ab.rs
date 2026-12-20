@@ -3504,18 +3504,6 @@ impl AlphaBeta {
         .collect()
     }
 
-    /// Whether a physical capture of `act` takes a piece next to an enemy royal on its board.
-    fn king_zone_capture(s: &State, act: &MoveSeq) -> bool {
-        let c = s.get_present().1;
-        act.iter().any(|m| {
-            if m.from.tl() != m.to.tl() || mover_victim(s, m).1 == NO_PIECE {
-                return false;
-            }
-            let b = s.board(m.from.l(), m.from.t(), c);
-            marked_pos(b.royal() & b.hostile(c)).any(|r| crate::core::bitboard::king_attack(r) & pmask(m.to.xy()) != 0)
-        })
-    }
-
     /// Play an action generated as legal for `s`; undo with `s.unmake(mark)`.
     fn make(s: &mut State, act: &MoveSeq) -> Mark {
         let _prof = crate::misc::prof::scope(7);
@@ -4699,7 +4687,6 @@ impl AlphaBeta {
                     };
                     let bad_capture = !reducible && !pv && cap_stat.is_some_and(|c| c < -CAP_LMR);
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
-                    let king_cap = !quiet && Self::king_zone_capture(s, &act);
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -4748,12 +4735,6 @@ impl AlphaBeta {
                             // whole depth, as at the root.)
                             let deep = lmr(depth, searched) - 1 >= depth - 1;
                             r = r.clamp(0, if deep { depth - 1 } else { depth - 2 });
-                            // A capture next to the enemy royal again with other moves on the
-                            // other boards: at most a ply (the attack's follow-up may need a
-                            // particular move elsewhere, as Nxg7 after a queen sac on g7).
-                            if king_cap {
-                                r = r.min(1);
-                            }
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
