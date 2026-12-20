@@ -211,7 +211,7 @@ impl Tracker {
             let p = Model::misses().probability::<true>(&f);
             if p >= 0.40 && p > best_p {
                 best_p = p;
-                self.selected = Some((act.clone(), 8));
+                self.selected = Some((act.clone(), 16));
             }
             if best_p == 0.0 && setup_move(root, act, f[10] == 0, h.check) {
                 let p = Model::misses().probability::<false>(&f);
