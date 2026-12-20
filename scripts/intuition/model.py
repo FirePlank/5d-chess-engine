@@ -113,17 +113,20 @@ class Data:
         self.ids = ids
         mov = np.concatenate(mov)
         self.dev = device
-        self.tok = torch.from_numpy(np.concatenate(tok).astype(np.int64)).to(device)
-        self.mfrom = torch.from_numpy(mov['from'].astype(np.int64)).to(device)
-        d = mov['dest'].astype(np.int64)
+        # Compact on the device; batches widen what they take.
+        self.tok = torch.from_numpy(np.ascontiguousarray(np.concatenate(tok))).to(device)
+        self.mfrom = torch.from_numpy(mov['from'].astype(np.int16)).to(device)
+        d = mov['dest'].astype(np.int32)
         d[d == NO_TOKEN] = -1
-        self.mdest = torch.from_numpy(d).to(device)
-        self.mf = torch.from_numpy(mov['f'].astype(np.int64)).to(device)
+        self.mdest = torch.from_numpy(d.astype(np.int16)).to(device)
+        self.mf = torch.from_numpy(np.ascontiguousarray(mov['f'])).to(device)
         ntl = np.repeat(self.pos['ntl'], self.pos['nmv'])
         self.mq = torch.from_numpy(win_prob(mov['score'], ntl)).to(device)
+        self.minbest = torch.from_numpy(mov['inbest'].astype(bool)).to(device)
         self.mscore = mov['score']
         self.inbest = mov['inbest']
         self.vq = torch.from_numpy(win_prob(self.pos['score'], self.pos['ntl'])).to(device)
+        self.pbc = torch.from_numpy(self.pos['split'] == 3).to(device)
         self.ptok = torch.from_numpy(self.pos['tok'].astype(np.int64)).to(device)
         self.pntok = torch.from_numpy(self.pos['ntok'].astype(np.int64)).to(device)
         self.pmov = torch.from_numpy(self.pos['mov'].astype(np.int64)).to(device)
@@ -139,13 +142,14 @@ class Data:
         ar = torch.arange(T, device=self.dev)
         mask = ar[None, :] < nt[:, None]
         gi = (self.ptok[idx][:, None] + ar[None, :]).where(mask, torch.zeros_like(mask, dtype=torch.long))
-        tok = self.tok[gi] * mask[..., None]
+        tok = self.tok[gi].long() * mask[..., None]
         nm = self.pnmv[idx]
         mb = torch.repeat_interleave(torch.arange(len(idx), device=self.dev), nm)
         start = torch.repeat_interleave(self.pmov[idx], nm)
         first = torch.cumsum(nm, 0) - nm
         gm = start + torch.arange(int(nm.sum()), device=self.dev) - torch.repeat_interleave(first, nm)
-        return tok, mask, mb, self.mfrom[gm], self.mdest[gm], self.mf[gm], self.mq[gm], self.vq[idx], gm
+        return (tok, mask, mb, self.mfrom[gm].long(), self.mdest[gm].long(), self.mf[gm].long(), self.mq[gm], self.vq[idx], gm,
+                self.minbest[gm], self.pbc[idx])
 
 
 def segment_softmax_ce(logits, target_logits, mb, nb):

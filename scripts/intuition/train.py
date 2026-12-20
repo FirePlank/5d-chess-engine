@@ -25,6 +25,7 @@ ap.add_argument('--wq', type=float, default=1.0)
 ap.add_argument('--wp', type=float, default=1.0)
 ap.add_argument('--init', default=None)
 ap.add_argument('--seed', type=int, default=1)
+ap.add_argument('--train-splits', default='0,3', help='splits trained on (0 labelled, 3 imitation)')
 ap.add_argument('--limit', type=int, default=0, help='use only this many training positions')
 a = ap.parse_args()
 
@@ -33,10 +34,10 @@ rng = np.random.default_rng(a.seed)
 dev = 'cuda'
 data = Data(a.prefixes, dev)
 split = data.pos['split']
-train_idx = np.nonzero(split == 0)[0]
+train_idx = np.nonzero(np.isin(split, [int(x) for x in a.train_splits.split(',')]))[0]
 if a.limit:
     train_idx = train_idx[:a.limit]
-val_idx = np.nonzero(split != 0)[0]
+val_idx = np.nonzero((split == 1) | (split == 2))[0]
 print(f'{len(data)} positions: {len(train_idx)} train, {len(val_idx)} validation', flush=True)
 ntok = data.pos['ntok'].astype(np.int64)
 
@@ -75,16 +76,20 @@ sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1, (s + 1) / warm) 
 
 
 def losses(bt):
-    tok, mask, mb, mfrom, mdest, mf, mq, vq, gm = bt
+    tok, mask, mb, mfrom, mdest, mf, mq, vq, gm, inbest, bc = bt
     nb = tok.shape[0]
     with torch.autocast('cuda', dtype=torch.bfloat16):
         v, m = net(tok, mask, mb, mfrom, mdest, mf)
     v, m = v.float(), m.float()
     lv = F.binary_cross_entropy_with_logits(v, vq)
-    lq_m = F.binary_cross_entropy_with_logits(m[:, 1], mq, reduction='none')
-    cnt = torch.zeros(nb, device=dev).index_add(0, mb, torch.ones_like(mq)).clamp(min=1)
-    lq = (torch.zeros(nb, device=dev).index_add(0, mb, lq_m) / cnt).mean()
-    lp = segment_softmax_ce(m[:, 0], mq / a.temp, mb, nb).mean()
+    # Imitation positions (split 3) have no move values: the played action's moves are the
+    # policy target, and no action-value loss.
+    mbc = bc[mb]
+    lq_m = F.binary_cross_entropy_with_logits(m[:, 1], mq, reduction='none') * (~mbc)
+    cnt = torch.zeros(nb, device=dev).index_add(0, mb, (~mbc).float())
+    lq = (torch.zeros(nb, device=dev).index_add(0, mb, lq_m) / cnt.clamp(min=1)).sum() / (cnt > 0).sum().clamp(min=1)
+    target = torch.where(mbc, torch.where(inbest, 0.0, -1e4), mq / a.temp)
+    lp = segment_softmax_ce(m[:, 0], target, mb, nb).mean()
     return lv, lq, lp, v, m
 
 

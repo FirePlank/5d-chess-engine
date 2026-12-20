@@ -564,3 +564,110 @@ pub fn gate(args: &[String], out: &mut impl Write) {
     std::fs::write(&args[3], res.iter().filter(|l| !l.is_empty()).map(|l| format!("{}\n", l)).collect::<String>()).expect("write");
     writeln!(out, "{} positions in {:.1}s (network {:.2} ms per position)", rows.len(), t0.elapsed().as_secs_f64(), *net_time.lock().unwrap() * 1e3 / rows.len().max(1) as f64).unwrap();
 }
+
+/// `intgames out_prefix seed every games.jsonl...`: imitation data from the archived games, as
+/// `intexport` writes it (split 3): every `every`-th engine position with a recorded score whose
+/// action was played as searched, every pseudo-legal board move, the played action's moves
+/// flagged (`inbest`), the position's score the recorded one. Games `intpick` (same seed) holds
+/// out are left out.
+pub fn games(args: &[String], out: &mut impl Write) {
+    use super::tokens::{encode, TOKEN_FIELDS};
+    use crate::core::action::ExtMove;
+    let prefix = &args[0];
+    let seed: u64 = args[1].parse().expect("seed");
+    let every: usize = args[2].parse().expect("every");
+    let mut lines: Vec<String> = Vec::new();
+    for f in &args[3..] {
+        lines.extend(std::fs::read_to_string(f).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from));
+    }
+    let threads = 14;
+    type Part = (Vec<u8>, Vec<u8>, Vec<u8>);
+    let parts: Vec<Part> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads)
+            .map(|tid| {
+                let lines = &lines;
+                sc.spawn(move || {
+                    let (mut pos, mut tok, mut mov) = (Vec::new(), Vec::new(), Vec::new());
+                    let mut g = tid;
+                    while g < lines.len() {
+                        let line = &lines[g];
+                        g += threads;
+                        let Some((p0, acts, evs, opening)) = game_positions(line) else { continue };
+                        let Ok(mut s) = position_from_uci(&p0) else { continue };
+                        if s.get_board_size() != (8, 8) {
+                            continue;
+                        }
+                        let okey = str_hash(&acts[..acts.len().min(8)].join(" "));
+                        let gkey = mix(str_hash(line) ^ seed);
+                        if mix(okey ^ seed ^ 0x5eed) % 100 < 3 || gkey % 100 < 3 {
+                            continue;
+                        }
+                        let off = (mix(gkey) as usize) % every;
+                        for (i, a) in acts.iter().enumerate() {
+                            let k = i.wrapping_sub(opening);
+                            if i >= opening && (k + off) % every == 0
+                                && let Some(ev) = evs[k].filter(|e| e.abs() < 20000) {
+                                    let played: Vec<FullMove> = a.split_whitespace().filter_map(|m| ExtMove::parse(m).ok().map(|e| e.fm)).collect();
+                                    let moves = board_moves(&s);
+                                    if moves.len() >= 2 && played.iter().all(|m| moves.contains(m)) {
+                                        let enc = encode(&s, &moves);
+                                        let t0 = (tok.len() / 8) as u32;
+                                        let m0 = (mov.len() / 20) as u32;
+                                        for t in &enc.tokens {
+                                            tok.extend_from_slice(t);
+                                            tok.extend(std::iter::repeat_n(0u8, 8 - TOKEN_FIELDS));
+                                        }
+                                        let mut kk = 0;
+                                        for (j, m) in moves.iter().enumerate() {
+                                            if enc.dropped.contains(&j) {
+                                                continue;
+                                            }
+                                            let f = enc.moves[kk];
+                                            kk += 1;
+                                            mov.extend_from_slice(&f.from.to_le_bytes());
+                                            mov.extend_from_slice(&f.dest.to_le_bytes());
+                                            mov.extend_from_slice(&f.f);
+                                            mov.extend_from_slice(&ev.to_le_bytes());
+                                            mov.extend_from_slice(&[0, 0, 0, played.contains(m) as u8, 0, 0]);
+                                        }
+                                        let ntl = { let (a, b) = s.get_lines_range(); (b - a + 1) as u8 };
+                                        pos.extend_from_slice(&t0.to_le_bytes());
+                                        pos.extend_from_slice(&m0.to_le_bytes());
+                                        pos.extend_from_slice(&(enc.tokens.len() as u16).to_le_bytes());
+                                        pos.extend_from_slice(&(kk as u16).to_le_bytes());
+                                        pos.extend_from_slice(&ev.to_le_bytes());
+                                        pos.extend_from_slice(&[0, 0, 3, 0]);
+                                        pos.extend_from_slice(&0f32.to_le_bytes());
+                                        pos.extend_from_slice(&[ntl, 0, 0, 0, 0, 0, 0, 0]);
+                                    }
+                                }
+                            if apply_uci_moves(&mut s, &format!("{} submit", a)).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    (pos, tok, mov)
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let (mut pos, mut tok, mut mov) = (Vec::new(), Vec::new(), Vec::new());
+    for (mut p, t, m) in parts {
+        let (tb, mb) = ((tok.len() / 8) as u32, (mov.len() / 20) as u32);
+        for r in p.chunks_exact_mut(32) {
+            let a = u32::from_le_bytes(r[0..4].try_into().unwrap()) + tb;
+            let b = u32::from_le_bytes(r[4..8].try_into().unwrap()) + mb;
+            r[0..4].copy_from_slice(&a.to_le_bytes());
+            r[4..8].copy_from_slice(&b.to_le_bytes());
+        }
+        pos.extend_from_slice(&p);
+        tok.extend_from_slice(&t);
+        mov.extend_from_slice(&m);
+    }
+    std::fs::write(format!("{}.pos", prefix), &pos).expect("write");
+    std::fs::write(format!("{}.tok", prefix), &tok).expect("write");
+    std::fs::write(format!("{}.mov", prefix), &mov).expect("write");
+    std::fs::write(format!("{}.ids", prefix), "-\n".repeat(pos.len() / 32)).expect("write");
+    writeln!(out, "{} positions, {} tokens, {} moves -> {}.*", pos.len() / 32, tok.len() / 8, mov.len() / 20, prefix).unwrap();
+}
