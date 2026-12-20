@@ -3376,20 +3376,26 @@ fn netdata(args: &[String], out: &mut impl Write) {
     let no_check = std::env::var_os("NETDATA_NO_CHECK").is_some();
     let fen_path = std::env::var("NETDATA_FEN").ok();
     let want_fen = fen_path.is_some();
+    // NETDATA_NN=<path>: the NNUE evaluation of every record (f32, side to move, NaN without a
+    // network) as a sidecar, for training the residual on the blended evaluation.
+    let nn_path = std::env::var("NETDATA_NN").ok();
+    let want_nn = nn_path.is_some();
     // Base score: the evaluation the search uses (the tuned feature HCE).
     let ep = tuned_weights();
-    let chunks: Vec<(Vec<f32>, Vec<String>)> = std::thread::scope(|sc| {
+    let chunks: Vec<(Vec<f32>, Vec<String>, Vec<f32>)> = std::thread::scope(|sc| {
         let hs: Vec<_> = (0..threads)
             .map(|tid| {
                 let (lines, ep) = (&lines, &ep);
                 sc.spawn(move || {
                     let mut rec: Vec<f32> = Vec::new();
                     let mut fens: Vec<String> = Vec::new();
+                    let mut nns: Vec<f32> = Vec::new();
+                    let mut eng = want_nn.then(kairos::engine::ab::AlphaBeta::new);
                     let mut g = tid;
                     while g < lines.len() {
                         let line = &lines[g];
                         g += threads;
-                        let mut pending: Vec<(String, Vec<f32>, bool)> = Vec::new();
+                        let mut pending: Vec<(String, Vec<f32>, bool, f32)> = Vec::new();
                         let Some(white) = replay_game(line, |s, t, _| {
                             if no_check && s.has_phantom_check() {
                                 return;
@@ -3410,20 +3416,27 @@ fn netdata(args: &[String], out: &mut impl Write) {
                                     fen = format!("{}|{}", s.board(lo, t, c).get_fen(true), if c { "b" } else { "w" });
                                 }
                             }
-                            pending.push((fen, r, s.get_present().1));
+                            let nn = match eng.as_mut() {
+                                Some(e) => e.eval_parts(s).1.map_or(f32::NAN, |v| v as f32),
+                                None => f32::NAN,
+                            };
+                            pending.push((fen, r, s.get_present().1, nn));
                         }) else {
                             continue;
                         };
-                        for (fen, mut r, stm_black) in pending {
+                        for (fen, mut r, stm_black, nn) in pending {
                             r.push(if stm_black { 1.0 - white } else { white });
                             r.push(g as f32 - threads as f32);
                             rec.extend(r);
                             if want_fen {
                                 fens.push(fen);
                             }
+                            if want_nn {
+                                nns.push(nn);
+                            }
                         }
                     }
-                    (rec, fens)
+                    (rec, fens, nns)
                 })
             })
             .collect();
@@ -3431,7 +3444,7 @@ fn netdata(args: &[String], out: &mut impl Write) {
     });
     let mut bytes: Vec<u8> = Vec::new();
     let mut n = 0usize;
-    for (c, _) in &chunks {
+    for (c, _, _) in &chunks {
         n += c.len() / (NI + 4);
         for v in c {
             bytes.extend_from_slice(&v.to_le_bytes());
@@ -3440,13 +3453,17 @@ fn netdata(args: &[String], out: &mut impl Write) {
     std::fs::write(out_path, &bytes).expect("write records");
     if let Some(p) = &fen_path {
         let mut text = String::new();
-        for (_, f) in &chunks {
+        for (_, f, _) in &chunks {
             for line in f {
                 text.push_str(line);
                 text.push('\n');
             }
         }
         std::fs::write(p, text).expect("write fens");
+    }
+    if let Some(p) = &nn_path {
+        let v: Vec<u8> = chunks.iter().flat_map(|(_, _, nn)| nn.iter().flat_map(|x| x.to_le_bytes())).collect();
+        std::fs::write(p, v).expect("write nnue sidecar");
     }
     writeln!(out, "{} records ({} inputs + 4) from {} games -> {}", n, NI, lines.len(), out_path).unwrap();
 }
