@@ -84,9 +84,9 @@ impl Model {
         }
     }
 
-    /// The model's probability, or 0 once even the best remaining trees cannot lift it to
-    /// the 0.40 verification threshold.
-    fn probability(&self, x: &Features) -> f32 {
+    /// The model's probability. With `SCREEN`, 0 once even the best remaining trees cannot
+    /// lift it to the 0.40 verification threshold.
+    fn probability<const SCREEN: bool>(&self, x: &Features) -> f32 {
         let mut sum = self.base;
         for (i, tree) in self.trees.iter().enumerate() {
             let mut at = 0;
@@ -101,7 +101,7 @@ impl Model {
                     }
                 }
             }
-            if sum < self.min_prefix[i] {
+            if SCREEN && sum < self.min_prefix[i] {
                 return 0.0;
             }
         }
@@ -129,7 +129,8 @@ struct History {
 #[derive(Default)]
 pub(super) struct Tracker {
     active: bool,
-    selected: Option<MoveSeq>,
+    /// The verified alternative and the last depth it is verified at.
+    selected: Option<(MoveSeq, i32)>,
     pass: Vec<Pass>,
     history: HashMap<MoveSeq, History>,
 }
@@ -202,14 +203,27 @@ impl Tracker {
         let leader = self.history[&roots[order[0]].1];
         let check = root.has_phantom_check();
         let mut best_p = 0.0;
+        let mut setup: Option<(&MoveSeq, f32)> = None;
         for &k in &order[1..] {
             let act = &roots[k].1;
-            let f = features(root, act, self.history[act], leader, roots.len() as i32, check);
-            let p = Model::misses().probability(&f);
+            let h = self.history[act];
+            let f = features(root, act, h, leader, roots.len() as i32, check);
+            let p = Model::misses().probability::<true>(&f);
             if p >= 0.40 && p > best_p {
                 best_p = p;
-                self.selected = Some(act.clone());
+                self.selected = Some((act.clone(), 8));
             }
+            if best_p == 0.0 && setup_move(root, act, f[10] == 0, h.check) {
+                let p = Model::misses().probability::<false>(&f);
+                if setup.is_none_or(|(_, old)| p > old) {
+                    setup = Some((act, p));
+                }
+            }
+        }
+        // No alternative the model trusts: verify the likeliest attacking setup instead, for
+        // longer, since its point lies further ahead.
+        if self.selected.is_none() {
+            self.selected = setup.map(|(act, _)| (act.clone(), 16));
         }
     }
 
@@ -220,8 +234,8 @@ impl Tracker {
         score: i32,
         widened: bool,
     ) -> Option<MoveSeq> {
-        let hint = self.selected.as_ref()?;
-        if widened || score.abs() >= MATE - 1000 || !(5..=8).contains(&depth) {
+        let (hint, last) = self.selected.as_ref()?;
+        if widened || score.abs() >= MATE - 1000 || !(5..=*last).contains(&depth) {
             return None;
         }
         // Keep the incumbent first, including on an interrupted iteration.
@@ -235,6 +249,112 @@ impl Tracker {
         // to the same action throughout this depth, regardless of its index.
         Some(hint.clone())
     }
+}
+
+// A quiet attacking setup the model cannot judge: a bishop move that joins a queen travel
+// check, or a queen move lining up a future travel capture next to an earlier king that it
+// does not already have.
+fn setup_move(s: &State, act: &MoveSeq, safe: bool, check: bool) -> bool {
+    let from = act[0].from;
+    dual_threat(s, act, check, 1)
+        || (safe && future_check(s, act) && !queen_line(s, from.l(), from.t(), from.xy(), 1))
+}
+
+// A quiet queen setup may attack an earlier, more exposed king via a future
+// time capture. Unknown intervening boards are optimistic. Only search can
+// establish whether the route survives the opponent's reply.
+fn future_check(s: &State, a: &MoveSeq) -> bool {
+    let m = &a[0];
+    if m.from.tl() != m.to.tl() || mover_victim(s, m) != (QUEEN_W, NO_PIECE) {
+        return false;
+    }
+    queen_line(s, m.from.l(), m.from.t(), m.to.xy(), 2)
+}
+
+// Can a single reply stop both a direct bishop threat to an earlier
+// royal and an independent queen travel check? Let PV search decide.
+fn dual_threat(s: &State, a: &MoveSeq, checking: bool, delay: i32) -> bool {
+    let m = &a[0];
+    if m.from.tl() != m.to.tl() || mover_victim(s, m) != (BISHOP_W, NO_PIECE) {
+        return false;
+    }
+    let (l, t, c) = (m.from.l(), m.from.t(), s.get_present().1);
+    let now = s.board(l, t, c);
+    let queens = now.queen() & now.hostile(!c);
+    if queens == 0 {
+        return false;
+    }
+    if checking {
+        return marked_pos(queens).any(|sq| queen_line(s, l, t, sq, delay));
+    }
+    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        for step in 1..=7 {
+            let (x, y) = (m.to.x() + dx * step, m.to.y() + dy * step);
+            if !(0..8).contains(&x) || !(0..8).contains(&y) {
+                break;
+            }
+            let Some(b) = s.get_board_ptr(l, t + 1 - step, c) else {
+                break;
+            };
+            let mask = pmask(8 * y + x);
+            if b.occupied() & mask == 0 {
+                continue;
+            }
+            if b.royal() & b.hostile(c) & mask != 0 {
+                return marked_pos(queens).any(|sq| queen_line(s, l, t, sq, delay));
+            }
+            break;
+        }
+    }
+    false
+}
+
+fn queen_line(s: &State, l: i32, t: i32, from: i32, max_delay: i32) -> bool {
+    queen_route(s, l, t, from, max_delay, false)
+}
+
+fn queen_route(s: &State, l: i32, t: i32, from: i32, max_delay: i32, undefended: bool) -> bool {
+    use crate::core::bitboard::queen_attack;
+    let c = s.get_present().1;
+    let now = s.board(l, t, c);
+    let current = now.royal() & now.hostile(c);
+    for delay in 1..=max_delay {
+        for (dx, dy) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ] {
+            for step in delay..=7 {
+                let (x, y) = ((from & 7) + dx * step, (from >> 3) + dy * step);
+                if !(0..8).contains(&x) || !(0..8).contains(&y) {
+                    break;
+                }
+                let Some(b) = s.get_board_ptr(l, t + delay - step, c) else {
+                    break;
+                };
+                let sq = 8 * y + x;
+                let mask = pmask(sq);
+                if b.occupied() & mask == 0 {
+                    continue;
+                }
+                let king = b.royal() & b.hostile(c) & !current;
+                if king != 0
+                    && mask & b.hostile(c) & !b.royal() != 0
+                    && queen_attack(sq, b.occupied()) & king != 0
+                    && (!undefended || b.attacks_to(sq) & b.hostile(c) == 0)
+                {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+    false
 }
 
 // Prospective travel captures near past royals after one or two of our turns.
