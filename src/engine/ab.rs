@@ -1553,14 +1553,16 @@ impl AlphaBeta {
             Some(m) if blend > 0 => Some(m.evaluate(s, sd.as_ref(), &mut self.nnue_cache).clamp(-EVAL_MAX, EVAL_MAX)),
             _ => None,
         };
-        let v = match (nn, sd) {
+        let v = match (nn, &sd) {
             (Some(n), _) if blend == 100 => n,
             (n, Some(sd)) => {
-                let h = self.handcrafted(s, &sd);
+                let h = self.handcrafted(s, sd);
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
             (n, None) => n.unwrap_or(0),
         };
+        // Exiled kings: a regime neither the network nor the other handcrafted terms know.
+        let v = sd.as_ref().map_or(v, |sd| hce::exiled_cap(sd, &self.hce, s.get_present().1, v));
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
             e.eval = v;
