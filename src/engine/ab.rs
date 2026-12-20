@@ -839,6 +839,10 @@ pub struct AlphaBeta {
     /// Shared with the helper threads.
     tt: Arc<TtTable>,
     history: Vec<i32>,
+    /// From-to history (Stockfish's butterfly table): by origin and target square, travel or
+    /// not, colour, and the node's check and multi-board bits (`hist_chk >> 3`). The piece-to
+    /// `history` has no origin square; quiet values average the two.
+    ft_history: Vec<i32>,
     killers: Vec<[Option<MoveSeq>; 2]>,
     /// Per ply, the last action that cut with a mate score: a mating attack recurs across
     /// sibling subtrees (it ignores the other boards' moves), and two ordinary cutoffs push it
@@ -1207,6 +1211,13 @@ fn cap_index(s: &State, m: &FullMove) -> usize {
     cap_index_of(mover, victim, m, s.get_present().1)
 }
 
+/// A `prior_quiet` slot of the from-to history (see `ft_index_of`).
+const FT_SLOT: usize = 1 << 30;
+/// The from-to history slot of a quiet semimove (without the node's bits, `hist_chk >> 3`).
+#[inline]
+fn ft_index_of(m: &FullMove, black: bool) -> usize {
+    ((m.from.xy() as usize & 63) << 6 | (m.to.xy() as usize & 63) | ((m.from.tl() != m.to.tl()) as usize) << 12) | (black as usize) << 13
+}
 fn history_index(s: &State, m: &FullMove) -> usize {
     history_index_of(mover_victim(s, m).0, m, s.get_present().1)
 }
@@ -1388,6 +1399,8 @@ struct PhysStatic {
     /// Score without the history value and the check bonus.
     base: i32,
     history: u32,
+    /// `ft_index_of` of the move.
+    ft: u32,
     /// `follow_key` of the move.
     follow: u16,
     capture: bool,
@@ -1461,6 +1474,7 @@ impl AlphaBeta {
             hce,
             tt,
             history: vec![0; 8 << 16],
+            ft_history: vec![0; 1 << 16],
             hist_chk: 0,
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
@@ -1678,14 +1692,14 @@ impl AlphaBeta {
         }
         // (A capture's slot is its capture-history index, see `cap_index_of`.)
         let history = if victim != NO_PIECE { cap_index_of(mover, victim, m, s.get_present().1) } else { history_index_of(mover, m, s.get_present().1) };
-        PhysStatic { base, history: history as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
+        PhysStatic { base, history: history as u32, ft: ft_index_of(m, s.get_present().1) as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
     }
 
     /// Quiet ordering value of a quiet semimove: its butterfly history plus its continuation
     /// history under the node's rows `cont`.
     #[inline]
     fn quiet_value(&self, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
-        self.history[history_index_of(mover, m, black) | self.hist_chk] + self.cont_score(cont, follow_key(mover, m))
+        (self.history[history_index_of(mover, m, black) | self.hist_chk] + self.ft_history[ft_index_of(m, black) | self.hist_chk >> 3]) / 2 + self.cont_score(cont, follow_key(mover, m))
     }
 
     /// Weighted continuation history of the semimove with follow-up key `key`.
@@ -1845,7 +1859,7 @@ impl AlphaBeta {
                         let p = st[i as usize - 1];
                         let mut sc = p.base;
                         if !p.capture {
-                            sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
+                            sc += ((self.history[p.history as usize | self.hist_chk] + self.ft_history[p.ft as usize | self.hist_chk >> 3]) / 2 + self.cont_score(cont, p.follow)) / 3;
                         } else {
                             sc += self.cap_history[p.history as usize] / 4;
                         }
@@ -5010,7 +5024,7 @@ impl AlphaBeta {
             let bonus = (150 * depth - 90).clamp(0, 1600);
             let slots = std::mem::take(&mut self.prior_quiet[ply - 1]);
             for &i in &slots {
-                let h = &mut self.history[i];
+                let h = if i & FT_SLOT != 0 { &mut self.ft_history[i & !FT_SLOT] } else { &mut self.history[i] };
                 *h += bonus - *h * bonus / HISTORY_MAX;
             }
             self.prior_quiet[ply - 1] = slots;
@@ -5096,8 +5110,10 @@ impl AlphaBeta {
             // Its quiet semimoves (the other boards' moves of a mixed multi-board action) learn
             // in the quiet history as a quiet cutoff's would.
             let h = s.get_board_size().1;
+            let black = s.get_present().1;
             for m in act.iter().filter(|m| !Self::tactical_move(s, m, h)) {
                 gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
+                gravity(&mut self.ft_history[ft_index_of(m, black) | self.hist_chk >> 3], bonus);
             }
             return;
         }
@@ -5109,8 +5125,10 @@ impl AlphaBeta {
         let bonus = (150 * depth - 90).clamp(0, 1600);
         let malus = (bonus * 1168 / 795).min(2400);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
+        let black = s.get_present().1;
         for m in act {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
+            gravity(&mut self.ft_history[ft_index_of(m, black) | self.hist_chk >> 3], bonus);
         }
         let mut tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
@@ -5122,6 +5140,7 @@ impl AlphaBeta {
         let failed: Vec<FullMove> = tried.0.iter().filter(|m| !act.contains(m)).copied().collect();
         for m in &failed {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], -malus);
+            gravity(&mut self.ft_history[ft_index_of(m, black) | self.hist_chk >> 3], -malus);
         }
         // Continuation history, the same way: the cutting action's semimoves up, those of the
         // quiet actions searched before it down, under the node's follow-up rows.
@@ -5148,6 +5167,8 @@ impl AlphaBeta {
         slots.clear();
         if valid && !Self::is_tactical(s, act) {
             slots.extend(act.iter().map(|m| history_index(s, m) | self.hist_chk));
+            let black = s.get_present().1;
+            slots.extend(act.iter().map(|m| ft_index_of(m, black) | self.hist_chk >> 3 | FT_SLOT));
         }
         self.prior_quiet[ply] = slots;
     }
@@ -5156,8 +5177,11 @@ impl AlphaBeta {
     /// in the butterfly and continuation histories.
     fn tt_cut_reward(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         let bonus = (150 * depth - 90).clamp(0, 1600);
+        let black = s.get_present().1;
         for m in act {
             let h = &mut self.history[history_index(s, m) | self.hist_chk];
+            *h += bonus - *h * bonus / HISTORY_MAX;
+            let h = &mut self.ft_history[ft_index_of(m, black) | self.hist_chk >> 3];
             *h += bonus - *h * bonus / HISTORY_MAX;
         }
         let cont = self.cont_rows(s, ply);
@@ -5438,6 +5462,7 @@ impl Helper {
                     match msg {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
+                            e.ft_history.iter_mut().for_each(|h| *h = 0);
                             e.cont_history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
@@ -5487,6 +5512,7 @@ impl AlphaBeta {
         for h in self.history.iter_mut() {
             *h = 0;
         }
+        self.ft_history.iter_mut().for_each(|h| *h = 0);
         self.cap_history.iter_mut().for_each(|h| *h = 0);
         self.cont_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
@@ -5655,6 +5681,7 @@ impl AlphaBeta {
         // History carries over between searches at half weight: the last move's statistics
         // still order this one, but this search's own cutoffs soon outweigh them.
         self.history.iter_mut().for_each(|h| *h /= 2);
+        self.ft_history.iter_mut().for_each(|h| *h /= 2);
         self.cap_history.iter_mut().for_each(|h| *h /= 2);
         self.cont_history.iter_mut().for_each(|h| *h /= 2);
     }
