@@ -4043,33 +4043,11 @@ impl AlphaBeta {
     fn sac_ext(&mut self, child: &State, act: &MoveSeq, ply: usize) -> i32 {
         let base = self.sac_exts[ply];
         let ext = (base == 0
-            && (act.iter().any(|m| m.from.tl() != m.to.tl() && m.to.t() <= super::sac::SIG_TURN) || Self::sac_check_move(child, act))
+            && act.iter().any(|m| m.from.tl() != m.to.tl() && m.to.t() <= super::sac::SIG_TURN)
             && self.in_check(child)) as u8;
         self.sac_exts[ply + 1] = base + ext;
         self.sing_exts[ply + 1] = self.sing_exts[ply];
         ext as i32
-    }
-
-    /// Whether a physical move of `act` (just played: `child` is the position after it) puts a
-    /// piece worth a minor or more next to an enemy royal where the opponent can take it at a
-    /// loss of material to the mover (a sacrifice at the king, as Qg7+ into Nxg7).
-    fn sac_check_move(child: &State, act: &MoveSeq) -> bool {
-        let mover = !child.get_present().1;
-        act.iter().any(|m| {
-            if m.from.tl() != m.to.tl() {
-                return false;
-            }
-            let (t, c) = child.get_timeline_end(m.to.l());
-            let b = child.board(m.to.l(), t, c);
-            let to = m.to.xy();
-            let v = piece_value(b.kind(to));
-            if !(330..2000).contains(&v) {
-                return false;
-            }
-            let royals = b.royal() & b.hostile(mover);
-            marked_pos(royals).any(|r| crate::core::bitboard::king_attack(r) & pmask(to) != 0)
-                && exchange_loss(b, to, mover, v) >= 300
-        })
     }
 
     /// Search one remembered action (TT move or killer) with PVS; returns its score.
