@@ -211,11 +211,16 @@ impl<RU: Rules> Search<RU> {
     }
 
     /// A turn start without a legal turn: the variant's stalemate (or Hex's mate).
-    fn no_turn(&self, ply: usize) -> i32 {
+    fn no_turn(&self, mover: usize, ply: usize) -> i32 {
         match RU::STALEMATE {
             Stalemate::Draw => 0,
             Stalemate::Win => MATE - ply as i32,
             Stalemate::Out => -(MATE - ply as i32),
+            Stalemate::Exiled => match (self.p.exiled(mover), self.p.exiled(1 - mover)) {
+                (true, false) => -(MATE - ply as i32),
+                (false, true) => MATE - ply as i32,
+                _ => 0,
+            },
         }
     }
 
@@ -379,7 +384,7 @@ impl<RU: Rules> Search<RU> {
             }
         }
         if kids.is_empty() {
-            return if turn_start { self.no_turn(ply) } else { NONE };
+            return if turn_start { self.no_turn(mover, ply) } else { NONE };
         }
         let alpha0 = alpha;
         let pv_node = beta > alpha + 1;
@@ -463,7 +468,7 @@ impl<RU: Rules> Search<RU> {
             }
         }
         if best == NONE {
-            return if turn_start { self.no_turn(ply) } else { NONE };
+            return if turn_start { self.no_turn(mover, ply) } else { NONE };
         }
         let bound = if best >= beta { LOWER } else if best > alpha0 { EXACT } else { UPPER };
         self.tt[slot] = Tte { key, step: best_code, score: best, depth: depth as i16, bound };
