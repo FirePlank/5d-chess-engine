@@ -4304,8 +4304,7 @@ impl AlphaBeta {
         let mut searched = 0usize;
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
-        // (None in check, where the static evaluation means nothing: Stockfish.)
-        self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv && known_check != Some(true) { self.static_eval(s) } else { i32::MIN };
+        self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or_else(|| LMP[LMP.len() - 1] << (depth as usize + 1 - LMP.len()).min(32));
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
@@ -4330,11 +4329,7 @@ impl AlphaBeta {
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
-                        // (The verification search at this ply sets the node's evaluation slot
-                        // for its own depth: this node's is put back.)
-                        let node_eval = self.node_eval[ply];
                         let v = self.negamax_here(s, (depth - 1) / 2, ply, sb - 1, sb, false);
-                        self.node_eval[ply] = node_eval;
                         (self.excluded, self.excl_key) = outer;
                         if self.aborted {
                             return 0;
