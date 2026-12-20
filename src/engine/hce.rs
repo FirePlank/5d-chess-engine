@@ -1591,31 +1591,6 @@ pub fn needs_checks(w: &Weights) -> bool {
     w[fi::CHECKS_5D] != 0.0 || w[fi::SP_CHECKS] != 0.0
 }
 
-/// Evaluation `v` (side to move's view) capped for an exiled-kings position (one side's royals
-/// all on inactive timelines). Neither side can travel without activating the exiles, so spare
-/// timelines count for nothing; the exiled side wins by mating the other's royals, the other
-/// only by stalemating it (removing its material on the active boards). So the other side gets
-/// at most its material and mobility on the active boards and its royal danger, whose every
-/// term counts only where it costs (the exiled royals are as safe as royals get).
-pub fn exiled_cap(sd: &Sides, w: &Weights, black_to_move: bool, v: i32) -> i32 {
-    let (e0, e1) = (sd.side[0][si::EXILED], sd.side[1][si::EXILED]);
-    if e0 == e1 {
-        return v;
-    }
-    let d = |i: usize| (sd.side[0][i] - sd.side[1][i]) as f32;
-    let white: f32 = (0..10).map(|k| w[fi::MAT_A + k] * d(si::MAT_A + k)).sum::<f32>() + (0..5).map(|g| w[fi::MOB_N + g] * d(si::MOB + g)).sum::<f32>();
-    // The other side's danger terms, in its own view.
-    let danger = (si::K_HOLES..=si::K_ZONE_ATT).map(|i| (fi::K_HOLES + i - si::K_HOLES, i))
-        .chain([(fi::ROYAL_ATT, si::ROYAL_ATT)])
-        .chain((si::TRAVEL_PAST..=si::LOW_FLIGHT).map(|i| (fi::DANGER_5D + i - si::TRAVEL_PAST, i)))
-        .map(|(f, i)| (w[f] * sd.side[e0 as usize][i] as f32).min(0.0))
-        .sum::<f32>();
-    // The other side's view.
-    let cap = (if e0 == 0 { white } else { -white } + danger).round() as i32;
-    let other_to_move = (e0 == 1) == black_to_move;
-    if other_to_move { v.min(cap) } else { v.max(-cap) }
-}
-
 /// Weighted sum of the features, white's view: the chess terms are faded with the number of
 /// active timelines.
 #[inline]
