@@ -23,6 +23,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "allocation")]
+pub mod allocation;
+
 /// Which root actions a restricted search may play (`AlphaBeta::set_root_require`): every move
 /// of `moves`, and, if `from` is given, one more move from one of its squares.
 #[derive(Clone, Debug, Default)]
@@ -828,6 +831,8 @@ impl KnownCache {
 }
 
 pub struct AlphaBeta {
+    #[cfg(feature = "allocation")]
+    pub allocation: allocation::Allocation,
     /// Static ordering scores of boards' physical moves, by `HcInfo::phys_tag` (see
     /// `PhysStatic`).
     phys_static: std::cell::RefCell<Vec<PhysStaticSlot>>,
@@ -1456,6 +1461,8 @@ impl AlphaBeta {
     fn with_tt(tt: Arc<TtTable>) -> Self {
         let hce = hce::tuned_weights();
         AlphaBeta {
+            #[cfg(feature = "allocation")]
+            allocation: allocation::Allocation::default(),
             local_vals: super::local::values_from(&hce[hce::fi::MAT_A..hce::fi::MAT_A + 10]),
             local_vals1: super::local::values_lone(&hce),
             hce,
@@ -5524,6 +5531,21 @@ impl AlphaBeta {
     /// Returns true when the option was recognized: `Hash` (MB), `Threads`, `MultiPV` or
     /// `OwnBook` (true/false, or a number: non-zero is on).
     pub fn set_option(&mut self, key: &str, value: &OptionValue) -> bool {
+        #[cfg(feature = "allocation")]
+        if key == "LearnedAllocation" {
+            self.allocation.mode = match value {
+                OptionValue::Str(s) if s == "off" => allocation::Mode::Off,
+                OptionValue::Str(s) if s == "early" => allocation::Mode::Early,
+                OptionValue::Str(s) if s == "extend" => allocation::Mode::Extend,
+                OptionValue::Str(s) if s == "paired" => allocation::Mode::Paired,
+                OptionValue::Str(s) if s == "selective" => allocation::Mode::Selective,
+                OptionValue::Str(s) if s == "fast" => allocation::Mode::Fast,
+                OptionValue::Str(s) if s == "plan" => allocation::Mode::Plan,
+                _ => return false,
+            };
+            self.resume = None;
+            return true;
+        }
         if key == "SacBot" {
             self.sac_bot = match value {
                 OptionValue::Bool(b) => *b,
@@ -5671,6 +5693,8 @@ impl AlphaBeta {
     /// helpers share the TT, the main thread keeps time and stops them, and the action is
     /// chosen by vote of the threads that report back promptly.
     pub fn find_best_move(&mut self, root: &State, limits: &Limits, stop: &AtomicBool, info: &mut dyn FnMut(String)) -> Option<Action> {
+        #[cfg(feature = "allocation")]
+        self.allocation.reset();
         if self.skill_level == 8 {
             return self.find_best_move_full(root, limits, stop, info);
         }
@@ -6093,10 +6117,16 @@ impl AlphaBeta {
         let first = if ahead { 2.min(max_depth) } else { 1 }.max((resumed_depth + 1).min(max_depth));
         // The optional-board root actions were added (see below).
         let mut root_widened = false;
+        #[cfg(feature = "allocation")]
+        let mut tracker = allocation::Tracker::new(&self.allocation, &roots,
+            main && self.skill_level == 8 && !multi && resume.is_none()
+            && self.root_require.is_none() && self.root_exclude.is_empty());
         let mut base_depth = first;
         while base_depth <= max_depth {
             let depth = if ahead { (base_depth + 1).min(max_depth) } else { base_depth };
             let prev_best = best.clone();
+            #[cfg(feature = "allocation")]
+            let bonus = tracker.prioritize(&mut roots, depth, best_score, root_widened);
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
             let aspire = depth >= ASP_MIN_DEPTH && completed_depth > 0 && prev_score.abs() < MATE - 1000;
@@ -6130,6 +6160,8 @@ impl AlphaBeta {
                     iter_pv = Vec::new();
                     all_proven = roots_complete;
                     scores = Vec::with_capacity(roots.len());
+                    #[cfg(feature = "allocation")]
+                    tracker.begin_pass();
                     let mut top = -INF;
                     // The checks searched so far (see `check_part`): the same check again with
                     // other moves on the other boards is reduced as a quiet action is, as at
@@ -6143,9 +6175,15 @@ impl AlphaBeta {
                         self.prior_quiet[0].clear();
                         let mark = Self::make(&mut work, act);
                         let child_depth = self.root_child_depth(&work, act, depth);
+                        #[cfg(feature = "allocation")]
+                        let verify = tracker.full_window() && bonus.as_ref() == Some(act);
+                        #[cfg(feature = "allocation")]
+                        let child_depth = child_depth + i32::from((!verify || tracker.extend_plan()) && bonus.as_ref() == Some(act));
+                        #[cfg(not(feature = "allocation"))]
+                        let verify = false;
                         // A late action that beat the best at full depth with a null window.
                         let mut nw_high = false;
-                        let v = if k == 0 {
+                        let v = if k == 0 || verify {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
                             // Late root actions are reduced, never pruned.
@@ -6163,6 +6201,10 @@ impl AlphaBeta {
                                 seen
                             });
                             let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else if variant { base.clamp(0, (depth - 2).max(0)) } else { 0 };
+                            #[cfg(feature = "allocation")]
+                            let r = if child_check == Some(false) && !root_widened && prev_score.abs() < MATE - 1000 {
+                                tracker.reduction(act, depth, k, r)
+                            } else { r };
                             self.known_check = child_check;
                             let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
                             if !self.aborted && v > alpha && r > 0 {
@@ -6176,6 +6218,8 @@ impl AlphaBeta {
                             }
                             v
                         };
+                        #[cfg(feature = "allocation")]
+                        tracker.record(&work, self.nodes - act_nodes0, v <= alpha);
                         work.unmake(mark);
                         if self.aborted {
                             // Its full-window search ran out of time: it still beat the best at
@@ -6284,6 +6328,8 @@ impl AlphaBeta {
                 // Reorder roots: best first, rest by this iteration's scores.
                 let mut idx: Vec<usize> = (0..roots.len()).collect();
                 idx.sort_by(|&a, &b| scores.get(b).copied().unwrap_or(-INF).cmp(&scores.get(a).copied().unwrap_or(-INF)));
+                #[cfg(feature = "allocation")]
+                tracker.finish(&mut self.allocation, root, &roots, &scores, &idx, depth, root_widened || kept);
                 roots = idx.into_iter().map(|i| roots[i].clone()).collect();
                 if kept {
                     // The kept mate is searched first at the next depth.
