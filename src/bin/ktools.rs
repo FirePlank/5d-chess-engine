@@ -2784,6 +2784,8 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 /// NNUE_TEACHER_SIDE=new|old (teacher games, `sprt --tc-new`): only that engine's positions keep
 /// their search score; the other side's become result-only (NaN score), as its shallower search
 /// is the eval being corrected.
+/// NNUE_EVERY=n keeps every n-th position that passes the filters (offset by game), for more
+/// games in the same number of records.
 /// NNUE_LABELS=file (`labelrun` output, for the same games file): only the relabelled positions,
 /// with their new scores (or, with NNUE_LABELS_KEEP=1, their old ones, for comparison).
 fn nnuedata(args: &[String], out: &mut impl Write) {
@@ -2808,6 +2810,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     let keep_teacher = std::env::var_os("NNUE_LABELS_KEEP").is_some();
     let quiet = std::env::var_os("NNUE_QUIET").is_some();
     let threats = std::env::var_os("NNUE_THREATS").is_some();
+    let every: usize = std::env::var("NNUE_EVERY").ok().map(|v| v.parse().expect("NNUE_EVERY")).unwrap_or(1).max(1);
     // Some(true): NEW is the teacher; Some(false): BASE is.
     let teacher_new: Option<bool> = std::env::var("NNUE_TEACHER_SIDE").ok().map(|v| match v.as_str() {
         "new" => true,
@@ -2848,6 +2851,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     g += threads;
                     let mut samples: Vec<(Sample, bool)> = Vec::new();
                     let mut ply = 0;
+                    // Positions past the filters so far (NNUE_EVERY keeps every n-th).
+                    let mut kept = 0usize;
                     // The side to move at the first engine action (the opening's end).
                     let mut first_stm: Option<bool> = None;
                     let Some(white) = replay_game(line, |s, t, played| {
@@ -2857,6 +2862,10 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                             return;
                         }
                         if quiet && !is_quiet(s, played, local_vals) {
+                            return;
+                        }
+                        kept += 1;
+                        if (kept + game) % every != 0 {
                             return;
                         }
                         let relabelled = match labels {
