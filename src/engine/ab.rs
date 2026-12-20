@@ -935,6 +935,10 @@ pub struct AlphaBeta {
     root_exclude: Vec<FullMove>,
     /// Only root actions this allows are searched (`set_root_require`).
     root_require: Option<RootRequire>,
+    /// Root actions to search instead of generating them (`set_root_actions`).
+    root_given: Option<Vec<MoveSeq>>,
+    /// Set by `root_actions`: the generated root actions are kept here instead of searched.
+    collect_roots: Option<Vec<MoveSeq>>,
     /// How far the search for a checkmate in one goes (`MateVerify`).
     mate_verify: MateVerify,
     /// Hypercuboids an escape search that ran out of `TRAVEL_MATE_STEPS` may go on to (0: none;
@@ -1506,6 +1510,8 @@ impl AlphaBeta {
             own_book: false,
             root_exclude: Vec::new(),
             root_require: None,
+            root_given: None,
+            collect_roots: None,
             mate_verify: MateVerify::Auto,
             mate_recheck: 0,
             escapes: Vec::new(),
@@ -5629,6 +5635,26 @@ impl AlphaBeta {
         self.root_require = req;
     }
 
+    /// Search exactly these root actions, in this order (labelling: each board move's best
+    /// action among the root's, without generating the root again); `None` restores the
+    /// generated root.
+    pub fn set_root_actions(&mut self, acts: Option<Vec<MoveSeq>>) {
+        self.root_given = acts;
+    }
+
+    /// The root actions a search of `root` would consider (mate probes, then the generated
+    /// actions up to the root cap), in search order.
+    pub fn root_actions(&mut self, root: &State) -> Vec<MoveSeq> {
+        let stop = AtomicBool::new(false);
+        self.collect_roots = Some(Vec::new());
+        // With MultiPV a mate in one found by the probes does not end the search early.
+        let multipv = std::mem::replace(&mut self.multipv, 2);
+        let limits = Limits { depth: Some(1), ..Default::default() };
+        let _ = self.find_best_move_full(root, &limits, &stop, &mut |_| {});
+        self.multipv = multipv;
+        self.collect_roots.take().unwrap_or_default()
+    }
+
     fn root_excluded(&self, act: &MoveSeq) -> bool {
         (!self.root_exclude.is_empty() && act.iter().any(|m| self.root_exclude.contains(m)))
             || self.root_require.as_ref().is_some_and(|r| !r.allows(act))
@@ -5761,6 +5787,14 @@ impl AlphaBeta {
                 return Some(Action::from_seq(&r.best, root));
             }
             return self.search_roots(root, r.roots.clone(), r.roots_complete, max_depth, start, plan.as_ref(), info, Some(r));
+        }
+        if let Some(given) = &self.root_given {
+            let roots: Vec<(i32, MoveSeq)> = given.iter().filter(|a| !self.root_excluded(a)).map(|a| (0, a.clone())).collect();
+            if roots.is_empty() {
+                return None;
+            }
+            self.root_checks = Arc::new(std::collections::HashMap::new());
+            return self.search_roots(root, roots, false, max_depth, start, plan.as_ref(), info, None);
         }
 
         // Root actions (all of them, up to the root cap), ordered heuristically.
@@ -5928,6 +5962,10 @@ impl AlphaBeta {
         if let Some(m) = &future_mate {
             roots.retain(|r| r.1 != *m);
             roots.insert(0, (i32::MAX, m.clone()));
+        }
+        if let Some(c) = &mut self.collect_roots {
+            *c = roots.into_iter().map(|r| r.1).collect();
+            return None;
         }
         self.root_checks = Arc::new(root_checks);
         let best = self.search_roots(root, roots, roots_complete, max_depth, start, plan.as_ref(), info, None);

@@ -1,0 +1,99 @@
+# Intuition-network labels on GitHub-hosted runners (ktools intlabel): every job is an
+# `intlabel: <name>` commit on the `intlabel` branch carrying .github/intlabel.json and the
+# picks split into shards (intlabel/<name>/shard_<k>.jsonl.gz, from ktools intpick); each
+# shard uploads its rows as the artifact int-<k>. Driver: scripts/intuition/label_run.sh.
+name: Intuition labels
+
+on:
+  push:
+    branches: [intlabel]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intlabel
+  cancel-in-progress: false
+
+env:
+  RUSTFLAGS: -C target-cpu=x86-64-v3
+
+jobs:
+  setup:
+    if: "startsWith(github.event.head_commit.message, 'intlabel: ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      shards: ${{ steps.cfg.outputs.shards }}
+      name: ${{ steps.cfg.outputs.name }}
+      budget: ${{ steps.cfg.outputs.budget }}
+      max_seconds: ${{ steps.cfg.outputs.max_seconds }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github
+            src
+            data
+            Cargo.toml
+            Cargo.lock
+            build.rs
+
+      - name: Read config
+        id: cfg
+        run: |
+          c=.github/intlabel.json
+          {
+            echo "shards=$(jq -nc --argjson n "$(jq -r '.shards' $c)" '[range(1; $n + 1)]')"
+            echo "name=$(jq -r '.name' $c)"
+            echo "budget=$(jq -r '.budget' $c)"
+            echo "max_seconds=$(jq -r '.max_seconds // 18600' $c)"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: intlabel-bin
+
+      - name: Build
+        run: |
+          cargo build --release --bin ktools
+          mkdir -p bins && cp target/release/ktools bins/ktools
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ktools
+          path: bins/
+          retention-days: 1
+
+  label:
+    needs: setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.setup.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: intlabel/${{ needs.setup.outputs.name }}/shard_${{ matrix.shard }}.jsonl.gz
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ktools
+          path: bins
+
+      - name: Label shard
+        run: |
+          chmod +x bins/ktools
+          gunzip -c "intlabel/${{ needs.setup.outputs.name }}/shard_${{ matrix.shard }}.jsonl.gz" > picks.jsonl
+          ./bins/ktools intlabel picks.jsonl "int_${{ matrix.shard }}.tsv" "${{ needs.setup.outputs.budget }}" \
+            0 1 "$(nproc)" "${{ needs.setup.outputs.max_seconds }}"
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: int-${{ matrix.shard }}
+          path: int_${{ matrix.shard }}.tsv
+          retention-days: 14
