@@ -174,6 +174,10 @@ const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 const TRAVEL_CAPTURE_STEPS: u32 = 16;
 /// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
 const LONE_CHECKS: usize = 4;
+/// Distinct check defences searched after the action cap stopped an in-check node, and the
+/// cursor steps (hypercuboids) allowed to find them.
+const MORE_DEFENCES: usize = 3;
+const DEFENCE_MORE_STEPS: u32 = 256;
 /// Hypercuboids the cursors may take between two nodes of a search with a node limit before it
 /// ends as if out of nodes (`interrupt_bounded`). Searches take at most a few thousand; a node
 /// with many timelines can take millions finding no legal action, which no node count stops.
@@ -4362,6 +4366,8 @@ impl AlphaBeta {
             let killers: Vec<MoveSeq> = self.killers[ply].iter().flatten().filter(|k| tt_action.as_ref() != Some(*k) && !remembered.iter().any(|r| same_moves(r, k))).cloned().collect();
             remembered.extend(killers);
         }
+        // In check: the evasions searched (see the distinct defences after the cap).
+        let mut evasions_searched: Vec<MoveSeq> = Vec::new();
         for (k, act) in remembered.into_iter().enumerate() {
             self.prev_keys[ply] = remembered_key(s, &act);
             self.note_prior(s, &act, ply, self.prev_keys[ply] != NO_KEY);
@@ -4401,6 +4407,9 @@ impl AlphaBeta {
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
                 return best;
+            }
+            if known_check == Some(true) {
+                evasions_searched.push(act.clone());
             }
             pre_tried.push(act);
         }
@@ -4799,6 +4808,9 @@ impl AlphaBeta {
                     if in_star {
                         singles.extend(off.iter().map(|&c| (c, v)));
                     }
+                    if node_check {
+                        evasions_searched.push(act.clone());
+                    }
                     if quiet {
                         self.quiets[ply].push(&act);
                     } else {
@@ -4880,6 +4892,90 @@ impl AlphaBeta {
                     break;
                 }
             }
+        }
+        // In check, the action cap stopped the evasions: those searched may all be one defence
+        // (the same moves on the check's boards) with other moves elsewhere, the best-scored
+        // defence's variants filling the cap. Up to `MORE_DEFENCES` distinct defences are
+        // searched after all, each with the best moves elsewhere the cursor gives it.
+        if outcome.is_none() && capped && node_check && !excl_node {
+            let lines = check_lines(s);
+            let axes: Vec<usize> = lines.iter().filter_map(|&l| nb.info.line_to_axis(l)).collect();
+            let defence = |a: &MoveSeq| -> Vec<FullMove> { a.iter().filter(|m| lines.contains(&m.from.l()) || lines.contains(&m.to.l())).copied().collect() };
+            let mut seen: Vec<Vec<FullMove>> = evasions_searched.iter().map(defence).collect();
+            let mut found = 0;
+            nb.cursor.set_budget(Some(DEFENCE_MORE_STEPS));
+            while found < MORE_DEFENCES && !axes.is_empty() {
+                if self.check_abort() {
+                    outcome = Some(0);
+                    break;
+                }
+                let next = {
+                    let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                    cursor.next_with(info, s, &mut |o, sc| self.branch_order(s, info, order, o, sc))
+                };
+                let act = match next {
+                    Err(NeedBranch) => {
+                        nb.info.materialize_branch(s);
+                        continue;
+                    }
+                    Ok(None) if interrupted() => {
+                        self.aborted = true;
+                        outcome = Some(0);
+                        break;
+                    }
+                    Ok(None) => break,
+                    Ok(Some(act)) => act,
+                };
+                // Its defence's other variants are skipped from now on.
+                let pt = nb.cursor.last_point();
+                let mut region = Slice::with_capacity(axes.len());
+                for &n in &axes {
+                    region.fix_axis(n, IntegerSet::singleton(pt[n]));
+                }
+                nb.cursor.exclude(region);
+                let d = defence(&act);
+                if seen.contains(&d) || pre_tried.contains(&act) {
+                    continue;
+                }
+                seen.push(d);
+                found += 1;
+                self.prev_keys[ply] = action_key(s, &act);
+                self.note_prior(s, &act, ply, true);
+                let mark = Self::make(s, &act);
+                let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
+                let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
+                if self.aborted {
+                    outcome = Some(0);
+                    break;
+                }
+                searched += 1;
+                all_proven &= self.proven;
+                if v > best {
+                    best = v;
+                    best_proven = self.proven;
+                    best_action = act.clone();
+                    if v > alpha {
+                        alpha = v;
+                        if pv {
+                            self.pv_update(ply, &act);
+                        }
+                    }
+                }
+                if alpha >= beta {
+                    self.on_cutoff(s, &act, depth, ply);
+                    if best >= MATE - 1000 && ply <= MAX_PLY {
+                        self.mate_killers[ply] = Some(act.clone());
+                    }
+                    let proven = mate_proven(best, best_proven, false);
+                    self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                    self.proven = proven;
+                    outcome = Some(best);
+                    break;
+                }
+            }
+            nb.cursor.set_budget(None);
+            // (The exclusions end here: a widening below enumerates every evasion.)
+            nb.cursor.forget();
         }
         let mut widen_complete = false;
         if outcome.is_none() && best < -MATE + 1000 && full.as_ref().is_some_and(|f| Self::trims_future(s, &nb.info, f)) {
