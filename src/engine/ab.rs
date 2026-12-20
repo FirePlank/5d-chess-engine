@@ -3469,7 +3469,7 @@ impl AlphaBeta {
 
     /// Whether a quiet physical move of `act` newly attacks the zone of an exposed enemy royal
     /// (its square and the squares next to it) on its board: one with at most one pawn of its
-    /// own next to it, or a hole next to it.
+    /// own next to it.
     fn king_pressure(s: &State, act: &MoveSeq) -> Vec<FullMove> {
         let c = s.get_present().1;
         act.iter().copied().filter(|m| {
@@ -3484,17 +3484,9 @@ impl AlphaBeta {
             use crate::core::bitboard::{bishop_attack, king_attack, knight_attack, queen_attack, rook_attack};
             let mut zone = 0;
             let shield = b.pawn() & b.hostile(c);
-            // (Or one with a hole next to it: a square an enemy queen attacks that only the
-            // royal defends, as g7 after the h6 bishop trade with the queen on h6.)
-            let queens = b.queen() & b.hostile(!c);
             for r in marked_pos(royals) {
-                let near = king_attack(r);
-                let hole = queens != 0 && marked_pos(near & !b.friendly(!c)).any(|z| {
-                    let att = b.attacks_to(z);
-                    att & queens != 0 && att & b.hostile(c) & !b.royal() == 0
-                });
-                if hole || marked_pos(near & shield).count() <= 1 {
-                    zone |= near;
+                if marked_pos(king_attack(r) & shield).count() <= 1 {
+                    zone |= king_attack(r);
                 }
             }
             let (f, t) = (m.from.xy(), m.to.xy());
