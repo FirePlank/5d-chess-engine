@@ -1790,8 +1790,24 @@ impl AlphaBeta {
         // A move on a board an action creating a timeline activates is mostly filler beside the
         // timeline's creation: its score only breaks ties, so the action ranks by its travel.
         let activated: Vec<usize> = Self::activated_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect();
+        // Each mandatory board's remembered cutting moves (`board_cuts`, `board_cuts2`) go
+        // first on their board, after the good captures: the star's best point and every
+        // combination then start from the boards' refutations (killers, board by board).
+        let (cuts, cuts2) = if axes.start < fba { self.board_moves(s) } else { (Vec::new(), Vec::new()) };
         for n in axes.start..axes.end.min(dim) {
             let filler = activated.contains(&n);
+            let cut = cuts.iter().find(|c| info.line_to_axis(c.from.l()) == Some(n)).copied();
+            let cut2 = cuts2.iter().find(|c| info.line_to_axis(c.from.l()) == Some(n)).copied();
+            let cut_bonus = |i: Index| -> i32 {
+                if cut.is_none() {
+                    return 0;
+                }
+                match info.entry(n, i) {
+                    Entry::Physical { m, .. } if Some(*m) == cut => BOARD_CUT_ORDER,
+                    Entry::Physical { m, .. } if Some(*m) == cut2 => BOARD_CUT_ORDER2,
+                    _ => 0,
+                }
+            };
             let sc = &mut scores[n];
             sc.clear();
             if scratch.skip && n < fba && scratch.skipped.get(n).copied().unwrap_or(false) {
@@ -1857,6 +1873,7 @@ impl AlphaBeta {
                     }
                     _ => self.coord_score(s, info, n, i, &mut detector, recorded, cont, &threat),
                 };
+                let score = if n < fba { score + cut_bonus(i) } else { score };
                 let score = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
                 sc[i as usize] = score;
                 v.push(((!((score as u32) ^ 0x8000_0000) as u64) << 32) | i as u64);
@@ -7001,6 +7018,10 @@ mod tests {
 
 /// Ordering bonus per board on which an action plays that board's remembered cutting move.
 const BOARD_MOVE_BONUS: i32 = 3000;
+/// Axis-order bonus of a board's remembered cutting move and the one before it (see
+/// `node_ordering`; even, so the check bit stays).
+const BOARD_CUT_ORDER: i32 = 6000;
+const BOARD_CUT_ORDER2: i32 = 3000;
 /// The same for the board's cutting move before that (a second killer per board).
 const BOARD_MOVE_BONUS2: i32 = 2000;
 /// Entries of `AlphaBeta::board_cuts` (a power of two).
