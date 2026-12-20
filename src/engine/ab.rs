@@ -4550,8 +4550,6 @@ impl AlphaBeta {
         let mut capped = false;
         // Lone travels creating a timeline searched by the loop.
         let mut lone_seen: Vec<MoveSeq> = Vec::new();
-        // The star's searched points and scores (see `star_combo`).
-        let mut star_pts: Vec<(Point, i32)> = Vec::new();
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched + pruned >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4800,7 +4798,6 @@ impl AlphaBeta {
                     }
                     if in_star {
                         singles.extend(off.iter().map(|&c| (c, v)));
-                        star_pts.push((nb.cursor.last_point().clone(), v));
                     }
                     if quiet {
                         self.quiets[ply].push(&act);
@@ -4884,43 +4881,6 @@ impl AlphaBeta {
                 }
             }
         }
-        // The action cap left the combinations unsearched: the one joining the two boards'
-        // best single alternatives (each scored alone in the star, the other boards on their
-        // best moves) is searched after all. Moves on different boards mostly add up, and a
-        // board's best reply may rank late in its order (it is found by its search, not by
-        // its ordering score).
-        if outcome.is_none() && capped && !excl_node && star_pts.len() >= 3
-            && let Some(act) = Self::star_combo(&nb.info, &star_pts)
-            && !pre_tried.contains(&act)
-            && let Some(mark) = Self::make_checked(s, &act) {
-                self.prev_keys[ply] = action_key(s, &act);
-                self.note_prior(s, &act, ply, true);
-                let v = self.search_child(s, mark, false, depth, ply, alpha, beta, pv);
-                if self.aborted {
-                    outcome = Some(0);
-                } else {
-                    searched += 1;
-                    all_proven &= self.proven;
-                    if v > best {
-                        best = v;
-                        best_proven = self.proven;
-                        best_action = act.clone();
-                        if v > alpha {
-                            alpha = v;
-                            if pv {
-                                self.pv_update(ply, &act);
-                            }
-                        }
-                    }
-                    if alpha >= beta {
-                        self.on_cutoff(s, &act, depth, ply);
-                        let proven = mate_proven(best, best_proven, false);
-                        self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
-                        self.proven = proven;
-                        outcome = Some(best);
-                    }
-                }
-            }
         let mut widen_complete = false;
         if outcome.is_none() && best < -MATE + 1000 && full.as_ref().is_some_and(|f| Self::trims_future(s, &nb.info, f)) {
             let space = Self::future_only(s, &nb.info, full.as_ref().expect("checked"));
@@ -5067,52 +5027,6 @@ impl AlphaBeta {
         }
         self.proven = proven;
         best
-    }
-
-    /// The star's best point with the two boards' best single alternatives played together:
-    /// `pts` are the star's searched points and scores. The best point is each axis' most
-    /// common coordinate; a single alternative differs from it on one board, by a physical
-    /// move. None without two boards whose alternatives escape a mate.
-    fn star_combo(info: &HcInfo, pts: &[(Point, i32)]) -> Option<MoveSeq> {
-        let dim = pts[0].0.len();
-        let mut base: Point = Vec::with_capacity(dim);
-        let mut col: Vec<Index> = Vec::with_capacity(pts.len());
-        for n in 0..dim {
-            col.clear();
-            col.extend(pts.iter().map(|(p, _)| p[n]));
-            col.sort_unstable();
-            let (mut best, mut run, mut top) = (col[0], 0usize, 0usize);
-            for (k, &c) in col.iter().enumerate() {
-                run = if k > 0 && col[k - 1] == c { run + 1 } else { 1 };
-                if run > top {
-                    (top, best) = (run, c);
-                }
-            }
-            base.push(best);
-        }
-        // Per axis, its best single alternative: (score, axis, coordinate).
-        let mut alts: Vec<(i32, usize, Index)> = Vec::new();
-        for (p, v) in pts {
-            let mut diff = (0..dim).filter(|&n| p[n] != base[n]);
-            let (Some(n), None) = (diff.next(), diff.next()) else { continue };
-            if *v <= -(MATE - 1000) || !matches!(info.entry(n, p[n]), Entry::Physical { .. }) {
-                continue;
-            }
-            match alts.iter_mut().find(|a| a.1 == n) {
-                Some(a) if a.0 < *v => *a = (*v, n, p[n]),
-                Some(_) => {}
-                None => alts.push((*v, n, p[n])),
-            }
-        }
-        if alts.len() < 2 {
-            return None;
-        }
-        alts.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut pt = base;
-        for &(_, n, c) in &alts[..2] {
-            pt[n] = c;
-        }
-        Some(info.to_action(&pt))
     }
 
     /// Doubles the action cap once when the node's best score `best` is mated, returning whether
