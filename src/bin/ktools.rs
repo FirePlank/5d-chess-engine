@@ -4805,7 +4805,11 @@ fn reachaudit(args: &[String], out: &mut impl Write) {
                 Some(l) => l.contains(&(game, ply)),
                 None => ply >= 10,
             };
-            if take && !s.has_phantom_check() {
+            // RA_MULTI=1: only positions with two or more boards to play.
+            let multi_only = std::env::var_os("RA_MULTI").is_some();
+            let (amin, amax) = s.get_active_range();
+            let mand = (amin..=amax).filter(|&l| s.get_timeline_end(l) == s.get_present()).count();
+            if take && !s.has_phantom_check() && (!multi_only || mand >= 2) {
                 if k % stride == 0 {
                     pos.push((format!("{game}:{ply}"), s.clone()));
                 }
@@ -4838,7 +4842,8 @@ fn reachaudit(args: &[String], out: &mut impl Write) {
                         let (amin, amax) = s.get_active_range();
                         let mand = (amin..=amax).filter(|&l| s.get_timeline_end(l) == s.get_present()).count();
                         let want = key(act);
-                        let e0 = kairos::engine::ab::AlphaBeta::new();
+                        // The searched engine: its history orders quiet moves as the search did.
+                        let e0 = &e;
                         let order = e0.node_order_with(&s, 6000, true);
                         let rank = order.iter().position(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want).map_or(-1, |r| r as i64);
                         let full = e0.node_order_with(&s, 6000, false);
@@ -4866,7 +4871,29 @@ fn reachaudit(args: &[String], out: &mut impl Write) {
                             }
                         }
                         let check = child.has_phantom_check();
-                        text.push_str(&format!("{id}\t{d}\t{rank}\t{rank_full}\t{mand}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", act.len(), travel as u8, branch as u8, capture as u8, check as u8, pawn as u8, king as u8, optional as u8, mv.is_some() as u8, act.join(" ")));
+                        // Each move's rank in its board's own order: the order of first appearance
+                        // of that board's moves in the best-first enumeration. A star action has
+                        // at most one move off its board's first.
+                        let mut ranks: Vec<String> = Vec::new();
+                        let mut off = 0;
+                        if act.len() > 1 {
+                            for m in act {
+                                let board = &m[..m.find(')').map_or(0, |i| i + 1)];
+                                let mut seen: Vec<String> = Vec::new();
+                                for a in order.iter() {
+                                    for x in a.iter().map(|x| x.to_string()) {
+                                        if x.starts_with(board) && !seen.contains(&x) {
+                                            seen.push(x);
+                                        }
+                                    }
+                                }
+                                let r = seen.iter().position(|x| x == m).map_or(-1, |r| r as i64);
+                                off += (r != 0) as usize;
+                                ranks.push(r.to_string());
+                            }
+                        }
+                        let star = act.len() > 1 && off <= 1;
+                        text.push_str(&format!("{id}\t{d}\t{rank}\t{rank_full}\t{mand}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", act.len(), travel as u8, branch as u8, capture as u8, check as u8, pawn as u8, king as u8, optional as u8, mv.is_some() as u8, ranks.join(","), star as u8, act.join(" ")));
                         s = child;
                     }
                     let _ = tx.send(text);
@@ -4874,7 +4901,7 @@ fn reachaudit(args: &[String], out: &mut impl Write) {
             });
         }
         drop(tx);
-        writeln!(out, "id\tply\trank\trank_full\tmand\tmoves\ttravel\tbranch\tcapture\tcheck\tpawn\tking\toptional\tfound\taction").unwrap();
+        writeln!(out, "id\tply\trank\trank_full\tmand\tmoves\ttravel\tbranch\tcapture\tcheck\tpawn\tking\toptional\tfound\tboard_ranks\tstar\taction").unwrap();
         for t in rx {
             out.write_all(t.as_bytes()).unwrap();
             out.flush().unwrap();
