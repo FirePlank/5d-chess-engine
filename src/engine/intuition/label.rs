@@ -336,3 +336,160 @@ pub fn label(args: &[String], out: &mut impl Write) {
     )
     .unwrap();
 }
+
+/// `intexport out_prefix picks.jsonl rows.tsv...`: training arrays for scripts/intuition/train.py
+/// from `intlabel` rows (matched to their picks by id): `out.pos` (32 bytes per position),
+/// `out.tok` (8 bytes per token), `out.mov` (20 bytes per labelled move), `out.ids`.
+/// INT_HUMAN=<picks>: positions with those ids are flagged as from site games.
+pub fn export(args: &[String], out: &mut impl Write) {
+    use super::tokens::{encode, TOKEN_FIELDS};
+    use crate::core::action::ExtMove;
+    let prefix = &args[0];
+    let picks = std::fs::read_to_string(&args[1]).expect("picks");
+    let mut by_id: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for l in picks.lines() {
+        if let Some(id) = json_field(l, "id") {
+            by_id.insert(id, l);
+        }
+    }
+    let human: std::collections::HashSet<String> = std::env::var("INT_HUMAN")
+        .ok()
+        .map(|p| std::fs::read_to_string(p).expect("human picks").lines().filter_map(|l| json_field(l, "id").map(String::from)).collect())
+        .unwrap_or_default();
+    let mut rows: Vec<String> = Vec::new();
+    for f in &args[2..] {
+        rows.extend(std::fs::read_to_string(f).expect("rows").lines().filter(|l| !l.is_empty()).map(String::from));
+    }
+    let threads = 14;
+    type Part = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<String>);
+    let parts: Vec<Vec<(usize, Part)>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads)
+            .map(|tid| {
+                let (rows, by_id, human) = (&rows, &by_id, &human);
+                sc.spawn(move || {
+                    let mut res = Vec::new();
+                    let mut i = tid;
+                    while i < rows.len() {
+                        let row = &rows[i];
+                        i += threads;
+                        let c: Vec<&str> = row.split('\t').collect();
+                        if c.len() < 8 {
+                            continue;
+                        }
+                        let id = c[1];
+                        let Some(line) = by_id.get(id) else { continue };
+                        let Some(s) = pick_state(line) else { continue };
+                        let best: Vec<FullMove> = c[7].split_whitespace().filter_map(|m| ExtMove::parse(m).ok().map(|e| e.fm)).collect();
+                        let mut mvs: Vec<FullMove> = Vec::new();
+                        let mut lab: Vec<(i32, u8, u8, u8)> = Vec::new();
+                        for col in &c[8..] {
+                            let w: Vec<&str> = col.split(' ').collect();
+                            if w.len() < 5 {
+                                continue;
+                            }
+                            let Ok(m) = FullMove::parse(w[0]) else { continue };
+                            mvs.push(m);
+                            lab.push((w[1].parse().unwrap_or(0), w[2].parse().unwrap_or(0), w[3].parse().unwrap_or(0), w[4].parse().unwrap_or(0)));
+                        }
+                        let enc = encode(&s, &mvs);
+                        let (mut tok, mut mov, mut pos) = (Vec::new(), Vec::new(), Vec::new());
+                        for t in &enc.tokens {
+                            tok.extend_from_slice(t);
+                            tok.extend(std::iter::repeat_n(0u8, 8 - TOKEN_FIELDS));
+                        }
+                        let mut k = 0;
+                        for (j, m) in mvs.iter().enumerate() {
+                            if enc.dropped.contains(&j) {
+                                continue;
+                            }
+                            let f = enc.moves[k];
+                            k += 1;
+                            let (sc, d, p, tier) = lab[j];
+                            mov.extend_from_slice(&f.from.to_le_bytes());
+                            mov.extend_from_slice(&f.dest.to_le_bytes());
+                            mov.extend_from_slice(&f.f);
+                            mov.extend_from_slice(&sc.to_le_bytes());
+                            mov.extend_from_slice(&[d, p, tier, best.contains(m) as u8, 0, 0]);
+                        }
+                        let split = match json_field(line, "split") {
+                            Some("hold") => 1u8,
+                            Some("ohold") => 2,
+                            _ => 0,
+                        };
+                        let swing: f32 = json_field(line, "swing").and_then(|x| x.parse().ok()).unwrap_or(0.0);
+                        let ntl = { let (a, b) = s.get_lines_range(); (b - a + 1) as u8 };
+                        // Offsets are filled in when the parts are joined.
+                        pos.extend_from_slice(&[0u8; 8]);
+                        pos.extend_from_slice(&(enc.tokens.len() as u16).to_le_bytes());
+                        pos.extend_from_slice(&(k as u16).to_le_bytes());
+                        pos.extend_from_slice(&c[2].parse::<i32>().unwrap_or(0).to_le_bytes());
+                        pos.extend_from_slice(&[c[3].parse().unwrap_or(0), c[4].parse().unwrap_or(0), split, human.contains(id) as u8]);
+                        pos.extend_from_slice(&swing.to_le_bytes());
+                        pos.extend_from_slice(&[ntl, 0]);
+                        pos.extend_from_slice(&c[5].parse::<u16>().unwrap_or(0).to_le_bytes());
+                        pos.extend_from_slice(&[0u8; 4]);
+                        res.push((i - threads, (pos, tok, mov, vec![id.to_string()])));
+                    }
+                    res
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut all: Vec<(usize, Part)> = parts.into_iter().flatten().collect();
+    all.sort_by_key(|x| x.0);
+    let (mut pos, mut tok, mut mov, mut ids) = (Vec::new(), Vec::new(), Vec::new(), String::new());
+    for (_, (mut p, t, m, id)) in all {
+        p[0..4].copy_from_slice(&((tok.len() / 8) as u32).to_le_bytes());
+        p[4..8].copy_from_slice(&((mov.len() / 20) as u32).to_le_bytes());
+        pos.extend_from_slice(&p);
+        tok.extend_from_slice(&t);
+        mov.extend_from_slice(&m);
+        ids.push_str(&id[0]);
+        ids.push('\n');
+    }
+    std::fs::write(format!("{}.pos", prefix), &pos).expect("write");
+    std::fs::write(format!("{}.tok", prefix), &tok).expect("write");
+    std::fs::write(format!("{}.mov", prefix), &mov).expect("write");
+    std::fs::write(format!("{}.ids", prefix), ids).expect("write");
+    writeln!(out, "{} positions, {} tokens, {} moves -> {}.*", pos.len() / 32, tok.len() / 8, mov.len() / 20, prefix).unwrap();
+}
+
+/// `intcheck net.bin prefix n out.txt`: the network's outputs on the first `n` positions of an
+/// `intexport` (value, then policy and action value per move), for scripts/intuition/parity.py.
+pub fn check(args: &[String], out: &mut impl Write) {
+    use super::tokens::{Encoded, MoveFeat};
+    let net = super::net::Net::from_bytes(&std::fs::read(&args[0]).expect("net")).expect("a network file");
+    let pos = std::fs::read(format!("{}.pos", args[1])).expect("pos");
+    let tok = std::fs::read(format!("{}.tok", args[1])).expect("tok");
+    let mov = std::fs::read(format!("{}.mov", args[1])).expect("mov");
+    let n: usize = args[2].parse().expect("n");
+    let mut text = String::new();
+    let t0 = Instant::now();
+    let mut toks = 0;
+    for i in 0..n.min(pos.len() / 32) {
+        let p = &pos[i * 32..(i + 1) * 32];
+        let u32_at = |o: usize| u32::from_le_bytes(p[o..o + 4].try_into().unwrap()) as usize;
+        let u16_at = |o: usize| u16::from_le_bytes(p[o..o + 2].try_into().unwrap()) as usize;
+        let (to, mo, nt, nm) = (u32_at(0), u32_at(4), u16_at(8), u16_at(10));
+        let mut enc = Encoded::default();
+        for k in 0..nt {
+            let r = &tok[(to + k) * 8..(to + k) * 8 + 7];
+            enc.tokens.push(r.try_into().unwrap());
+        }
+        for k in 0..nm {
+            let r = &mov[(mo + k) * 20..(mo + k + 1) * 20];
+            enc.moves.push(MoveFeat { from: u16::from_le_bytes([r[0], r[1]]), dest: u16::from_le_bytes([r[2], r[3]]), f: r[4..10].try_into().unwrap() });
+        }
+        toks += nt;
+        let o = net.eval(&enc);
+        text.push_str(&format!("{}", o.value));
+        for m in &o.moves {
+            text.push_str(&format!(" {} {}", m[0], m[1]));
+        }
+        text.push('\n');
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    std::fs::write(&args[3], text).expect("write");
+    writeln!(out, "{} positions in {:.3}s ({:.2} ms each, {:.0} tokens avg)", n, secs, secs * 1e3 / n as f64, toks as f64 / n as f64).unwrap();
+}
