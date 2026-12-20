@@ -25,8 +25,15 @@ path = "src/bin/sprt.rs"
 name = "tune"
 path = "src/bin/tune.rs"
 
+[[bin]]
+name = "allocbench"
+path = "src/bin/allocbench.rs"
+required-features = ["allocation"]
+
 [features]
+default = ["allocation"]
 prof = []
+allocation = []
 # The site's rule variants (Atomic, Duck, Hex: src/variant). Off, the build has no trace of them;
 # on, it only adds that module and its API commands (the standard engine is the same code).
 variants = []
