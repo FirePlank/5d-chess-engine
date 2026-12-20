@@ -1496,7 +1496,7 @@ impl AlphaBeta {
             gain_memo: vec![(0, 0); 1 << GAIN_MEMO_BITS],
             nnue: super::nnue::embedded(),
             nnue_cache: Box::default(),
-            nnue_blend: 75,
+            nnue_blend: 70,
             last_score: 0,
             last_proven: false,
             resume: None,
