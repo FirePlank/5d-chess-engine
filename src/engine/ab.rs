@@ -847,8 +847,6 @@ pub struct AlphaBeta {
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
-    /// The move that cut on the entry's board before `board_cuts`' (valid while its key matches).
-    board_cuts2: Vec<FullMove>,
     /// Per ply: the last evasion that failed high in quiescence (tried before building).
     qkillers: Vec<Option<MoveSeq>>,
     /// The quiescence killer before `qkillers`' one (another action), per ply.
@@ -1465,7 +1463,6 @@ impl AlphaBeta {
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
-            board_cuts2: vec![FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }; BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             qkillers2: vec![None; MAX_PLY + 1],
             nodes: 0,
@@ -4533,7 +4530,7 @@ impl AlphaBeta {
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
         // Each mandatory board's remembered cutting move (`board_cuts`): an action playing it
         // there is ordered earlier within its batch, by BOARD_MOVE_BONUS per such board.
-        let (board_moves, board_moves2) = self.board_moves(s);
+        let board_moves = self.board_moves(s);
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
@@ -4615,8 +4612,7 @@ impl AlphaBeta {
                             let weak = !pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
-                            let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS
-                                + act.iter().filter(|m| board_moves2.contains(m)).count() as i32 * BOARD_MOVE_BONUS2;
+                            let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
                             batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, sloss));
                         }
@@ -5048,14 +5044,7 @@ impl AlphaBeta {
             if s.get_board_ptr(m.from.l(), m.from.t(), player).is_some() {
                 // The board's `board_key`, kept by the multiverse.
                 let k = s.multiverse().key_of(m.from.l(), m.from.t(), player);
-                let i = k as usize & (BOARD_CUTS - 1);
-                let old = self.board_cuts[i];
-                if old.0 == k && old.1 != *m {
-                    self.board_cuts2[i] = old.1;
-                } else if old.0 != k {
-                    self.board_cuts2[i] = FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) };
-                }
-                self.board_cuts[i] = (k, *m);
+                self.board_cuts[k as usize & (BOARD_CUTS - 1)] = (k, *m);
             }
         }
     }
@@ -5185,29 +5174,22 @@ impl AlphaBeta {
     /// of the last action that cut on that exact board (`board_cuts`), else the killers' move
     /// from it. With several boards a whole killer is rarely legal again (a filler move on one
     /// board changes it), while each board recurs all over the tree with the same refutation.
-    /// The remembered cutting move (`board_cuts`) of each mandatory board that has one, and the
-    /// board's cutting move before it (`board_cuts2`).
-    fn board_moves(&self, s: &State) -> (Vec<FullMove>, Vec<FullMove>) {
+    /// The remembered cutting move (`board_cuts`) of each mandatory board that has one.
+    fn board_moves(&self, s: &State) -> Vec<FullMove> {
         let player = s.get_present().1;
         let mut out = Vec::new();
-        let mut second = Vec::new();
         for l in s.mandatory_lines() {
             let (t, _) = s.get_timeline_end(l);
             if s.get_board_ptr(l, t, player).is_none() {
                 continue;
             }
             let k = s.multiverse().key_of(l, t, player);
-            let i = k as usize & (BOARD_CUTS - 1);
-            let e = self.board_cuts[i];
+            let e = self.board_cuts[k as usize & (BOARD_CUTS - 1)];
             if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
                 out.push(e.1);
-                let e2 = self.board_cuts2[i];
-                if e2.from.l() == l && e2.from.t() == t && e2 != e.1 {
-                    second.push(e2);
-                }
             }
         }
-        (out, second)
+        out
     }
 
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
@@ -7001,8 +6983,6 @@ mod tests {
 
 /// Ordering bonus per board on which an action plays that board's remembered cutting move.
 const BOARD_MOVE_BONUS: i32 = 3000;
-/// The same for the board's cutting move before that (a second killer per board).
-const BOARD_MOVE_BONUS2: i32 = 2000;
 /// Entries of `AlphaBeta::board_cuts` (a power of two).
 const BOARD_CUTS: usize = 1 << 16;
 
