@@ -236,7 +236,7 @@ const HISTORY_MAX: i32 = 16384;
 /// Continuation history: weights (/1024) of the 1-ply (opponent's last action) and 2-ply (own
 /// previous action) follow-ups, and the divisor that brings them to butterfly-history units.
 const CONT_WEIGHTS: [i32; 2] = [1024, 712];
-const CONT_DIV: i32 = 8;
+const CONT_DIV: i32 = 2;
 /// Follow-up keys: 16 piece slots x 64 board-local squares.
 const KEY_BITS: usize = 10;
 /// No continuation-history row.
