@@ -109,13 +109,50 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     s
 }
 
+/// `dot` of one weight row with four input rows at once (each sum in `dot`'s order).
+#[inline(always)]
+fn dot4(w: &[f32], x: [&[f32]; 4]) -> [f32; 4] {
+    let (mut a0, mut a1, mut a2, mut a3) = ([0.0f32; 8], [0.0f32; 8], [0.0f32; 8], [0.0f32; 8]);
+    let wc = w.chunks_exact(8);
+    let rest = wc.remainder().len();
+    for ((((wv, x0), x1), x2), x3) in wc.zip(x[0].chunks_exact(8)).zip(x[1].chunks_exact(8)).zip(x[2].chunks_exact(8)).zip(x[3].chunks_exact(8)) {
+        for k in 0..8 {
+            a0[k] += wv[k] * x0[k];
+            a1[k] += wv[k] * x1[k];
+            a2[k] += wv[k] * x2[k];
+            a3[k] += wv[k] * x3[k];
+        }
+    }
+    let fold = |a: &[f32; 8]| ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]));
+    let mut out = [fold(&a0), fold(&a1), fold(&a2), fold(&a3)];
+    let n8 = w.len() - rest;
+    for (r, o) in out.iter_mut().enumerate() {
+        for k in n8..w.len() {
+            *o += w[k] * x[r][k];
+        }
+    }
+    out
+}
+
 impl Linear {
     /// out[r] = W x[r] + b for each row of `x` ([rows][n_in]).
     fn apply(&self, x: &[f32], out: &mut Vec<f32>) {
         let rows = x.len() / self.n_in;
         out.clear();
         out.resize(rows * self.n_out, 0.0);
-        for r in 0..rows {
+        let n = self.n_in;
+        let mut r0 = 0;
+        while r0 + 4 <= rows {
+            let xs = [&x[r0 * n..(r0 + 1) * n], &x[(r0 + 1) * n..(r0 + 2) * n], &x[(r0 + 2) * n..(r0 + 3) * n], &x[(r0 + 3) * n..(r0 + 4) * n]];
+            for j in 0..self.n_out {
+                let s = dot4(&self.w[j * n..(j + 1) * n], xs);
+                for r in 0..4 {
+                    out[(r0 + r) * self.n_out + j] = s[r] + self.b[j];
+                }
+            }
+            r0 += 4;
+        }
+        for r in r0..rows {
             let xr = &x[r * self.n_in..(r + 1) * self.n_in];
             let o = &mut out[r * self.n_out..(r + 1) * self.n_out];
             for (j, oj) in o.iter_mut().enumerate() {

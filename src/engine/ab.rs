@@ -453,6 +453,13 @@ const CAP_LMR: i32 = 4000;
 const CAP_HIST_LMR_DIV: i32 = 5000;
 
 const NARROW_TIME: f64 = 1.7;
+/// Intuition network at the root (`intuition::guess`): sort the root actions by its policy,
+/// never reduce its `INT_PROTECT` most likely actions, and give the move `INT_DISAGREE_TIME`
+/// more time while the search's expected score differs from its value by `INT_DISAGREE` or more.
+const INT_ORDER: bool = true;
+const INT_PROTECT: usize = 3;
+const INT_DISAGREE: f64 = 0.3;
+const INT_DISAGREE_TIME: f64 = 1.3;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
@@ -956,6 +963,9 @@ pub struct AlphaBeta {
     prev_move_score: Option<i32>,
     /// The root was in check at the main thread's previous move (see `iterate`'s clock).
     prev_root_check: bool,
+    /// The intuition network's most likely root actions (not reduced) and its value of the root.
+    int_protect: Vec<MoveSeq>,
+    int_value: Option<f64>,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
@@ -1520,6 +1530,8 @@ impl AlphaBeta {
             ot: OptionalTravelBufs::default(),
             prev_move_score: None,
             prev_root_check: false,
+            int_protect: Vec::new(),
+            int_value: None,
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
@@ -5967,6 +5979,22 @@ impl AlphaBeta {
             *c = roots.into_iter().map(|r| r.1).collect();
             return None;
         }
+        self.int_protect.clear();
+        self.int_value = None;
+        if !restricted && roots.len() > 1
+            && let Some(g) = super::intuition::guess(root, &roots.iter().map(|r| &r.1).collect::<Vec<_>>()) {
+                let mut rank: Vec<usize> = (0..roots.len()).collect();
+                rank.sort_by(|&a, &b| g.scores[b].total_cmp(&g.scores[a]));
+                self.int_protect = rank.iter().take(INT_PROTECT).map(|&i| roots[i].1.clone()).collect();
+                self.int_value = Some(g.value as f64);
+                if INT_ORDER {
+                    // The probe's mate stays first.
+                    let first = future_mate.is_some() as usize;
+                    let mut keyed: Vec<(f32, (i32, MoveSeq))> = roots.drain(first..).zip(g.scores[first..].iter()).map(|(r, &s)| (s, r)).collect();
+                    keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    roots.extend(keyed.into_iter().map(|k| k.1));
+                }
+            }
         self.root_checks = Arc::new(root_checks);
         let best = self.search_roots(root, roots, roots_complete, max_depth, start, plan.as_ref(), info, None);
         match future_mate {
@@ -6201,6 +6229,7 @@ impl AlphaBeta {
                                 seen
                             });
                             let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else if variant { base.clamp(0, (depth - 2).max(0)) } else { 0 };
+                            let r = if self.int_protect.contains(act) { 0 } else { r };
                             self.known_check = child_check;
                             let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
                             if !self.aborted && v > alpha && r > 0 {
@@ -6373,6 +6402,12 @@ impl AlphaBeta {
                     root.get_timeline_end(m.to.l()) != (m.to.t(), player) || best[..i].iter().any(|p| p.from.l() == m.to.l())
                 });
                 let instability = if branches { instability * BRANCH_TIME } else { instability };
+                // The intuition network sees the root differently: an idea one side of them misses.
+                let disagree = self.int_value.is_some_and(|v| {
+                    let tl = { let (a, b) = root.get_lines_range(); (b - a + 1) as usize };
+                    best_score.abs() < MATE - 1000 && (super::intuition::label::win_prob(best_score, tl) - v).abs() >= INT_DISAGREE
+                });
+                let instability = if disagree { instability * INT_DISAGREE_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.65 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.

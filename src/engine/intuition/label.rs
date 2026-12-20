@@ -493,3 +493,74 @@ pub fn check(args: &[String], out: &mut impl Write) {
     std::fs::write(&args[3], text).expect("write");
     writeln!(out, "{} positions in {:.3}s ({:.2} ms each, {:.0} tokens avg)", n, secs, secs * 1e3 / n as f64, toks as f64 / n as f64).unwrap();
 }
+
+/// `intgate net.bin|- nodes in.tsv out.tsv [threads]`: for each row `id \t answer \t G-line`,
+/// the network's five most likely board moves among the root actions' (net given) and the
+/// action a cold `nodes` search plays (nodes > 0; counted mate scan, one thread). Rows: id,
+/// moves (comma separated), value, searched action (`-` when not searched), position hash.
+pub fn gate(args: &[String], out: &mut impl Write) {
+    let net = (args[0] != "-").then(|| super::net::Net::from_bytes(&std::fs::read(&args[0]).expect("net")).expect("a network file"));
+    let nodes: u64 = args[1].parse().expect("nodes");
+    let text = std::fs::read_to_string(&args[2]).expect("input");
+    let rows: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    let threads: usize = args.get(4).and_then(|x| x.parse().ok()).unwrap_or(1);
+    let next = AtomicUsize::new(0);
+    let res = std::sync::Mutex::new(vec![String::new(); rows.len()]);
+    let t0 = Instant::now();
+    let net_time = std::sync::Mutex::new(0.0f64);
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            let (rows, next, res, net, net_time) = (&rows, &next, &res, &net, &net_time);
+            sc.spawn(move || {
+                let stop = AtomicBool::new(false);
+                let mut e = AlphaBeta::new();
+                e.set_option("Hash", &OptionValue::Int(32));
+                e.set_option("MateVerify", &OptionValue::Str("counted".into()));
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(row) = rows.get(k) else { break };
+                    let c: Vec<&str> = row.split('\t').collect();
+                    let Ok(s) = crate::core::perft::parse_g_line(c[2]) else { continue };
+                    let mut line = format!("{}\t", c[0]);
+                    if let Some(net) = net {
+                        let tn = Instant::now();
+                        let roots = e.root_actions(&s);
+                        let mut moves: Vec<FullMove> = Vec::new();
+                        for a in &roots {
+                            for m in a.iter() {
+                                if !moves.contains(m) {
+                                    moves.push(*m);
+                                }
+                            }
+                        }
+                        let enc = super::tokens::encode(&s, &moves);
+                        let o = net.eval(&enc);
+                        *net_time.lock().unwrap() += tn.elapsed().as_secs_f64();
+                        let kept: Vec<FullMove> = moves.iter().enumerate().filter(|(i, _)| !enc.dropped.contains(i)).map(|x| *x.1).collect();
+                        let mut idx: Vec<usize> = (0..kept.len()).collect();
+                        idx.sort_by(|&a, &b| o.moves[b][0].total_cmp(&o.moves[a][0]));
+                        line.push_str(&idx.iter().take(5).map(|&i| kept[i].to_string()).collect::<Vec<_>>().join(","));
+                        line.push_str(&format!("\t{:.4}\t", 1.0 / (1.0 + (-o.value).exp())));
+                    } else {
+                        line.push_str("-\t-\t");
+                    }
+                    if nodes > 0 {
+                        e.new_game();
+                        let limits = Limits { nodes: Some(nodes), ..Default::default() };
+                        match e.find_best_move(&s, &limits, &stop, &mut |_| {}) {
+                            Some(a) => line.push_str(&a.moves().iter().map(|m| m.fm.to_string()).collect::<Vec<_>>().join(" ")),
+                            None => line.push('-'),
+                        }
+                    } else {
+                        line.push('-');
+                    }
+                    line.push_str(&format!("\t{:016x}", s.hash()));
+                    res.lock().unwrap()[k] = line;
+                }
+            });
+        }
+    });
+    let res = res.into_inner().unwrap();
+    std::fs::write(&args[3], res.iter().filter(|l| !l.is_empty()).map(|l| format!("{}\n", l)).collect::<String>()).expect("write");
+    writeln!(out, "{} positions in {:.1}s (network {:.2} ms per position)", rows.len(), t0.elapsed().as_secs_f64(), *net_time.lock().unwrap() * 1e3 / rows.len().max(1) as f64).unwrap();
+}

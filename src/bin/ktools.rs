@@ -637,6 +637,7 @@ fn main() {
         "intlabel" => kairos::engine::intuition::label::label(&args[2..], &mut out),
         "intexport" => kairos::engine::intuition::label::export(&args[2..], &mut out),
         "intcheck" => kairos::engine::intuition::label::check(&args[2..], &mut out),
+        "intgate" => kairos::engine::intuition::label::gate(&args[2..], &mut out),
         "netcheck" => {
             // Residuals of the first records of a netdata file under a net blob.
             use kairos::engine::evalnet::{Net, NI};
