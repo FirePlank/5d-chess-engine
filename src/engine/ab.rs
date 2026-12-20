@@ -4544,6 +4544,10 @@ impl AlphaBeta {
             let (amin, amax) = s.get_active_range();
             (amax - amin + 1).max(3)
         };
+        // Not improving (Stockfish): the static evaluation is no better than two plies up (same
+        // side to move, neither in check); late quiet actions are reduced a ply more.
+        let not_improving = !node_check && ply >= 2 && self.node_eval[ply] != i32::MIN && self.node_eval[ply - 2] != i32::MIN
+            && self.node_eval[ply] <= self.node_eval[ply - 2];
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
         // The action cap stopped the loop with actions left (see the lone checks below).
@@ -4729,6 +4733,7 @@ impl AlphaBeta {
                             r += (quiet && tt_cap) as i32;
                             // An escape from the null move's threat is reduced a ply less.
                             r -= escape as i32;
+                            r += (not_improving && r > 0) as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
                             // (To a quiescence search only where the formula alone reaches the
