@@ -1533,17 +1533,23 @@ impl Search {
                     let lines = self.mlines(&tree, mover, lim.multipv);
                     if !lines.is_empty() {
                         let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
-                        info(report_depth(depth_sum, self.nodes, &mut depth), self.nodes, t0.elapsed().as_millis() as u64, &text);
+                        info(report_depth(depth_sum, self.nodes, &mut depth).min(lim.depth.max(1)), self.nodes, t0.elapsed().as_millis() as u64, &text);
                     }
                 }
             }
             if lim.nodes > 0 && self.nodes >= lim.nodes {
                 break;
             }
+            // A depth limit (an analysis's target depth) stops the search once the playouts reach
+            // it on average, so the depth shown never passes the one asked for.
+            if self.nodes & 4095 == 0 && report_depth(depth_sum, self.nodes, &mut depth) >= lim.depth {
+                break;
+            }
         }
         let mut best = Thought::default();
         let lines = self.mlines(&tree, mover, lim.multipv);
         report_depth(depth_sum, self.nodes, &mut depth);
+        depth = depth.min(lim.depth.max(1));
         if let Some((v, _)) = lines.first() {
             best.score = *v;
             let text: Vec<(i32, Vec<String>)> = lines.iter().map(|(v, pv)| (*v, self.pv_text(pv))).collect();
@@ -1665,7 +1671,7 @@ pub fn cli(args: &[String]) {
         }
         let mover = p.to_move();
         let mut s = Search::new(p.clone(), 32);
-        let lim = Limits { params: Params::parse(&std::env::var("V4PARAMS").unwrap_or(DEFAULT_PARAMS.into())), depth: 64, nodes: 0, movetime: Some(Duration::from_millis(mt)), level: 8, paranoid: para.contains(&mover), multipv: std::env::var("V4MULTIPV").ok().and_then(|s| s.parse().ok()).unwrap_or(1) };
+        let lim = Limits { params: Params::parse(&std::env::var("V4PARAMS").unwrap_or(DEFAULT_PARAMS.into())), depth: std::env::var("V4DEPTH").ok().and_then(|s| s.parse().ok()).unwrap_or(64), nodes: 0, movetime: Some(Duration::from_millis(mt)), level: 8, paranoid: para.contains(&mover), multipv: std::env::var("V4MULTIPV").ok().and_then(|s| s.parse().ok()).unwrap_or(1) };
         let t = s.think(&lim, &mut |d, n, ms, lines| {
             if think || std::env::var("V4INFO").is_ok() {
                 for (v, pv) in lines {
