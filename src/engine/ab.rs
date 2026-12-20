@@ -3279,6 +3279,11 @@ impl AlphaBeta {
                 sc += 8000;
             } else if self.killers[ply][1].as_ref() == Some(act) {
                 sc += 7000;
+            } else if act.len() > 1 {
+                // A combination playing a killer's move on some board: that part refuted here
+                // before, whatever the other boards played.
+                let parts = act.iter().filter(|m| self.killers[ply].iter().flatten().any(|k| k.iter().any(|x| x == *m))).count();
+                sc += parts as i32 * KILLER_PART_BONUS;
             }
         }
         sc
@@ -7001,6 +7006,8 @@ mod tests {
 
 /// Ordering bonus per board on which an action plays that board's remembered cutting move.
 const BOARD_MOVE_BONUS: i32 = 3000;
+/// Ordering bonus per move of a multi-board action that a killer of the ply plays too.
+const KILLER_PART_BONUS: i32 = 1500;
 /// The same for the board's cutting move before that (a second killer per board).
 const BOARD_MOVE_BONUS2: i32 = 2000;
 /// Entries of `AlphaBeta::board_cuts` (a power of two).
