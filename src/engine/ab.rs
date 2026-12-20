@@ -1549,17 +1549,20 @@ impl AlphaBeta {
         let blend = if self.skill_level == 8 && self.nnue.is_some() { self.nnue_blend } else { 0 };
         // The handcrafted counts: for the handcrafted evaluation, or a network that reads them.
         let sd = (blend < 100 || self.nnue.as_ref().is_some_and(|m| m.use_dense)).then(|| hce::sides_with(s, &mut *self.terms));
+        // Exiled kings: a regime neither the network nor the other handcrafted terms know.
+        let exiled = sd.as_ref().and_then(|sd| hce::exiled_score(sd, &self.hce, s.get_present().1));
         let nn = match &self.nnue {
-            Some(m) if blend > 0 => Some(m.evaluate(s, sd.as_ref(), &mut self.nnue_cache).clamp(-EVAL_MAX, EVAL_MAX)),
+            Some(m) if blend > 0 && exiled.is_none() => Some(m.evaluate(s, sd.as_ref(), &mut self.nnue_cache).clamp(-EVAL_MAX, EVAL_MAX)),
             _ => None,
         };
-        let v = match (nn, sd) {
-            (Some(n), _) if blend == 100 => n,
-            (n, Some(sd)) => {
+        let v = match (exiled, nn, sd) {
+            (Some(x), ..) => x,
+            (None, Some(n), _) if blend == 100 => n,
+            (None, n, Some(sd)) => {
                 let h = self.handcrafted(s, &sd);
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
-            (n, None) => n.unwrap_or(0),
+            (None, n, None) => n.unwrap_or(0),
         };
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
