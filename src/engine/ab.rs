@@ -4547,6 +4547,9 @@ impl AlphaBeta {
         let mut capped = false;
         // Lone travels creating a timeline searched by the loop.
         let mut lone_seen: Vec<MoveSeq> = Vec::new();
+        // The star (or the first action, without one) has been searched past: the lone checking
+        // travels (`lone_check_captures`) come next, once.
+        let (mut star_left, mut lone_injected) = (false, false);
         let outcome: Option<i32> = 'search: {
             while !exhausted {
                 if searched + pruned >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
@@ -4557,6 +4560,13 @@ impl AlphaBeta {
                 let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, i32)> = Vec::with_capacity(BATCH);
                 let size = batch_size;
                 batch_size = (2 * batch_size).min(BATCH);
+                if star_left && !lone_injected {
+                    lone_injected = true;
+                    for a in self.lone_check_captures(s, &nb.info, &pre_tried, &lone_seen) {
+                        pre_tried.push(a.clone());
+                        batch.push((i32::MAX / 2, a, false, false, Vec::new(), Vec::new(), 0));
+                    }
+                }
                 while batch.len() < size {
                     if self.check_abort() {
                         break 'search Some(0);
@@ -4596,6 +4606,7 @@ impl AlphaBeta {
                                 continue;
                             }
                             let in_star = star_class >= 0 && nb.cursor.last_class() == star_class;
+                            star_left |= !travel && !in_star;
                             if travel || in_star {
                                 // (One creating a timeline comes again among those actions, a
                                 // star action in the rest of the space.)
