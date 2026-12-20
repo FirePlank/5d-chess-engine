@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod allocation;
+
 /// Which root actions a restricted search may play (`AlphaBeta::set_root_require`): every move
 /// of `moves`, and, if `from` is given, one more move from one of its squares.
 #[derive(Clone, Debug, Default)]
@@ -6093,10 +6095,14 @@ impl AlphaBeta {
         let first = if ahead { 2.min(max_depth) } else { 1 }.max((resumed_depth + 1).min(max_depth));
         // The optional-board root actions were added (see below).
         let mut root_widened = false;
+        let mut tracker = allocation::Tracker::new(&roots,
+            main && self.skill_level == 8 && !multi && resume.is_none()
+            && self.root_require.is_none() && self.root_exclude.is_empty());
         let mut base_depth = first;
         while base_depth <= max_depth {
             let depth = if ahead { (base_depth + 1).min(max_depth) } else { base_depth };
             let prev_best = best.clone();
+            let bonus = tracker.prioritize(&mut roots, depth, best_score, root_widened);
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
             let aspire = depth >= ASP_MIN_DEPTH && completed_depth > 0 && prev_score.abs() < MATE - 1000;
@@ -6130,6 +6136,7 @@ impl AlphaBeta {
                     iter_pv = Vec::new();
                     all_proven = roots_complete;
                     scores = Vec::with_capacity(roots.len());
+                    tracker.begin_pass();
                     let mut top = -INF;
                     // The checks searched so far (see `check_part`): the same check again with
                     // other moves on the other boards is reduced as a quiet action is, as at
@@ -6143,9 +6150,10 @@ impl AlphaBeta {
                         self.prior_quiet[0].clear();
                         let mark = Self::make(&mut work, act);
                         let child_depth = self.root_child_depth(&work, act, depth);
+                        let verify = bonus.as_ref() == Some(act);
                         // A late action that beat the best at full depth with a null window.
                         let mut nw_high = false;
-                        let v = if k == 0 {
+                        let v = if k == 0 || verify {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
                             // Late root actions are reduced, never pruned.
@@ -6176,6 +6184,7 @@ impl AlphaBeta {
                             }
                             v
                         };
+                        tracker.record(&work, self.nodes - act_nodes0, v <= alpha);
                         work.unmake(mark);
                         if self.aborted {
                             // Its full-window search ran out of time: it still beat the best at
@@ -6284,6 +6293,7 @@ impl AlphaBeta {
                 // Reorder roots: best first, rest by this iteration's scores.
                 let mut idx: Vec<usize> = (0..roots.len()).collect();
                 idx.sort_by(|&a, &b| scores.get(b).copied().unwrap_or(-INF).cmp(&scores.get(a).copied().unwrap_or(-INF)));
+                tracker.finish(root, &roots, &scores, &idx, depth, root_widened || kept);
                 roots = idx.into_iter().map(|i| roots[i].clone()).collect();
                 if kept {
                     // The kept mate is searched first at the next depth.
