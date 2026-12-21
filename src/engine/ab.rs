@@ -453,9 +453,6 @@ const CAP_LMR: i32 = 4000;
 const CAP_HIST_LMR_DIV: i32 = 5000;
 
 const NARROW_TIME: f64 = 1.7;
-/// Root actions the intuition network rates most likely (`intuition::action_scores`): searched
-/// unreduced.
-const INT_PROTECT: usize = 5;
 
 const TRAVEL_MEMO_CAP: usize = 1 << 14;
 
@@ -955,8 +952,6 @@ pub struct AlphaBeta {
     prev_move_score: Option<i32>,
     /// The root was in check at the main thread's previous move (see `iterate`'s clock).
     prev_root_check: bool,
-    /// The intuition network's most likely root actions: never reduced (`INT_PROTECT`).
-    int_protect: Vec<MoveSeq>,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
@@ -1519,7 +1514,6 @@ impl AlphaBeta {
             ot: OptionalTravelBufs::default(),
             prev_move_score: None,
             prev_root_check: false,
-            int_protect: Vec::new(),
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
@@ -5935,13 +5929,6 @@ impl AlphaBeta {
             roots.retain(|r| r.1 != *m);
             roots.insert(0, (i32::MAX, m.clone()));
         }
-        self.int_protect.clear();
-        if !restricted && roots.len() > INT_PROTECT
-            && let Some(sc) = super::intuition::action_scores(root, &roots.iter().map(|r| &r.1).collect::<Vec<_>>()) {
-                let mut rank: Vec<usize> = (0..roots.len()).collect();
-                rank.sort_by(|&a, &b| sc[b].total_cmp(&sc[a]));
-                self.int_protect = rank.iter().take(INT_PROTECT).map(|&i| roots[i].1.clone()).collect();
-            }
         self.root_checks = Arc::new(root_checks);
         let best = self.search_roots(root, roots, roots_complete, max_depth, start, plan.as_ref(), info, None);
         match future_mate {
@@ -6176,7 +6163,6 @@ impl AlphaBeta {
                                 seen
                             });
                             let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else if variant { base.clamp(0, (depth - 2).max(0)) } else { 0 };
-                            let r = if self.int_protect.contains(act) { 0 } else { r };
                             self.known_check = child_check;
                             let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
                             if !self.aborted && v > alpha && r > 0 {
@@ -6440,7 +6426,7 @@ impl AlphaBeta {
                 }
             } else {
                 let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(work)) } else { None };
-                let r = if child_check == Some(false) && !self.int_protect.contains(act) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
+                let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
                 self.known_check = child_check;
                 let mut v = -self.negamax(work, child_depth - 1 - r, 1, -bar - 1, -bar, false);
                 if !self.aborted && v > bar && r > 0 {
