@@ -1644,6 +1644,10 @@ impl AlphaBeta {
             (n, None) => n.unwrap_or(0),
         };
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
+        // The side to move finds better than the evaluation says: what searches from the positions
+        // quiescence evaluates return above it, more with more timelines.
+        let (amin, amax) = s.get_active_range();
+        let v = (v + 500 + 150 * (amax - amin).min(4)).clamp(-EVAL_MAX, EVAL_MAX);
         self.known.store(i, key, |e| {
             e.eval = v;
             e.flags |= KNOWN_EVAL;
