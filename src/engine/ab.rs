@@ -4206,6 +4206,7 @@ impl AlphaBeta {
         } else {
             depth
         };
+        let before_iir = depth;
         let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
@@ -4283,7 +4284,10 @@ impl AlphaBeta {
                 if self.aborted {
                     return 0;
                 }
-                if v >= beta {
+                // Near the root, a reduced null probe straight into quiescence
+                // can hide a forcing reply. Let normal search verify the cutoff.
+                let verify = beta < 0 && ply <= 3 && depth < before_iir && depth - 1 - r <= 0;
+                if v >= beta && !verify {
                     // Never a mate score (beta is not one): nothing to prove.
                     self.proven = false;
                     return if v > MATE - 1000 { beta } else { v };
@@ -6247,12 +6251,22 @@ impl AlphaBeta {
             }
             // Every root action searched loses to a mate, or the best wins only by a mate in 3
             // or more: the actions on boards the side to move need not play are added (once,
-            // searched first) and the depth is searched again (they may mate sooner or save).
+            // searched early) and the depth is searched again (they may mate sooner or save).
             if !self.aborted && !root_widened && iter_best.as_ref().is_some_and(|b| b.0 < -MATE + 1000 || (b.0 > MATE - 1000 && b.0 <= MATE - 5)) {
                 root_widened = true;
                 let extra = self.root_widen(root, &roots);
                 if !extra.is_empty() {
-                    roots.splice(0..0, extra);
+                    // Preserve the winning candidate ahead of the optional actions.
+                    // On a losing mate, keep searching the new defenses first.
+                    let mut at = 0;
+                    if let Some((score, act, _)) = iter_best.as_ref()
+                        && *score > MATE - 1000
+                        && let Some(i) = roots.iter().position(|r| &r.1 == act)
+                    {
+                        roots[..=i].rotate_right(1);
+                        at = 1;
+                    }
+                    roots.splice(at..at, extra);
                     continue;
                 }
             }
