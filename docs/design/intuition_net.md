@@ -111,3 +111,41 @@ destination move layers + cross-pair geometry (g2, 5.9M) gave nothing at epoch 1
 cost 3x the training time; the win-probability policy target is flat in decided positions
 (changed to the logit of the win probability / 0.5); a 0.5M net memorizes 2,000 positions only
 after thousands of steps (no input bug: 0.80 train top-1 at 200 epochs).
+
+### Improvements tried after g1 (all on the b1 held-out set, 8,954-10,117 positions)
+
+| Run | Change | held-out top-1 | swing top-1 | misses top-1/3/5 |
+|---|---|---:|---:|---|
+| g1 | bc256b init, b1 + local, win-prob policy target | 0.285 | 0.152 | 4 / 17 / 26 |
+| g2 | + destination move layers (2) + cross-pair geometry, 5.9M | 0.281 (ep 1, 3x slower) | 0.148 | 5 / 13 / 23 |
+| g3 | logit policy target, 4x more optimizer steps (batch <= 64) | 0.271 | 0.149 | 7 / 23 / 29 |
+| p4 | g1 recipe, b1 only, 3 epochs | 0.281 | 0.159 | 4 / 19 / 25 |
+| p10 | p4 with 10 past half-turns of board changes (+24% tokens) | 0.281 | 0.158 | - |
+| quarter | p4 on 42k positions (1/4 of b1) | 0.278 | 0.144 | - |
+| sz384 | imitation only, 1M positions, 11.7M params | 0.258 (no fine-tune) | 0.120 | - |
+
+Suites for p4 / g3: puzzles 18/42, 20/45; replication 39/76, 38/79; tactics 38/54, 41/52;
+sacrifices 52/63, 46/60; attack suite 8/9, 5/9; 600 swings 154/286, 159/277 (top-1 / top-3).
+
+Verdict: every variant plateaus at 26-28% top-1 against the deep labels, while 8.5k- and 25k-node
+searches get 45% and 50% (swings: 15% against 28% / 33%). Four times the labelled data moves
+top-1 by 0.3 points, ten past half-turns and the move layers by nothing, a bigger net is no
+better. The labels' learnable signal beyond imitation of the engine's own play is small: the
+dense fine-tune adds ~2 points over imitation alone. The gate is not met.
+
+The one signal: the network's top-5 holds the answer of 29 of the 50 puzzles 25k-node search
+misses (g3; top-3 23, top-1 7; the allocation model ranked 16 first).
+
+Labelled data at the end: b1 175,917, b2 164,852 (35 of 36 shards; run cancelled at 4h40m),
+local 37,263 = 378,032 positions (games/int/labels_b1, labels_b2, local1.tsv in this worktree;
+picks b1.jsonl, b2.jsonl, local1.jsonl). b3 was cancelled before it started.
+
+### Final test: protect the network's top 5 root actions
+
+One patch on 859b0c9 (games/int/intuition_top5.patch): g3 embedded (native only, 18 MB f32;
+the wasm build has no network), at the root the five actions whose least likely move has the
+highest policy logit are never reduced (both root loops). Nothing else.
+
+Cost: 54 ms per root inference at 75 tokens on one core; abbench NPS pairs on
+data/bench_timeline.g at 60k nodes per position: new/base 0.634 median over 51 pairs (many-
+timeline roots have up to 384 tokens).
