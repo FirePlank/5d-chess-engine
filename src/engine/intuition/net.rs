@@ -3,10 +3,12 @@
 
 use super::tokens::{Encoded, FIELD_SIZES, MOVE_FIELDS, NO_TOKEN, TOKEN_FIELDS};
 
-const MAGIC: &[u8; 8] = b"KINTNET1";
+const MAGIC: &[u8; 8] = b"KINTNET3";
 const MOVE_SIZES: [usize; MOVE_FIELDS] = [8, 8, 21, 20, 27, 6];
 const DXY: usize = 15 * 15;
 const DLT: usize = 41 * 39;
+const DXL: usize = 15 * 41;
+const DXT: usize = 15 * 39;
 
 struct Linear {
     w: Vec<f32>, // [out][in]
@@ -29,9 +31,39 @@ struct Block {
     ff2: Linear,
     bxy: Vec<f32>, // [heads][DXY]
     blt: Vec<f32>, // [heads][DLT]
+    /// Cross pairs (file, rank against timeline, time), empty without them.
+    cross: Option<[Vec<f32>; 4]>,
+}
+
+/// A move attending to the tokens from its destination (scripts/intuition/model.py MoveLayer).
+struct MoveLayer {
+    ln1: Norm,
+    q: Linear,
+    kv: Linear,
+    out: Linear,
+    ln2: Norm,
+    ff1: Linear,
+    ff2: Linear,
+    bxy: Vec<f32>,
+    blt: Vec<f32>,
+    cross: Option<[Vec<f32>; 4]>,
+}
+
+/// Bias of head `hh` between a query at (x, y, l, t) and a key at (x', y', l', t').
+#[inline(always)]
+fn geo_bias(bxy: &[f32], blt: &[f32], cross: &Option<[Vec<f32>; 4]>, hh: usize, a: [u8; 4], b: [u8; 4]) -> f32 {
+    let (dx, dy) = (a[0] as usize + 7 - b[0] as usize, a[1] as usize + 7 - b[1] as usize);
+    let (dl, dt) = (a[2] as usize + 20 - b[2] as usize, a[3] as usize + 19 - b[3] as usize);
+    let mut s = bxy[hh * DXY + dx * 15 + dy] + blt[hh * DLT + dl * 39 + dt];
+    if let Some(c) = cross {
+        s += ((c[0][hh * DXL + dx * 41 + dl] + c[1][hh * DXT + dx * 39 + dt]) + c[2][hh * DXL + dy * 41 + dl]) + c[3][hh * DXT + dy * 39 + dt];
+    }
+    s
 }
 
 pub struct Net {
+    mlayers: Vec<MoveLayer>,
+    lnm: Option<Norm>,
     d: usize,
     heads: usize,
     emb: Vec<Vec<f32>>, // per field [size][d]
@@ -185,7 +217,7 @@ impl Net {
             return None;
         }
         let mut r = Reader { b: bytes, p: 8 };
-        let (d, layers, heads, ff) = (r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()? as usize);
+        let (d, layers, heads, ff, geo, mdec) = (r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()?, r.u32()? as usize);
         let emb = FIELD_SIZES.iter().map(|&n| r.f32s(n * d)).collect::<Option<Vec<_>>>()?;
         let mut blocks = Vec::new();
         for _ in 0..layers {
@@ -198,6 +230,7 @@ impl Net {
                 ff2: r.linear(ff, d, true)?,
                 bxy: r.f32s(heads * DXY)?,
                 blt: r.f32s(heads * DLT)?,
+                cross: if geo == 6 { Some([r.f32s(heads * DXL)?, r.f32s(heads * DXT)?, r.f32s(heads * DXL)?, r.f32s(heads * DXT)?]) } else { None },
             });
         }
         let ln = r.norm(d)?;
@@ -206,8 +239,24 @@ impl Net {
         let memb = MOVE_SIZES.iter().map(|&n| r.f32s(n * d)).collect::<Option<Vec<_>>>()?;
         let mfrom = r.linear(d, d, true)?;
         let mdest = r.linear(d, d, false)?;
+        let mut mlayers = Vec::new();
+        for _ in 0..mdec {
+            mlayers.push(MoveLayer {
+                ln1: r.norm(d)?,
+                q: r.linear(d, d, true)?,
+                kv: r.linear(d, 2 * d, true)?,
+                out: r.linear(d, d, true)?,
+                ln2: r.norm(d)?,
+                ff1: r.linear(d, ff, true)?,
+                ff2: r.linear(ff, d, true)?,
+                bxy: r.f32s(heads * DXY)?,
+                blt: r.f32s(heads * DLT)?,
+                cross: if geo == 6 { Some([r.f32s(heads * DXL)?, r.f32s(heads * DXT)?, r.f32s(heads * DXL)?, r.f32s(heads * DXT)?]) } else { None },
+            });
+        }
+        let lnm = if mdec > 0 { Some(r.norm(d)?) } else { None };
         let m2 = r.linear(d, 2, true)?;
-        (r.p == bytes.len()).then_some(Net { d, heads, emb, blocks, ln, v1, v2, memb, mfrom, mdest, m2 })
+        (r.p == bytes.len()).then_some(Net { mlayers, lnm, d, heads, emb, blocks, ln, v1, v2, memb, mfrom, mdest, m2 })
     }
 
     /// Evaluate an encoded position.
@@ -228,12 +277,16 @@ impl Net {
         // Geometry bias indices of every token pair.
         let mut rel_xy = vec![0u16; t * t];
         let mut rel_lt = vec![0u16; t * t];
+        let mut rel_x = vec![[0u16; 4]; t * t];
         for i in 0..t {
             let a = &enc.tokens[i];
             for j in 0..t {
                 let b = &enc.tokens[j];
-                rel_xy[i * t + j] = ((a[2] as i32 - b[2] as i32 + 7) * 15 + (a[3] as i32 - b[3] as i32 + 7)) as u16;
-                rel_lt[i * t + j] = ((a[4] as i32 - b[4] as i32 + 20) * 39 + (a[5] as i32 - b[5] as i32 + 19)) as u16;
+                let (dx, dy) = (a[2] as i32 - b[2] as i32 + 7, a[3] as i32 - b[3] as i32 + 7);
+                let (dl, dt) = (a[4] as i32 - b[4] as i32 + 20, a[5] as i32 - b[5] as i32 + 19);
+                rel_xy[i * t + j] = (dx * 15 + dy) as u16;
+                rel_lt[i * t + j] = (dl * 39 + dt) as u16;
+                rel_x[i * t + j] = [(dx * 41 + dl) as u16, (dx * 39 + dt) as u16, (dy * 41 + dl) as u16, (dy * 39 + dt) as u16];
             }
         }
         let (mut y, mut qkv, mut att, mut tmp, mut ffh) = (Vec::new(), Vec::new(), vec![0.0f32; t * d], Vec::new(), Vec::new());
@@ -261,7 +314,11 @@ impl Net {
                     }
                     let mut mx = f32::NEG_INFINITY;
                     for j in 0..t {
-                        let s = dot(&qh, &kh[(hh * t + j) * dh..(hh * t + j + 1) * dh]) + bxy[rel_xy[i * t + j] as usize] + blt[rel_lt[i * t + j] as usize];
+                        let mut s = dot(&qh, &kh[(hh * t + j) * dh..(hh * t + j + 1) * dh]) + bxy[rel_xy[i * t + j] as usize] + blt[rel_lt[i * t + j] as usize];
+                        if let Some(c) = &blk.cross {
+                            let r = rel_x[i * t + j];
+                            s += ((c[0][hh * DXL + r[0] as usize] + c[1][hh * DXT + r[1] as usize]) + c[2][hh * DXL + r[2] as usize]) + c[3][hh * DXT + r[3] as usize];
+                        }
                         scores[j] = s;
                         mx = mx.max(s);
                     }
@@ -301,10 +358,11 @@ impl Net {
         v1.iter_mut().for_each(|v| *v = v.max(0.0));
         let mut v2 = Vec::new();
         self.v2.apply(&v1, &mut v2);
-        // Moves: relu(mfrom h_from + mdest (e_dest + h_dest)) -> m2.
-        let mut moves = Vec::with_capacity(enc.moves.len());
-        let (mut e, mut a1, mut a2, mut o) = (vec![0.0f32; d], Vec::new(), Vec::new(), Vec::new());
-        for mv in &enc.moves {
+        // Moves: z = mfrom h_from + mdest (e_dest + h_dest), then the move layers, -> m2(relu z).
+        let nm = enc.moves.len();
+        let mut z = vec![0.0f32; nm * d];
+        let (mut e, mut a1, mut a2) = (vec![0.0f32; d], Vec::new(), Vec::new());
+        for (i, mv) in enc.moves.iter().enumerate() {
             e.iter_mut().for_each(|v| *v = 0.0);
             for f in 0..MOVE_FIELDS {
                 let t = &self.memb[f][mv.f[f] as usize * d..(mv.f[f] as usize + 1) * d];
@@ -320,12 +378,67 @@ impl Net {
             }
             self.mfrom.apply(&hid[mv.from as usize * d..(mv.from as usize + 1) * d], &mut a1);
             self.mdest.apply(&e, &mut a2);
-            for (a, b) in a1.iter_mut().zip(&a2) {
-                *a = (*a + b).max(0.0);
+            for k in 0..d {
+                z[i * d + k] = a1[k] + a2[k];
             }
-            self.m2.apply(&a1, &mut o);
-            moves.push([o[0], o[1]]);
         }
+        if !self.mlayers.is_empty() && nm > 0 {
+            let (mut y, mut q, mut kv, mut att, mut tmp, mut ffh) = (Vec::new(), Vec::new(), Vec::new(), vec![0.0f32; nm * d], Vec::new(), Vec::new());
+            let mut scores = vec![0.0f32; t];
+            let scale = 1.0 / (dh as f32).sqrt();
+            let key_pos: Vec<[u8; 4]> = enc.tokens.iter().map(|k| [k[2], k[3], k[4], k[5]]).collect();
+            for ml in &self.mlayers {
+                ml.ln1.apply(&z, &mut y);
+                ml.q.apply(&y, &mut q);
+                ml.kv.apply(&hid, &mut kv);
+                for (i, mv) in enc.moves.iter().enumerate() {
+                    let qp = [mv.f[0], mv.f[1], mv.f[2], mv.f[3]];
+                    for hh in 0..h {
+                        let qh: Vec<f32> = q[i * d + hh * dh..i * d + (hh + 1) * dh].iter().map(|v| v * scale).collect();
+                        let mut mx = f32::NEG_INFINITY;
+                        for j in 0..t {
+                            let s = dot(&qh, &kv[j * 2 * d + hh * dh..j * 2 * d + (hh + 1) * dh]) + geo_bias(&ml.bxy, &ml.blt, &ml.cross, hh, qp, key_pos[j]);
+                            scores[j] = s;
+                            mx = mx.max(s);
+                        }
+                        let mut sum = 0.0f32;
+                        for sc in scores.iter_mut() {
+                            *sc = exp_det(*sc - mx);
+                            sum += *sc;
+                        }
+                        let inv = 1.0 / sum;
+                        let o = &mut att[i * d + hh * dh..i * d + (hh + 1) * dh];
+                        o.iter_mut().for_each(|v| *v = 0.0);
+                        for j in 0..t {
+                            let w = scores[j] * inv;
+                            let v = &kv[j * 2 * d + d + hh * dh..j * 2 * d + d + (hh + 1) * dh];
+                            for k in 0..dh {
+                                o[k] += w * v[k];
+                            }
+                        }
+                    }
+                }
+                ml.out.apply(&att, &mut tmp);
+                for (a, b) in z.iter_mut().zip(&tmp) {
+                    *a += b;
+                }
+                ml.ln2.apply(&z, &mut y);
+                ml.ff1.apply(&y, &mut ffh);
+                ffh.iter_mut().for_each(|v| *v = v.max(0.0));
+                ml.ff2.apply(&ffh, &mut tmp);
+                for (a, b) in z.iter_mut().zip(&tmp) {
+                    *a += b;
+                }
+            }
+            if let Some(n) = &self.lnm {
+                n.apply(&z, &mut y);
+                z = y;
+            }
+        }
+        z.iter_mut().for_each(|v| *v = v.max(0.0));
+        let mut o = Vec::new();
+        self.m2.apply(&z, &mut o);
+        let moves = o.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
         Output { value: v2[0], moves }
     }
 }

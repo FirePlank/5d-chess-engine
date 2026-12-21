@@ -15,6 +15,8 @@ ap.add_argument('--d', type=int, default=256)
 ap.add_argument('--layers', type=int, default=8)
 ap.add_argument('--heads', type=int, default=8)
 ap.add_argument('--ff', type=int, default=512)
+ap.add_argument('--mdec', type=int, default=0, help='move layers attending from the destination')
+ap.add_argument('--geo', type=int, default=2, help='attention bias tables: 2 (file/rank, timeline/time) or 6 (+ cross pairs)')
 ap.add_argument('--lr', type=float, default=5e-4)
 ap.add_argument('--wd', type=float, default=0.01)
 ap.add_argument('--budget', type=float, default=2.5e6, help='batch size x tokens^2')
@@ -62,12 +64,14 @@ def batches(idx, shuffle):
     return out
 
 
-net = Net(a.d, a.layers, a.heads, a.ff).to(dev)
+net = Net(a.d, a.layers, a.heads, a.ff, a.geo, a.mdec).to(dev)
 if a.init:
-    net.load_state_dict(torch.load(a.init, map_location=dev)['model'])
+    # strict=False: a geo-6 net may start from a geo-2 one (cross tables start at zero).
+    missing, unexpected = net.load_state_dict(torch.load(a.init, map_location=dev)['model'], strict=False)
+    assert not unexpected and all(k.endswith(('bxl', 'bxt', 'byl', 'byt')) or k.startswith(('mlayers', 'lnm')) for k in missing), (missing, unexpected)
 print(f'{sum(p.numel() for p in net.parameters()) / 1e6:.2f}M parameters', flush=True)
-decay = [p for n, p in net.named_parameters() if p.dim() >= 2 and 'emb' not in n and not n.endswith(('bxy', 'blt'))]
-other = [p for n, p in net.named_parameters() if not (p.dim() >= 2 and 'emb' not in n and not n.endswith(('bxy', 'blt')))]
+decay = [p for n, p in net.named_parameters() if p.dim() >= 2 and 'emb' not in n and not n.endswith(('bxy', 'blt', 'bxl', 'bxt', 'byl', 'byt'))]
+other = [p for n, p in net.named_parameters() if not (p.dim() >= 2 and 'emb' not in n and not n.endswith(('bxy', 'blt', 'bxl', 'bxt', 'byl', 'byt')))]
 opt = torch.optim.AdamW([{'params': decay, 'weight_decay': a.wd}, {'params': other, 'weight_decay': 0}], lr=a.lr, betas=(0.9, 0.98))
 steps_per_epoch = len(batches(train_idx, False))
 total = steps_per_epoch * a.epochs

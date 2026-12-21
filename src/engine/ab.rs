@@ -5661,7 +5661,7 @@ impl AlphaBeta {
         self.collect_roots = Some(Vec::new());
         // With MultiPV a mate in one found by the probes does not end the search early.
         let multipv = std::mem::replace(&mut self.multipv, 2);
-        let limits = Limits { depth: Some(1), ..Default::default() };
+        let limits = Limits { depth: Some(1), movetime: Some(60_000), ..Default::default() };
         let _ = self.find_best_move_full(root, &limits, &stop, &mut |_| {});
         self.multipv = multipv;
         self.collect_roots.take().unwrap_or_default()

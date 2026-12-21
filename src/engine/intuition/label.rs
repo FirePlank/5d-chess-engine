@@ -261,7 +261,7 @@ pub fn label(args: &[String], out: &mut impl Write) {
                     }
                     e.new_game();
                     let mut info = String::new();
-                    let limits = Limits { nodes: Some(pos_nodes), ..Default::default() };
+                    let limits = Limits { nodes: Some(pos_nodes), movetime: Some(120_000), ..Default::default() };
                     let Some(best) = e.find_best_move(&s, &limits, &stop, &mut |m| if m.starts_with("depth ") { info = m }) else { continue };
                     let depth = |info: &str| -> i32 { info.split_whitespace().skip_while(|w| *w != "depth").nth(1).and_then(|d| d.parse().ok()).unwrap_or(0) };
                     let mut nodes = e.last_search_nodes();
@@ -288,7 +288,7 @@ pub fn label(args: &[String], out: &mut impl Write) {
                         let acts: Vec<MoveSeq> = roots.iter().filter(|a| a.iter().any(|x| *x == m)).cloned().collect();
                         e.set_root_actions(Some(acts));
                         let mut info = String::new();
-                        let limits = Limits { nodes: Some(n), ..Default::default() };
+                        let limits = Limits { nodes: Some(n), movetime: Some(30_000), ..Default::default() };
                         let r = e.find_best_move(&s, &limits, &stop, &mut |x| if x.starts_with("depth ") { info = x });
                         nodes += e.last_search_nodes();
                         r.map(|_| (e.last_score(), depth(&info), e.last_proven()))
