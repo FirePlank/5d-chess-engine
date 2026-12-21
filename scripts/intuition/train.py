@@ -155,11 +155,13 @@ for ep in range(a.epochs):
     tot /= max(nb_, 1)
     print(f'epoch {ep + 1}: train value {tot[0]:.4f} q {tot[1]:.4f} policy {tot[2]:.4f} ({time.time() - t0:.0f}s, lr {sched.get_last_lr()[0]:.2e})', flush=True)
     lp, top1 = evaluate(val_idx, 'val')
+    torch.save({'model': net.state_dict(), 'cfg': net.cfg, 'epoch': ep + 1}, a.out + '.last')
     if len(sw):
         evaluate(sw, 'val swings')
     if len(hu):
         evaluate(hu, 'val site games')
-    if best is None or lp < best:
-        best = lp
+    # The best by top-1 on the labelled validation positions (policy loss as the tie-break).
+    if best is None or (top1, -lp) > best:
+        best = (top1, -lp)
         torch.save({'model': net.state_dict(), 'cfg': net.cfg, 'epoch': ep + 1}, a.out)
-print('best val policy loss', best)
+print('best val top1, -policy loss', best)
