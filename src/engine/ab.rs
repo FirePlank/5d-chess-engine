@@ -954,8 +954,6 @@ pub struct AlphaBeta {
     prev_root_check: bool,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
-    temporal_setup: bool,
-    temporal_forcing: [bool; 4],
     /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
     sing_exts: Vec<u8>,
     skill_level: u8,
@@ -1517,8 +1515,6 @@ impl AlphaBeta {
             prev_move_score: None,
             prev_root_check: false,
             sac_exts: vec![0; MAX_PLY + 2],
-            temporal_setup: false,
-            temporal_forcing: [false; 4],
             sing_exts: vec![0; MAX_PLY + 2],
             skill_level: 8,
             sac_bot: false,
@@ -4043,7 +4039,6 @@ impl AlphaBeta {
     /// The depth a root action is searched to (both root paths, single-line and MultiPV, use it):
     /// the iteration's, less the skill level's travel reduction.
     fn root_child_depth(&mut self, child: &State, act: &MoveSeq, depth: i32) -> i32 {
-        self.temporal_setup = false;
         self.sac_exts[0] = 0;
         self.sing_exts[0] = 0;
         depth - super::skill::travel_reduction(self.skill_level, act) + self.sac_ext(child, act, 0)
@@ -4058,13 +4053,6 @@ impl AlphaBeta {
         let ext = (base == 0
             && act.iter().any(|m| m.from.tl() != m.to.tl() && m.to.t() <= super::sac::SIG_TURN)
             && self.in_check(child)) as u8;
-        // After a check or projected setup and one reply, verify a
-        // backward-travel check one ply deeper. Share the sacrifice cap.
-        let ext = if ext == 0 && base == 0 && matches!(ply, 2 | 4)
-            && self.null_child != ply && self.temporal_forcing[ply - 1]
-            && act.iter().any(|m| m.to.t() < m.from.t())
-            && self.in_check(child)
-        { 1 } else { ext };
         self.sac_exts[ply + 1] = base + ext;
         self.sing_exts[ply + 1] = self.sing_exts[ply];
         ext as i32
@@ -4131,10 +4119,6 @@ impl AlphaBeta {
         self.quiets[ply].0.clear();
         self.tacticals[ply].0.clear();
         let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
-        if matches!(ply, 1 | 3) {
-            self.temporal_forcing[ply] = self.null_child != ply
-                && (known_check == Some(true) || (ply == 1 && self.temporal_setup));
-        }
         self.hist_chk = (known_check == Some(true)) as usize * (1 << 17) | Self::multi_board_bit(s);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
@@ -6159,9 +6143,6 @@ impl AlphaBeta {
                         self.prior_quiet[0].clear();
                         let mark = Self::make(&mut work, act);
                         let child_depth = self.root_child_depth(&work, act, depth);
-                        if act.len() == 1 && root.get_board_size() == (8, 8) {
-                            self.temporal_setup = future_check(root, act) || dual_threat(root, act, 1);
-                        }
                         // A late action that beat the best at full depth with a null window.
                         let mut nw_high = false;
                         let v = if k == 0 {
@@ -7042,91 +7023,3 @@ fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
 /// past them, with none found, it scores as lost without a mate proof. Proving that nothing is
 /// legal takes millions of steps (tens of seconds) in some positions with many timelines.
 const Q_EVASION_STEPS: u32 = 1 << 16;
-
-// Project possible checks against a past royal. Geometry never awards depth alone.
-fn future_check(s: &State, a: &MoveSeq) -> bool {
-    let m = &a[0];
-    if m.from.tl() != m.to.tl() || mover_victim(s, m) != (QUEEN_W, NO_PIECE) {
-        return false;
-    }
-    queen_line(s, m.from.l(), m.from.t(), m.to.xy(), 2)
-}
-
-// Can a single reply stop both a direct bishop threat to an earlier
-// royal and an independent queen travel check? Let PV search decide.
-fn dual_threat(s: &State, a: &MoveSeq, delay: i32) -> bool {
-    let m = &a[0];
-    if m.from.tl() != m.to.tl() || mover_victim(s, m) != (BISHOP_W, NO_PIECE) {
-        return false;
-    }
-    let (l, t, c) = (m.from.l(), m.from.t(), s.get_present().1);
-    let now = s.board(l, t, c);
-    let queens = now.queen() & now.hostile(!c);
-    if queens == 0 {
-        return false;
-    }
-    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-        for step in 1..=7 {
-            let (x, y) = (m.to.x() + dx * step, m.to.y() + dy * step);
-            if !(0..8).contains(&x) || !(0..8).contains(&y) {
-                break;
-            }
-            let Some(b) = s.get_board_ptr(l, t + 1 - step, c) else {
-                break;
-            };
-            let mask = pmask(8 * y + x);
-            if b.occupied() & mask == 0 {
-                continue;
-            }
-            if b.royal() & b.hostile(c) & mask != 0 {
-                return marked_pos(queens).any(|sq| queen_line(s, l, t, sq, delay));
-            }
-            break;
-        }
-    }
-    false
-}
-
-fn queen_line(s: &State, l: i32, t: i32, from: i32, max_delay: i32) -> bool {
-
-    use crate::core::bitboard::queen_attack;
-    let c = s.get_present().1;
-    let now = s.board(l, t, c);
-    let current = now.royal() & now.hostile(c);
-    for delay in 1..=max_delay {
-        for (dx, dy) in [
-            (1, 0),
-            (-1, 0),
-            (0, 1),
-            (0, -1),
-            (1, 1),
-            (1, -1),
-            (-1, 1),
-            (-1, -1),
-        ] {
-            for step in delay..=7 {
-                let (x, y) = ((from & 7) + dx * step, (from >> 3) + dy * step);
-                if !(0..8).contains(&x) || !(0..8).contains(&y) {
-                    break;
-                }
-                let Some(b) = s.get_board_ptr(l, t + delay - step, c) else {
-                    break;
-                };
-                let sq = 8 * y + x;
-                let mask = pmask(sq);
-                if b.occupied() & mask == 0 {
-                    continue;
-                }
-                let king = b.royal() & b.hostile(c) & !current;
-                if king != 0
-                    && mask & b.hostile(c) & !b.royal() != 0
-                    && queen_attack(sq, b.occupied()) & king != 0
-                {
-                    return true;
-                }
-                break;
-            }
-        }
-    }
-    false
-}
