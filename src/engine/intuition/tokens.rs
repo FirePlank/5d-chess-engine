@@ -18,6 +18,12 @@ pub const TOKEN_FIELDS: usize = 7;
 pub const FIELD_SIZES: [usize; TOKEN_FIELDS] = [27, 2, 8, 8, 21, 20, 6];
 /// Half-turns before each timeline's last board whose changes are tokens.
 pub const PAST: i32 = 4;
+
+/// `PAST`, or INT_PAST for experiments (training exports with more history).
+fn past() -> i32 {
+    static P: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var("INT_PAST").ok().and_then(|v| v.parse().ok()).unwrap_or(PAST))
+}
 pub const MAX_TOKENS: usize = 384;
 /// Piece code of the position token.
 pub const CLS: u8 = 26;
@@ -149,7 +155,7 @@ pub fn encode(s: &State, moves: &[FullMove]) -> Encoded {
         }
     }
     // Earlier boards, most recent first: the squares that differ from the board after them.
-    for back in 1..=PAST {
+    for back in 1..=past() {
         for &l in &lines {
             let end_v = tc_to_v(s.get_timeline_end(l).0, s.get_timeline_end(l).1);
             let v = end_v - back;
