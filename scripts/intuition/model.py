@@ -216,12 +216,23 @@ class Data:
         self.pntok = torch.from_numpy(self.pos['ntok'].astype(np.int64)).to(device)
         self.pmov = torch.from_numpy(self.pos['mov'].astype(np.int64)).to(device)
         self.pnmv = torch.from_numpy(self.pos['nmv'].astype(np.int64)).to(device)
+        # Positions with a castling move among their moves: no file mirror for them (castling
+        # is not symmetric).
+        t = np.concatenate(tok)
+        mpos = np.repeat(np.arange(len(self.pos)), self.pos['nmv'].astype(np.int64))
+        ft = t[self.pos['tok'][mpos].astype(np.int64) + mov['from'].astype(np.int64)]
+        king = (ft[:, 0] == 11) | (ft[:, 0] == 12)
+        castling = king & (np.abs(ft[:, 2].astype(np.int32) - mov['f'][:, 0].astype(np.int32)) == 2) & (ft[:, 4] == mov['f'][:, 2]) & (ft[:, 5] == mov['f'][:, 3])
+        castle = np.zeros(len(self.pos), dtype=bool)
+        castle[mpos[castling]] = True
+        self.castle = torch.from_numpy(castle).to(device)
 
     def __len__(self):
         return len(self.pos)
 
-    def batch(self, idx):
-        """idx: LongTensor of positions on the device."""
+    def batch(self, idx, flip=False):
+        """idx: LongTensor of positions on the device; flip: mirror the files of a random half
+        of the positions that cannot castle."""
         nt = self.pntok[idx]
         T = int(nt.max())
         ar = torch.arange(T, device=self.dev)
@@ -233,7 +244,12 @@ class Data:
         start = torch.repeat_interleave(self.pmov[idx], nm)
         first = torch.cumsum(nm, 0) - nm
         gm = start + torch.arange(int(nm.sum()), device=self.dev) - torch.repeat_interleave(first, nm)
-        return (tok, mask, mb, self.mfrom[gm].long(), self.mdest[gm].long(), self.mf[gm].long(), self.mq[gm], self.vq[idx], gm,
+        mf = self.mf[gm].long()
+        if flip:
+            fl = (torch.rand(len(idx), device=self.dev) < 0.5) & ~self.castle[idx]
+            tok[..., 2] = torch.where(fl[:, None] & mask, 7 - tok[..., 2], tok[..., 2])
+            mf[:, 0] = torch.where(fl[mb], 7 - mf[:, 0], mf[:, 0])
+        return (tok, mask, mb, self.mfrom[gm].long(), self.mdest[gm].long(), mf, self.mq[gm], self.vq[idx], gm,
                 self.minbest[gm], self.pbc[idx])
 
 

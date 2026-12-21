@@ -21,13 +21,15 @@ ap.add_argument('--lr', type=float, default=5e-4)
 ap.add_argument('--wd', type=float, default=0.01)
 ap.add_argument('--budget', type=float, default=2.5e6, help='batch size x tokens^2')
 ap.add_argument('--maxb', type=int, default=384)
-ap.add_argument('--temp', type=float, default=0.05, help='policy target temperature on win probability')
+ap.add_argument('--temp', type=float, default=0.5, help='policy target temperature on the logit of the win probability (ln 3 per displayed 100 cp)')
 ap.add_argument('--wv', type=float, default=1.0)
 ap.add_argument('--wq', type=float, default=1.0)
 ap.add_argument('--wp', type=float, default=1.0)
 ap.add_argument('--init', default=None)
 ap.add_argument('--seed', type=int, default=1)
 ap.add_argument('--train-splits', default='0,3', help='splits trained on (0 labelled, 3 imitation)')
+ap.add_argument('--eval-train', type=int, default=0, help='also report this many training positions')
+ap.add_argument('--flip', action='store_true', help='mirror files of positions that cannot castle (augmentation)')
 ap.add_argument('--limit', type=int, default=0, help='use only this many training positions')
 a = ap.parse_args()
 
@@ -92,7 +94,9 @@ def losses(bt):
     lq_m = F.binary_cross_entropy_with_logits(m[:, 1], mq, reduction='none') * (~mbc)
     cnt = torch.zeros(nb, device=dev).index_add(0, mb, (~mbc).float())
     lq = (torch.zeros(nb, device=dev).index_add(0, mb, lq_m) / cnt.clamp(min=1)).sum() / (cnt > 0).sum().clamp(min=1)
-    target = torch.where(mbc, torch.where(inbest, 0.0, -1e4), mq / a.temp)
+    # Logit space (win probability saturates: in a won position every move would look alike).
+    lq_t = torch.logit(mq.clamp(1e-4, 1 - 1e-4)) / a.temp
+    target = torch.where(mbc, torch.where(inbest, 0.0, -1e4), lq_t)
     lp = segment_softmax_ce(m[:, 0], target, mb, nb).mean()
     return lv, lq, lp, v, m
 
@@ -145,7 +149,7 @@ for ep in range(a.epochs):
     tot = np.zeros(3)
     nb_ = 0
     for b in batches(train_idx, True):
-        bt = data.batch(torch.from_numpy(b).to(dev))
+        bt = data.batch(torch.from_numpy(b).to(dev), a.flip)
         lv, lq, lp, _, _ = losses(bt)
         loss = a.wv * lv + a.wq * lq + a.wp * lp
         opt.zero_grad(set_to_none=True)
@@ -158,6 +162,8 @@ for ep in range(a.epochs):
         nb_ += 1
     tot /= max(nb_, 1)
     print(f'epoch {ep + 1}: train value {tot[0]:.4f} q {tot[1]:.4f} policy {tot[2]:.4f} ({time.time() - t0:.0f}s, lr {sched.get_last_lr()[0]:.2e})', flush=True)
+    if a.eval_train:
+        evaluate(train_idx[:a.eval_train], 'train subset')
     lp, top1 = evaluate(val_idx, 'val')
     torch.save({'model': net.state_dict(), 'cfg': net.cfg, 'epoch': ep + 1}, a.out + '.last')
     if len(sw):
