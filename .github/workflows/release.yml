@@ -65,7 +65,7 @@ jobs:
         run: |
           # scripts/pgo_build.sh: same search, about 9% more nodes per second.
           mkdir dist
-          if scripts/pgo_build.sh kairos; then
+          if bash scripts/pgo_build.sh kairos; then
             out=target/pgo/${{ matrix.target }}/release
           else
             echo "::warning::profile-guided build failed, building without it"
