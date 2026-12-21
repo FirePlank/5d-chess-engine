@@ -80,12 +80,11 @@ jobs:
         run: |
           chmod +x bins/ktools
           gunzip -c "relabel/${{ needs.setup.outputs.name }}/shard_${{ matrix.shard }}.jsonl.gz" > picks.jsonl
-          ./bins/ktools labelrun picks.jsonl "label_${{ matrix.shard }}.tsv" "${{ needs.setup.outputs.nodes }}" \
-            0 1 "$(nproc)" "${{ needs.setup.outputs.max_seconds }}"
+          LEAF_SECONDS="${{ needs.setup.outputs.max_seconds }}" ./bins/ktools leafgen leaf_${{ matrix.shard }} 100000000 20 60000 8000 picks.jsonl
 
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: label-${{ matrix.shard }}
-          path: label_${{ matrix.shard }}.tsv
+          path: leaf_${{ matrix.shard }}.*
           retention-days: 7

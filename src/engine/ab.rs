@@ -902,6 +902,11 @@ impl KnownCache {
     }
 }
 
+/// Reservoir of positions quiescence evaluated: (position, beta, stand, resolved).
+#[derive(Default)]
+pub struct Leaves { pub cap: usize, pub seen: u64, pub rng: u64, pub got: Vec<(State, i32, i32, i32)> }
+thread_local! { pub static LEAVES: std::cell::RefCell<Leaves> = Default::default(); }
+
 pub struct AlphaBeta {
     /// Static ordering scores of boards' physical moves, by `HcInfo::phys_tag` (see
     /// `PhysStatic`).
@@ -3846,6 +3851,12 @@ impl AlphaBeta {
         }
         if !in_check {
             let stand = self.static_eval(s);
+            LEAVES.with_borrow_mut(|l| if l.cap > 0 {
+                l.seen += 1;
+                l.rng ^= l.rng << 13; l.rng ^= l.rng >> 7; l.rng ^= l.rng << 17;
+                if l.got.len() < l.cap { l.got.push((s.clone(), beta, stand, 0)); }
+                else { let k = (l.rng >> 8) % l.seen; if (k as usize) < l.cap { l.got[k as usize] = (s.clone(), beta, stand, 0); } }
+            });
             if stand >= beta {
                 return stand;
             }

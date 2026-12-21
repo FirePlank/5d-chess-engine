@@ -632,6 +632,8 @@ fn main() {
         "nnuerecs" => nnuerecs(&args[2..], &mut out),
         "nnuerel" => nnuerel(&args[2..], &mut out),
         "labelpick" => labelpick(&args[2..], &mut out),
+        "leafgen" => leafgen(&args[2..], &mut out),
+        "leafprobe" => leafprobe(&args[2..], &mut out),
         "labelrun" => labelrun(&args[2..], &mut out),
         "netcheck" => {
             // Residuals of the first records of a netdata file under a net blob.
@@ -5467,4 +5469,136 @@ mod sampler {
 ".into()
         }
     }
+}
+
+/// `leafprobe games.jsonl n leaves nodes label_nodes`: error of the static evaluation on game
+/// positions (G) and on positions quiescence evaluated in searches from them (L).
+fn leafprobe(args: &[String], out: &mut impl Write) {
+    use kairos::engine::ab::{AlphaBeta, LEAVES};
+    use kairos::engine::{hce, Limits, OptionValue};
+    let text = std::fs::read_to_string(&args[0]).expect("games");
+    let v = |i: usize| args[i].parse::<usize>().unwrap();
+    let (n, leaves, nodes, lab) = (v(1), v(2), v(3), v(4));
+    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let step = (all.len() / n).max(1);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let sink = std::sync::Mutex::new(Vec::<String>::new());
+    std::thread::scope(|sc| for _ in 0..13 {
+        let (all, next, sink) = (&all, &next, &sink);
+        std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
+            loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= n || k * step >= all.len() { break; }
+                let mut st = Vec::new();
+                let _ = replay_game(all[k * step], |s, _, a| st.push((s.clone(), a.to_string())));
+                if st.len() < 6 { continue; }
+                let z = (k as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+                let (root, played) = st[2 + (z >> 20) as usize % (st.len() - 3)].clone();
+                let mut e = AlphaBeta::new();
+                e.set_option("Hash", &OptionValue::Int(16));
+                LEAVES.with_borrow_mut(|l| { *l = Default::default(); l.cap = leaves; l.rng = z | 1; });
+                e.find_best_move(&root, &Limits { nodes: Some(nodes as u64), ..Default::default() }, &stop, &mut |_| {});
+                let got = LEAVES.with_borrow_mut(|l| { l.cap = 0; std::mem::take(&mut l.got) });
+                let rs = e.last_score();
+                let q = !root.has_phantom_check() && is_quiet(&root, &played, &vals);
+                let mut list = vec![('G', root, 0, 0, q)];
+                for (s, b, st, _) in got {
+                    let p = s.get_present();
+                    let (a, z) = s.get_active_range();
+                    let g: i32 = (a..=z).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, s.get_board_size().1, &vals)).sum();
+                    list.push(('L', s, b, st, g <= 0));
+                }
+                for (c, s, beta, _, q) in list {
+                    let mut e = AlphaBeta::new();
+                    e.set_option("Hash", &OptionValue::Int(16));
+                    let (h, nn) = e.eval_parts(&s);
+                    let ev = e.eval_of(&s);
+                    if e.find_best_move(&s, &Limits { nodes: Some(lab as u64), ..Default::default() }, &stop, &mut |_| {}).is_none() { continue; }
+                    let (a, z) = s.get_active_range();
+                    sink.lock().unwrap().push(format!("{c}\t{k}\t{}\t{}\t{beta}\t{ev}\t{}\t{h}\t{}\t{}\t{rs}", z - a + 1, q as u8, nn.unwrap_or(0), e.last_score(), e.last_proven() as u8));
+                }
+            }
+        }).unwrap();
+    });
+    for l in sink.into_inner().unwrap() { writeln!(out, "{l}").unwrap(); }
+}
+
+/// `leafgen out-prefix roots leaves nodes label_nodes games.jsonl...`: `nnuedata` records of quiet
+/// positions quiescence evaluated in searches from game positions, each labelled by its own search.
+/// The records' game number is the root's. Mates are labelled +-20000.
+fn leafgen(args: &[String], out: &mut impl Write) {
+    use kairos::engine::ab::{AlphaBeta, LEAVES};
+    use kairos::engine::{hce, nnue, Limits, OptionValue};
+    let v = |i: usize| args[i].parse::<usize>().unwrap();
+    let (n, leaves, nodes, lab) = (v(1), v(2), v(3), v(4));
+    let mut all: Vec<String> = Vec::new();
+    for f in &args[5..] {
+        all.extend(std::fs::read_to_string(f).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from));
+    }
+    let step = (all.len() / n).max(1);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
+    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4]));
+    let cap: f64 = std::env::var("LEAF_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
+    let t0 = Instant::now();
+    let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
+    std::thread::scope(|sc| for _ in 0..threads.min(13) {
+        let (all, next, sink) = (&all, &next, &sink);
+        std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
+            loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= n || k * step >= all.len() || t0.elapsed().as_secs_f64() > cap { break; }
+                let mut st = Vec::new();
+                let _ = replay_game(&all[k * step], |s, _, _| st.push(s.clone()));
+                if st.len() < 6 { continue; }
+                let z = (k as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+                let root = st[2 + (z >> 20) as usize % (st.len() - 3)].clone();
+                let mut e = AlphaBeta::new();
+                e.set_option("Hash", &OptionValue::Int(16));
+                LEAVES.with_borrow_mut(|l| { *l = Default::default(); l.cap = leaves * 3; l.rng = z | 1; });
+                e.find_best_move(&root, &Limits { nodes: Some(nodes as u64), ..Default::default() }, &stop, &mut |_| {});
+                let got = LEAVES.with_borrow_mut(|l| { l.cap = 0; std::mem::take(&mut l.got) });
+                if e.last_score().abs() > 20000 { continue; }
+                let mut kept = 0;
+                for (s, ..) in got {
+                    if kept >= leaves { break; }
+                    let p = s.get_present();
+                    let (a, z) = s.get_active_range();
+                    let h = s.get_board_size().1;
+                    let g: i32 = (a..=z).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, h, &vals)).sum();
+                    if g > 0 { continue; }
+                    kept += 1;
+                    if e.find_best_move(&s, &Limits { nodes: Some(lab as u64), ..Default::default() }, &stop, &mut |_| {}).is_none() { continue; }
+                    let score = e.last_score().clamp(-20000, 20000) as f32;
+                    let sd = hce::sides(&s);
+                    let dense = nnue::dense(&sd, &s);
+                    let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
+                    let boards: Vec<(u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, fb[..n].to_vec()) }).collect();
+                    let mut o = sink.lock().unwrap();
+                    let (rec, idx, brd, ftr, _, c) = &mut *o;
+                    for x in [score, f32::NAN, k as f32, kept as f32] { rec.write_all(&x.to_le_bytes()).unwrap(); }
+                    for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
+                    idx.write_all(&c[1].to_le_bytes()).unwrap();
+                    idx.write_all(&0u64.to_le_bytes()).unwrap();
+                    for (role, f) in &boards {
+                        brd.write_all(&(c[0] as u32).to_le_bytes()).unwrap();
+                        brd.write_all(&(*role as u16 | (h as u16) << 8).to_le_bytes()).unwrap();
+                        brd.write_all(&(f.len() as u16).to_le_bytes()).unwrap();
+                        brd.write_all(&c[2].to_le_bytes()).unwrap();
+                        for x in f { ftr.write_all(&x.to_le_bytes()).unwrap(); }
+                        c[2] += f.len() as u64;
+                        c[1] += 1;
+                    }
+                    c[0] += 1;
+                }
+            }
+        }).unwrap();
+    });
+    let mut o = sink.into_inner().unwrap();
+    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4] { w.flush().unwrap(); }
+    writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
 }
