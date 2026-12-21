@@ -149,3 +149,19 @@ highest policy logit are never reduced (both root loops). Nothing else.
 Cost: 54 ms per root inference at 75 tokens on one core; abbench NPS pairs on
 data/bench_timeline.g at 60k nodes per position: new/base 0.634 median over 51 pairs (many-
 timeline roots have up to 384 tokens).
+
+SPRT intuition_top5 vs 859b0c9 (mixed.g, 8775 clock TC, 30 shards): **Elo -95.7 +/- 12.5**,
+2580 games, LLR -10.85, H0 accepted at 8 minutes, rejected (games file deleted, Elo <= -30).
+Most of this is cost: 37% fewer nodes plus ~55-60 ms of single-thread network time per root
+search at a fast clock. Protecting five root actions from LMR also spends depth on actions the
+search already orders low.
+
+## Closed (2026-12-21)
+
+The line is closed and nothing is merged to main. Reasons: the network plateaus at 26-28% top-1
+against deep labels whatever the data, size or features, below the 45-50% of a cheap search;
+the one engine use worth testing lost 96 Elo. What is left is the misses signal: on positions
+25k-node search gets wrong, the network's top 5 holds the answer 58% of the time (29/50). A
+cheaper, smaller network used only to order root actions, never to protect, or used offline to pick
+positions for analysis, could reuse it. The code, labels (378k positions) and nets stay on this
+branch (games/int: g1/g3/p4 checkpoints and .bin exports, labels_b1, labels_b2, local1.tsv).
