@@ -483,8 +483,6 @@ struct TtEntry {
     proven: bool,
     /// The search that last wrote it (`TtTable::new_search`), for replacement.
     generation: u8,
-    /// Written by a helper thread (see `AlphaBeta::negamax`'s probe).
-    helper: bool,
     /// The position was searched as a PV node, or its entry said so (Stockfish's ttPv).
     was_pv: bool,
     score: i32,
@@ -527,7 +525,36 @@ struct TtTable {
     spilled: AtomicBool,
     /// Counts searches (`new_search`): stamped on the entries they write.
     generation: std::sync::atomic::AtomicU8,
+    /// With several threads: see `FailLow`.
+    fail_lows: std::sync::OnceLock<Vec<FailLow>>,
+    /// With several threads: the late actions being searched now (`busy_key`). A thread coming to
+    /// one puts it off until its other actions are done, and then takes its result from
+    /// `fail_lows` (after Tom Kerrigan's simplified ABDADA). Else all walk the tree alike.
+    busy: std::sync::OnceLock<Vec<std::sync::atomic::AtomicU64>>,
 }
+
+/// Slots of `TtTable::busy`, log2.
+const BUSY_BITS: u32 = 15;
+
+/// The key of action `act` searched to `depth` from the position `key`.
+fn busy_key(key: u64, act: &MoveSeq, depth: i32) -> u64 {
+    (key ^ Tried::key(act).rotate_left(23) ^ depth as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
+}
+
+/// A fail low another thread may use: a node's that left actions unsearched (the action cap,
+/// pruning; the table proper does not keep those, as one thread's own later visits must not trust
+/// them), or a single action's (`busy_key`). Another thread would leave out the same actions, so
+/// it takes the result instead of repeating the work. Lock-free: `key` is stored xored with
+/// `data`, so a torn entry never matches.
+#[derive(Default)]
+struct FailLow {
+    key: std::sync::atomic::AtomicU64,
+    /// Score, depth, thread and generation, from the lowest bits up (32, 8, 16 and 8 bits).
+    data: std::sync::atomic::AtomicU64,
+}
+
+/// Slots of `TtTable::fail_lows`, log2 (16 MB).
+const FAIL_LOW_BITS: u32 = 20;
 
 // SAFETY: an entry is only accessed by the thread holding its slot's lock.
 unsafe impl Sync for TtTable {}
@@ -551,7 +578,7 @@ impl TtTable {
                 let p = unsafe { std::alloc::alloc_zeroed(layout) as *mut TtSlot };
                 if !p.is_null() {
                     let slots = unsafe { Vec::from_raw_parts(p, n, n) };
-                    return TtTable { slots, spilled: AtomicBool::new(false), generation: std::sync::atomic::AtomicU8::new(0) };
+                    return TtTable { slots, spilled: AtomicBool::new(false), generation: std::sync::atomic::AtomicU8::new(0), fail_lows: std::sync::OnceLock::new(), busy: std::sync::OnceLock::new() };
                 }
                 if n <= TT_BUCKET {
                     std::alloc::handle_alloc_error(layout);
@@ -568,6 +595,54 @@ impl TtTable {
     /// A new search starts: entries written before it count as older when replacing.
     fn new_search(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn share_fail_lows(&self) {
+        self.fail_lows.get_or_init(|| (0..1usize << FAIL_LOW_BITS).map(|_| FailLow::default()).collect());
+        self.busy.get_or_init(|| (0..1usize << BUSY_BITS).map(|_| Default::default()).collect());
+    }
+
+    #[inline]
+    fn is_busy(&self, k: u64) -> bool {
+        self.busy.get().is_some_and(|b| b[(k >> (64 - BUSY_BITS)) as usize].load(Ordering::Relaxed) == k)
+    }
+
+    /// Marks the action `k` as being searched, or (`on` false) as done.
+    #[inline]
+    fn set_busy(&self, k: u64, on: bool) {
+        if let Some(b) = self.busy.get() {
+            let e = &b[(k >> (64 - BUSY_BITS)) as usize];
+            if on {
+                e.store(k, Ordering::Relaxed);
+            } else if e.load(Ordering::Relaxed) == k {
+                e.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The score another thread's capped search of `key` to `depth` or deeper failed low with.
+    #[inline]
+    fn fail_low(&self, key: u64, depth: i32, thread: usize) -> Option<i32> {
+        let e = &self.fail_lows.get()?[(key >> (64 - FAIL_LOW_BITS)) as usize];
+        let d = e.data.load(Ordering::Relaxed);
+        let fresh = (d >> 32) as i8 as i32 >= depth && (d >> 40) as u16 as usize != thread && (d >> 56) as u8 == self.generation.load(Ordering::Relaxed);
+        (fresh && e.key.load(Ordering::Relaxed) ^ d == key).then_some(d as u32 as i32)
+    }
+
+    #[inline]
+    fn store_fail_low(&self, key: u64, depth: i32, score: i32, thread: usize) {
+        if let Some(t) = self.fail_lows.get() {
+            let d = score as u32 as u64 | (depth as u8 as u64) << 32 | (thread as u16 as u64) << 40 | (self.generation.load(Ordering::Relaxed) as u64) << 56;
+            let e = &t[(key >> (64 - FAIL_LOW_BITS)) as usize];
+            e.key.store(key ^ d, Ordering::Relaxed);
+            e.data.store(d, Ordering::Relaxed);
+        }
+    }
+
+    /// The stored score of `key` when it refutes a node searched to `depth` with `beta`.
+    #[inline]
+    fn cutoff(&self, key: u64, depth: i32, beta: i32) -> Option<i32> {
+        self.probe(key, |e| (e.depth as i32 >= depth && matches!(e.bound, Bound::Lower | Bound::Exact) && e.score >= beta && e.score.abs() < MATE - 1000).then_some(e.score)).flatten()
     }
 
     /// The slots of `key`'s bucket.
@@ -611,7 +686,7 @@ impl TtTable {
         dst.assign_seq(action);
     }
 
-    fn store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, helper: bool, was_pv: bool) {
+    fn store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, was_pv: bool) {
         let generation = self.generation.load(Ordering::Relaxed);
         let bucket = self.bucket(key);
         // The slot holding the position if any, else the least valuable: empty first, then the
@@ -646,8 +721,7 @@ impl TtTable {
         let e = unsafe { &mut *slot.entry.get() };
         // The same position keeps a much deeper bound of this search unless this one is exact;
         // it takes the new action, and a kept mate bound loses a ply.
-        // (The main thread's own result replaces a helper's, which it does not trust.)
-        let keep = same && e.key == key && e.generation == generation && bound != Bound::Exact && !proven && depth <= e.depth as i32 - 4 && (helper || !e.helper);
+        let keep = same && e.key == key && e.generation == generation && bound != Bound::Exact && !proven && depth <= e.depth as i32 - 4;
         // A proven mate of the position stays until another proof replaces it: an unproven
         // result, however deep, may only have missed the line.
         let proof_kept = same && e.key == key && e.proven && e.score.abs() >= MATE - 1000 && !proven;
@@ -667,7 +741,6 @@ impl TtTable {
             e.bound = bound;
             e.proven = proven;
             e.generation = generation;
-            e.helper = helper;
             e.was_pv = was_pv;
             e.score = score;
             Self::set_action(&mut e.action, action);
@@ -973,6 +1046,8 @@ pub struct AlphaBeta {
     helper_results: usize,
     /// 0 for the main thread; helpers count from 1.
     thread_id: usize,
+    /// This search runs on several threads, which split the work (see `TtTable::busy`).
+    smp: bool,
     /// A helper publishes its node count here (null for the main thread).
     nodes_out: *const AtomicU64,
     /// Triangular PV table: `pv_rows[ply][..pv_lens[ply]]` is the best line from the node at
@@ -1528,6 +1603,7 @@ impl AlphaBeta {
             helper_nodes: 0,
             helper_results: 0,
             thread_id: 0,
+            smp: false,
             nodes_out: std::ptr::null(),
             pv_rows: vec![Vec::new(); MAX_PLY + 2],
             pv_lens: vec![0; MAX_PLY + 2],
@@ -1643,7 +1719,7 @@ impl AlphaBeta {
         if key == self.excl_key && self.excluded.is_some() {
             return;
         }
-        self.tt.store(key, depth, bound, score, proven, action, self.thread_id != 0, was_pv);
+        self.tt.store(key, depth, bound, score, proven, action, was_pv);
     }
 
     fn check_abort(&mut self) -> bool {
@@ -4151,12 +4227,7 @@ impl AlphaBeta {
             let sc = mate_from_tt(e.score, ply);
             // A proven mate holds at any depth (see `AlphaBeta::proven`).
             let proven_mate = e.proven && sc.abs() >= MATE - 1000;
-            // The main thread cuts on a helper's entry only when it is a proven mate (it still
-            // takes its action): a helper orders actions by its own history, so its action caps
-            // leave out other lines than the main thread's, and its bound in either direction
-            // can hide a mate from the main thread until its own depth passes the helper's.
-            let trusted = !e.helper || self.thread_id != 0 || proven_mate;
-            if !pv && trusted && (e.depth as i32 >= depth || proven_mate) && !(excl_node) {
+            if !pv && (e.depth as i32 >= depth || proven_mate) && !(excl_node) {
                 let cut = match e.bound {
                     Bound::Exact => true,
                     Bound::Lower => sc >= beta,
@@ -4188,6 +4259,12 @@ impl AlphaBeta {
             Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
             None => {}
         }
+        // The depth this node was asked for: the one another thread's visit is asked for too.
+        let asked = depth;
+        if self.smp && !pv && !excl_node && let Some(v) = self.tt.fail_low(key, asked, self.thread_id) && v <= alpha {
+            self.proven = false;
+            return v;
+        }
         // On a PV now or once (Stockfish's ttPv): stored with the node's entry, and its late
         // actions are reduced a ply less (a former PV node is where the best line may return).
         let tt_pv = pv || tt_was_pv;
@@ -4206,6 +4283,7 @@ impl AlphaBeta {
         } else {
             depth
         };
+        let before_iir = depth;
         let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
@@ -4283,7 +4361,10 @@ impl AlphaBeta {
                 if self.aborted {
                     return 0;
                 }
-                if v >= beta {
+                // Near the root, a reduced null probe straight into quiescence
+                // can hide a forcing reply. Let normal search verify the cutoff.
+                let verify = beta < 0 && ply <= 3 && depth < before_iir && depth - 1 - r <= 0;
+                if v >= beta && !verify {
                     // Never a mate score (beta is not one): nothing to prove.
                     self.proven = false;
                     return if v > MATE - 1000 { beta } else { v };
@@ -4385,9 +4466,18 @@ impl AlphaBeta {
             remembered.extend(killers);
         }
         for (k, act) in remembered.into_iter().enumerate() {
+            // Another thread is on it: left to its place among the generated actions.
+            let bkey = if self.smp && searched > 0 && depth >= LMR_MIN_DEPTH { busy_key(key, &act, depth) } else { 0 };
+            if bkey != 0 && self.tt.is_busy(bkey) {
+                board_reply = board_reply.filter(|a| *a != act);
+                continue;
+            }
             self.prev_keys[ply] = remembered_key(s, &act);
             self.note_prior(s, &act, ply, self.prev_keys[ply] != NO_KEY);
             let Some(mark) = Self::make_checked(s, &act) else { continue };
+            if bkey != 0 {
+                self.tt.set_busy(bkey, true);
+            }
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             // The TT action keeps the node's PV status; killers after it are null-window.
             let v = if k == 0 && tt_action.is_some() && !(excl_node && self.excluded.as_ref() == tt_action.as_ref()) {
@@ -4398,6 +4488,9 @@ impl AlphaBeta {
             } else {
                 self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv)
             };
+            if bkey != 0 {
+                self.tt.set_busy(bkey, false);
+            }
             if self.aborted {
                 return 0;
             }
@@ -4573,15 +4666,21 @@ impl AlphaBeta {
         // Lone travels creating a timeline searched by the loop.
         let mut lone_seen: Vec<MoveSeq> = Vec::new();
         let outcome: Option<i32> = 'search: {
-            while !exhausted {
-                if searched + pruned >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
+            // With several threads: actions another one is searching, put off to the end (with
+            // the index each would have had, for its reduction).
+            let mut put_off = Vec::new();
+            while !exhausted || !put_off.is_empty() {
+                let last = exhausted || (searched + pruned + put_off.len() >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best));
+                if last && put_off.is_empty() {
                     capped = true;
                     break;
                 }
                 // (ordering score, action, weak on boards, from the star, moves off the best)
                 let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, i32)> = Vec::with_capacity(BATCH);
-                let size = batch_size;
-                batch_size = (2 * batch_size).min(BATCH);
+                let size = if last { 0 } else { batch_size };
+                if !last {
+                    batch_size = (2 * batch_size).min(BATCH);
+                }
                 while batch.len() < size {
                     if self.check_abort() {
                         break 'search Some(0);
@@ -4645,8 +4744,24 @@ impl AlphaBeta {
                     }
                 }
                 batch.sort_by(|a, b| b.0.cmp(&a.0));
-                for (sc, act, weak, in_star, off, cpart, sloss) in batch {
-                    if searched + pruned >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
+                let split = self.smp && depth >= LMR_MIN_DEPTH;
+                let queue: Vec<_> = if last { std::mem::take(&mut put_off) } else { batch.into_iter().map(|b| (None, b)).collect() };
+                for (index, item) in queue {
+                    let bkey = if split && searched > 0 { busy_key(key, &item.1, depth) } else { 0 };
+                    let index = index.unwrap_or(searched + put_off.len());
+                    if bkey != 0 {
+                        // Another thread refuted this node meanwhile.
+                        if !pv && !excl_node && let Some(v) = self.tt.cutoff(key, depth, beta) {
+                            self.proven = false;
+                            break 'search Some(v);
+                        }
+                        if !last && self.tt.is_busy(bkey) {
+                            put_off.push((Some(index), item));
+                            continue;
+                        }
+                    }
+                    let (sc, act, weak, in_star, off, cpart, sloss) = item;
+                    if searched + pruned + if last { 0 } else { put_off.len() } >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         capped = true;
                         break;
@@ -4686,6 +4801,20 @@ impl AlphaBeta {
                         }
                         seen
                     };
+                    // Another thread searched this action to this depth, and it failed low.
+                    if bkey != 0 && let Some(v) = self.tt.fail_low(bkey, depth, self.thread_id) && v <= alpha {
+                        if in_star {
+                            singles.extend(off.iter().map(|&c| (c, v)));
+                        }
+                        searched += 1;
+                        all_proven = false;
+                        if v > best {
+                            best = v;
+                            best_proven = false;
+                            best_action = act;
+                        }
+                        continue;
+                    }
                     self.prev_keys[ply] = action_key(s, &act);
                     self.note_prior(s, &act, ply, true);
                     // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
@@ -4718,16 +4847,16 @@ impl AlphaBeta {
                     // refuted (see `cutoff_cnt`): at 2+ boards these are the largest class of
                     // late actions searched at full depth.
                     let refuted = self.cutoff_cnt[ply + 1] > 2;
-                    if !threat && depth >= LMR_MIN_DEPTH && searched >= LMR_MIN_INDEX && (reducible || refuted || bad_capture) {
+                    if !threat && depth >= LMR_MIN_DEPTH && index >= LMR_MIN_INDEX && (reducible || refuted || bad_capture) {
                         let ic = self.in_check(s);
                         child_check = Some(ic);
                         if !reducible {
                             if !ic && !pv {
                                 // A bad capture set: the late-move formula, as a quiet action's.
-                                r = if bad_capture { lmr(depth, searched) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
+                                r = if bad_capture { lmr(depth, index) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
                             }
                         } else if !ic || check_variant {
-                            r = lmr(depth, searched) - tt_pv as i32;
+                            r = lmr(depth, index) - tt_pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
@@ -4755,12 +4884,12 @@ impl AlphaBeta {
                             r += (quiet && big_threat && !escape) as i32;
                             // (To a quiescence search only where the formula alone reaches the
                             // whole depth, as at the root.)
-                            let deep = lmr(depth, searched) - 1 >= depth - 1;
+                            let deep = lmr(depth, index) - 1 >= depth - 1;
                             r = r.clamp(0, if deep { depth - 1 } else { depth - 2 });
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
-                    if weak && !pressure && !threat && reducible && searched >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                    if weak && !pressure && !threat && reducible && index >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         pruned += 1;
                         skipped = true;
@@ -4770,7 +4899,7 @@ impl AlphaBeta {
                     // margin growing with its reduced depth (squared), giving no check, is not
                     // searched; the margin grows with depth, so it converges.
                     if quiet && !pv && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
-                        let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
                     } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
@@ -4784,7 +4913,7 @@ impl AlphaBeta {
                     // still bounds it.
                     if let Some(e) = fut_eval
                         && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) {
-                        let lmr_d = (depth - 1 - lmr(depth, searched) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3;
                         if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                             s.unmake(mark);
@@ -4798,6 +4927,9 @@ impl AlphaBeta {
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     self.known_check = child_check;
                     self.parent_stat[ply + 1] = stat;
+                    if bkey != 0 {
+                        self.tt.set_busy(bkey, true);
+                    }
                     if searched == 0 {
                         v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
                     } else {
@@ -4814,6 +4946,12 @@ impl AlphaBeta {
                         }
                     }
                     self.parent_stat[ply + 1] = 0;
+                    if bkey != 0 {
+                        self.tt.set_busy(bkey, false);
+                        if !self.aborted && v <= alpha && v.abs() < MATE - 1000 {
+                            self.tt.store_fail_low(bkey, depth, v, self.thread_id);
+                        }
+                    }
                     s.unmake(mark);
                     if self.aborted {
                         break 'search Some(0);
@@ -5046,6 +5184,8 @@ impl AlphaBeta {
             // iteration reduces it a ply less (the refuted parent's line may come through it).
             let inherit = bound == Bound::Upper && ply > 0 && self.pv_flag.get(ply - 1).copied().unwrap_or(false);
             self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv || inherit);
+        } else if self.smp && !pv && !excl_node && best.abs() < MATE - 1000 {
+            self.tt.store_fail_low(key, asked, best, self.thread_id);
         }
         self.proven = proven;
         best
@@ -5454,6 +5594,7 @@ impl Helper {
                 let no_tt = Arc::new(TtTable::with_len(1));
                 let mut e = AlphaBeta::with_tt(no_tt.clone());
                 e.thread_id = thread_id;
+                e.smp = true;
                 while let Ok(msg) = rx.recv() {
                     // The job was built by the main thread, maybe in memory it just grew.
                     crate::misc::shared_memory::sync();
@@ -5976,7 +6117,8 @@ impl AlphaBeta {
         // (many timelines: the next legal action, mate probes); `check_abort` then sees it.
         // SAFETY: the stop flag outlives the search (see `begin_search`).
         let _bounded = self.node_limit.map(|_| interrupt_bounded(unsafe { &*self.stop_ptr }, self.deadline, NODE_GAP_STEPS));
-        if self.threads <= 1 {
+        self.smp = self.threads > 1;
+        if !self.smp {
             let r = self.iterate(root, roots, roots_complete, max_depth, start, plan, info, &[], resumed_depth, resume);
             self.last_score = r.score;
             self.last_proven = r.proven;
@@ -5991,6 +6133,7 @@ impl AlphaBeta {
                 None => break,
             }
         }
+        self.tt.share_fail_lows();
         let counters: Arc<Vec<NodeCounter>> = Arc::new((0..self.helpers.len()).map(|_| NodeCounter::default()).collect());
         let helper_stop = Arc::new(AtomicBool::new(false));
         let (done, results_rx) = std::sync::mpsc::channel();
@@ -6101,15 +6244,12 @@ impl AlphaBeta {
         if main {
             self.prev_root_check = root_check;
         }
-        // Lazy SMP: odd helpers skip depth 1 and run a depth ahead, so the threads diverge
-        // and fill the table at a spread of depths instead of re-walking the same iteration.
-        let ahead = self.thread_id % 2 == 1;
-        let first = if ahead { 2.min(max_depth) } else { 1 }.max((resumed_depth + 1).min(max_depth));
+        let first = (resumed_depth + 1).min(max_depth).max(1);
         // The optional-board root actions were added (see below).
         let mut root_widened = false;
         let mut base_depth = first;
         while base_depth <= max_depth {
-            let depth = if ahead { (base_depth + 1).min(max_depth) } else { base_depth };
+            let depth = base_depth;
             let prev_best = best.clone();
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
@@ -6151,7 +6291,28 @@ impl AlphaBeta {
                     let mut checks_seen: Vec<&[FullMove]> = Vec::new();
                     let root_checks = self.root_checks.clone();
                     let (iter_nodes0, mut best_nodes) = (self.nodes, 0u64);
-                    for (k, (_, act)) in roots.iter().enumerate() {
+                    let root_key = work.hash();
+                    let mut fresh = roots.len();
+                    let mut queue: std::collections::VecDeque<usize> = (0..roots.len()).collect();
+                    while let Some(k) = queue.pop_front() {
+                        let act = &roots[k].1;
+                        let bkey = if k > 0 && self.smp { busy_key(root_key, act, depth) } else { 0 };
+                        if fresh > 0 {
+                            fresh -= 1;
+                            if bkey != 0 && !queue.is_empty() && self.tt.is_busy(bkey) {
+                                queue.push_back(k);
+                                continue;
+                            }
+                        }
+                        if bkey != 0 && let Some(v) = self.tt.fail_low(bkey, depth, self.thread_id) && v <= alpha {
+                            if scores.len() <= k {
+                                scores.resize(k + 1, -INF);
+                            }
+                            scores[k] = v;
+                            all_proven = false;
+                            top = top.max(v);
+                            continue;
+                        }
                         let act_nodes0 = self.nodes;
                         self.prev_keys[0] = action_key(&work, act);
                         self.prior_quiet[0].clear();
@@ -6159,6 +6320,9 @@ impl AlphaBeta {
                         let child_depth = self.root_child_depth(&work, act, depth);
                         // A late action that beat the best at full depth with a null window.
                         let mut nw_high = false;
+                        if bkey != 0 {
+                            self.tt.set_busy(bkey, true);
+                        }
                         let v = if k == 0 {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
@@ -6190,6 +6354,12 @@ impl AlphaBeta {
                             }
                             v
                         };
+                        if bkey != 0 {
+                            self.tt.set_busy(bkey, false);
+                            if !self.aborted && v <= alpha && v.abs() < MATE - 1000 {
+                                self.tt.store_fail_low(bkey, depth, v, self.thread_id);
+                            }
+                        }
                         work.unmake(mark);
                         if self.aborted {
                             // Its full-window search ran out of time: it still beat the best at
@@ -6200,7 +6370,10 @@ impl AlphaBeta {
                             }
                             break;
                         }
-                        scores.push(v);
+                        if scores.len() <= k {
+                            scores.resize(k + 1, -INF);
+                        }
+                        scores[k] = v;
                         all_proven &= self.proven;
                         top = top.max(v);
                         if v > alpha {
@@ -6247,12 +6420,22 @@ impl AlphaBeta {
             }
             // Every root action searched loses to a mate, or the best wins only by a mate in 3
             // or more: the actions on boards the side to move need not play are added (once,
-            // searched first) and the depth is searched again (they may mate sooner or save).
+            // searched early) and the depth is searched again (they may mate sooner or save).
             if !self.aborted && !root_widened && iter_best.as_ref().is_some_and(|b| b.0 < -MATE + 1000 || (b.0 > MATE - 1000 && b.0 <= MATE - 5)) {
                 root_widened = true;
                 let extra = self.root_widen(root, &roots);
                 if !extra.is_empty() {
-                    roots.splice(0..0, extra);
+                    // Preserve the winning candidate ahead of the optional actions.
+                    // On a losing mate, keep searching the new defenses first.
+                    let mut at = 0;
+                    if let Some((score, act, _)) = iter_best.as_ref()
+                        && *score > MATE - 1000
+                        && let Some(i) = roots.iter().position(|r| &r.1 == act)
+                    {
+                        roots[..=i].rotate_right(1);
+                        at = 1;
+                    }
+                    roots.splice(at..at, extra);
                     continue;
                 }
             }
