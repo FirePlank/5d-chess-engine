@@ -78,6 +78,8 @@ const QCAP: usize = 3;
 const QCAP_LAST: usize = 2;
 /// Slots of `AlphaBeta::gain_memo`, log2.
 const GAIN_MEMO_BITS: u32 = 12;
+/// Slots of `AlphaBeta::mated_memo`, log2.
+const MATED_MEMO_BITS: u32 = 14;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
 /// travel): actions looked at in node order, and searched.
 const QT_GEN: usize = 8;
@@ -908,6 +910,9 @@ pub struct AlphaBeta {
     /// `local::capture_gain` of recently seen boards, by their `board_key` (direct-mapped; a
     /// hit is a full key match).
     gain_memo: Vec<(u64, i32)>,
+    /// Positions in check with no legal action, proven by the evasion search (the proof is
+    /// the same every time: they are mated again without building the evasions).
+    mated_memo: Vec<u64>,
     /// The board NNUE that replaces the handcrafted evaluation at full strength (`EvalFile`),
     /// and its board embeddings.
     nnue: Option<Arc<super::nnue::Model>>,
@@ -1494,6 +1499,7 @@ impl AlphaBeta {
             known_check: None,
             known: KnownCache::new(),
             gain_memo: vec![(0, 0); 1 << GAIN_MEMO_BITS],
+            mated_memo: vec![0; 1 << MATED_MEMO_BITS],
             nnue: super::nnue::embedded(),
             nnue_cache: Box::default(),
             nnue_blend: 75,
@@ -3819,6 +3825,13 @@ impl AlphaBeta {
             }
             return resolved;
         }
+        // A position already proven mated (`mated_memo`).
+        let mkey = s.hash() | 1;
+        let mslot = (mkey >> (64 - MATED_MEMO_BITS)) as usize;
+        if self.mated_memo[mslot] == mkey {
+            self.proven = true;
+            return -(MATE - ply as i32);
+        }
         // In check: the evasion that failed high here last first, before building the rest.
         let mut best = -INF;
         let mut any = false;
@@ -4029,6 +4042,7 @@ impl AlphaBeta {
         }
         if !any {
             // Only reached in check: mated.
+            self.mated_memo[mslot] = mkey;
             self.proven = true;
             return -(MATE - ply as i32);
         }
