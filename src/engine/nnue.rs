@@ -623,25 +623,29 @@ impl Model {
 pub struct Cache {
     acc: usize,
     emb: usize,
-    keys: Vec<(Board, i32)>,
-    /// Bit 0: in use; bits 1, 2: embedding for white, black to move computed.
-    flags: Vec<u8>,
+    /// Words per slot of `slots`.
+    stride: usize,
+    /// Per slot, together so a hit reads one stretch of memory: a word with the board height
+    /// (low half) and flags (bit 32: in use; bits 33, 34: embedding for white, black to move
+    /// computed), the board's `raw_bbs`, then the two embeddings (`emb` bytes each).
+    slots: Vec<u64>,
     accs: Vec<i16>,
-    embs: Vec<u8>,
     /// Scratch for a position's relation features.
     rel: Vec<u16>,
 }
 
 impl Cache {
     const BITS: u32 = 13;
+    const USED: u64 = 1 << 32;
 
     pub fn new() -> Cache {
-        Cache { acc: 0, emb: 0, keys: Vec::new(), flags: Vec::new(), accs: Vec::new(), embs: Vec::new(), rel: Vec::with_capacity(MAX_RELATIONS) }
+        Cache { acc: 0, emb: 0, stride: 0, slots: Vec::new(), accs: Vec::new(), rel: Vec::with_capacity(MAX_RELATIONS) }
     }
 
     /// Forget every entry (another model, or a new one).
     pub fn clear(&mut self) {
-        self.flags.iter_mut().for_each(|f| *f = 0);
+        let w = self.stride;
+        self.slots.iter_mut().step_by(w.max(1)).for_each(|f| *f = 0);
     }
 
     /// The slot of the board at (`l`, `t`, `c`) of `s`: from the board key the multiverse keeps
@@ -651,21 +655,35 @@ impl Cache {
         (s.multiverse().key_of(l, t, c).wrapping_mul(0x9e3779b97f4a7c15) >> (64 - Self::BITS)) as usize
     }
 
+    /// Whether slot `i` holds board `b` of height `h`, and its meta word.
+    #[inline]
+    fn holds(&self, i: usize, b: &Board, h: i32) -> (bool, u64) {
+        let e = &self.slots[i * self.stride..i * self.stride + 13];
+        let meta = e[0];
+        let mut diff = 0;
+        for (x, y) in e[1..13].iter().zip(b.raw_bbs()) {
+            diff |= x ^ y;
+        }
+        (meta & Self::USED != 0 && meta as u32 == h as u32 && diff == 0, meta)
+    }
+
     /// The embedding of latest board `bi` of `s` (boards of height `h`) for side to move `stm`.
     fn embedding(&mut self, m: &Model, s: &State, bi: &BoardInput, h: i32, stm: bool) -> &[u8] {
         let b = bi.board;
         let n = 1usize << Self::BITS;
         if (self.acc, self.emb) != (m.acc, m.emb) {
             (self.acc, self.emb) = (m.acc, m.emb);
-            self.keys = vec![(Board::default(), 0); n];
-            self.flags = vec![0; n];
+            self.stride = 13 + 2 * m.emb.div_ceil(8);
+            self.slots = vec![0; n * self.stride];
             self.accs = vec![0; n * 2 * m.acc];
-            self.embs = vec![0; n * 2 * m.emb];
         }
         let i = Self::slot(s, bi.l, bi.t, bi.c);
-        let bit = 2u8 << stm as u8;
-        let hit = self.flags[i] & 1 != 0 && self.keys[i] == (*b, h);
-        if !hit || self.flags[i] & bit == 0 {
+        let bit = 2u64 << (32 + stm as u32);
+        let (hit, meta) = self.holds(i, b, h);
+        // Embedding bytes of slot `i` for side to move `stm`.
+        let (w, emb) = (self.stride, m.emb);
+        let at = i * w * 8 + 13 * 8 + stm as usize * emb;
+        if !hit || meta & bit == 0 {
             let _prof = crate::misc::prof::scope(21);
             if !hit {
                 let _ft = crate::misc::prof::scope(24);
@@ -679,7 +697,7 @@ impl Cache {
                     (t, c) = if c { (t, false) } else { (t - 1, true) };
                     let Some(p) = s.get_board_ptr(bi.l, t, c) else { break };
                     let j = Self::slot(s, bi.l, t, c);
-                    if self.flags[j] & 1 != 0 && self.keys[j] == (*p, h) {
+                    if self.holds(j, p, h).0 {
                         from = Some((p, j));
                         break;
                     }
@@ -692,15 +710,30 @@ impl Cache {
                     None => m.refresh_board(b, h, acc),
                 }
                 self.accs[i * 2 * m.acc..(i + 1) * 2 * m.acc].copy_from_slice(acc);
-                self.keys[i] = (*b, h);
-                self.flags[i] = 1;
+                let e = &mut self.slots[i * w..i * w + 13];
+                e[0] = Self::USED | h as u32 as u64;
+                e[1..13].copy_from_slice(&b.raw_bbs());
             }
-            let (accs, embs) = (&self.accs[i * 2 * m.acc..(i + 1) * 2 * m.acc], &mut self.embs[(2 * i + stm as usize) * m.emb..(2 * i + stm as usize + 1) * m.emb]);
+            let accs = &self.accs[i * 2 * m.acc..(i + 1) * 2 * m.acc];
+            let mut out = [0u8; MAX_EMB];
             let _l2 = crate::misc::prof::scope(25);
-            m.embed(accs, stm, embs);
-            self.flags[i] |= bit;
+            m.embed(accs, stm, &mut out[..emb]);
+            self.bytes_mut()[at..at + emb].copy_from_slice(&out[..emb]);
+            self.slots[i * w] |= bit;
         }
-        &self.embs[(2 * i + stm as usize) * m.emb..(2 * i + stm as usize + 1) * m.emb]
+        &self.bytes()[at..at + emb]
+    }
+
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: u64s viewed as their bytes (any bit pattern is a valid u8).
+        unsafe { std::slice::from_raw_parts(self.slots.as_ptr() as *const u8, self.slots.len() * 8) }
+    }
+
+    #[inline]
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as `bytes`, exclusively borrowed.
+        unsafe { std::slice::from_raw_parts_mut(self.slots.as_mut_ptr() as *mut u8, self.slots.len() * 8) }
     }
 }
 
@@ -772,11 +805,17 @@ mod kernels {
             let e = sum.len();
             let ones = _mm256_set1_epi16(1);
             let mut acc = [_mm256_setzero_si256(); N];
+            // The non-zero groups first, without branching on each (zeros come and go
+            // unpredictably), then only those in order.
+            let mut nz = [0u16; 2 * super::MAX_ACC / 4];
+            let mut n = 0;
             for (c, x) in a.chunks_exact(4).enumerate() {
-                let v = u32::from_le_bytes([x[0], x[1], x[2], x[3]]);
-                if v == 0 {
-                    continue;
-                }
+                *nz.get_unchecked_mut(n) = c as u16;
+                n += (u32::from_le_bytes([x[0], x[1], x[2], x[3]]) != 0) as usize;
+            }
+            for &c in &nz[..n] {
+                let c = c as usize;
+                let v = (a.as_ptr().add(4 * c) as *const u32).read_unaligned();
                 let xv = _mm256_set1_epi32(v as i32);
                 let g = w.as_ptr().add(c * e * 4) as *const __m256i;
                 for k in 0..N {
@@ -848,11 +887,16 @@ mod kernels {
             use std::arch::x86_64::*;
             let h = sum.len();
             let mut acc = [_mm256_setzero_si256(); N];
+            // The non-zero pairs first, without branching on each, then only those in order.
+            let mut nz = [0u16; super::MAX_INPUTS / 2];
+            let mut n = 0;
             for (p, v) in x.chunks_exact(2).enumerate() {
-                let both = (v[0] as u16 as u32) | (v[1] as u16 as u32) << 16;
-                if both == 0 {
-                    continue;
-                }
+                *nz.get_unchecked_mut(n) = p as u16;
+                n += (v[0] | v[1] != 0) as usize;
+            }
+            for &p in &nz[..n] {
+                let p = p as usize;
+                let both = (x.as_ptr().add(2 * p) as *const u32).read_unaligned();
                 let xv = _mm256_set1_epi32(both as i32);
                 let g = w.as_ptr().add(p * h * 2) as *const __m256i;
                 for k in 0..N {

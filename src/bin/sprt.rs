@@ -708,6 +708,8 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
         pv_played: prog.pv_played.clone(),
         crash: None,
     };
+    // `State::repetition_key` of the game's positions, newest first (`web::tree::loops_of`).
+    let mut keys: Vec<u64> = Vec::new();
     loop {
         let player = s.get_present().1;
         // 0 = NEW, 1 = BASE
@@ -723,6 +725,12 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
                 _ => (GameResult::Draw, "stalemate"),
             };
             return Ok(finish(r.0, r.1.into(), prog));
+        }
+        // Seven times round an unbroken loop (the site's rule, docs/repetition_rule.md; mate and
+        // stalemate come first): a draw.
+        keys.insert(0, s.repetition_key());
+        if kairos::web::tree::loops_of(&keys) >= kairos::web::tree::REPETITION_DRAW {
+            return Ok(finish(GameResult::Draw, "repetition".into(), prog));
         }
         if prog.actions >= cfg.max_actions {
             return Ok(finish(GameResult::Draw, "action limit".into(), prog));

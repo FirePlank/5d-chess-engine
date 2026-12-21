@@ -625,6 +625,7 @@ fn main() {
         "xthreat" => xthreat(&args[2..], &mut out),
         "blendfit" => blendfit(&args[2..], &mut out),
         "corrbias" => corrbias(&args[2..], &mut out),
+        "reachaudit" => reachaudit(&args[2..], &mut out),
         "corrsim" => corrsim(&args[2..], &mut out),
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
@@ -1289,6 +1290,47 @@ fn main() {
             }
             let opts = PgnOptions { short: false, mate: false };
             writeln!(out, "{}", write_5dpgn_opts(&[], &setup, &actions, opts)).unwrap();
+        }
+        "g2pgn" => {
+            // g2pgn <games.jsonl> [reason]: 5D PGN of the sprt referee's games (those that ended
+            // for `reason`, e.g. repetition), one per game, headed by its number and result.
+            use kairos::web::json::Json;
+            use kairos::web::tree::{parse_lan_moves, Game};
+            let want = args.get(3).cloned();
+            let text = std::fs::read_to_string(&args[2]).expect("games file");
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let j = Json::parse(line).expect("game json");
+                let reason = j.get("reason").str().unwrap_or("").to_string();
+                if want.as_deref().is_some_and(|w| w != reason) {
+                    continue;
+                }
+                let pos = j.get("position").str().expect("position");
+                let mut g = Game::new(pos).expect("start position");
+                let mut node = 0;
+                for act in j.get("moves").str().unwrap_or("").split("submit").map(str::trim).filter(|a| !a.is_empty()) {
+                    node = g.add_child(node, &parse_lan_moves(act).expect("action")).expect("legal action");
+                }
+                let mut path = vec![node];
+                while let Some(p) = g.nodes[*path.last().unwrap()].parent {
+                    path.push(p);
+                }
+                path.reverse();
+                let actions: Vec<_> = path.windows(2).map(|w| kairos::core::action::Action::from_vector(&g.nodes[w[1]].moves, &g.nodes[w[0]].state)).collect();
+                let setup = kairos::web::record::setup_of_state(&g.nodes[0].state);
+                let score = j.get("score").num().unwrap_or(0.0);
+                let new_white = j.get("new_first").bool().unwrap_or(true);
+                let white = if new_white { "new" } else { "base" };
+                let black = if new_white { "base" } else { "new" };
+                let headers = vec![
+                    ("Game".to_string(), format!("{}", j.get("game").num().unwrap_or(0.0))),
+                    ("White".to_string(), white.to_string()),
+                    ("Black".to_string(), black.to_string()),
+                    ("Termination".to_string(), reason.clone()),
+                    ("NewScore".to_string(), format!("{score}")),
+                ];
+                let opts = kairos::web::pgn::PgnOptions { short: false, mate: false };
+                writeln!(out, "{}\n", kairos::web::pgn::write_5dpgn_opts(&headers, &setup, &actions, opts)).ok();
+            }
         }
         "pgn2g" => {
             // pgn2g [all] <file.5dpgn>... : the "G" line of each game's main-line end ("all":
@@ -2742,6 +2784,8 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 /// NNUE_TEACHER_SIDE=new|old (teacher games, `sprt --tc-new`): only that engine's positions keep
 /// their search score; the other side's become result-only (NaN score), as its shallower search
 /// is the eval being corrected.
+/// NNUE_EVERY=n keeps every n-th position that passes the filters (offset by game), for more
+/// games in the same number of records.
 /// NNUE_LABELS=file (`labelrun` output, for the same games file): only the relabelled positions,
 /// with their new scores (or, with NNUE_LABELS_KEEP=1, their old ones, for comparison).
 fn nnuedata(args: &[String], out: &mut impl Write) {
@@ -2766,6 +2810,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     let keep_teacher = std::env::var_os("NNUE_LABELS_KEEP").is_some();
     let quiet = std::env::var_os("NNUE_QUIET").is_some();
     let threats = std::env::var_os("NNUE_THREATS").is_some();
+    let every: usize = std::env::var("NNUE_EVERY").ok().map(|v| v.parse().expect("NNUE_EVERY")).unwrap_or(1).max(1);
     // Some(true): NEW is the teacher; Some(false): BASE is.
     let teacher_new: Option<bool> = std::env::var("NNUE_TEACHER_SIDE").ok().map(|v| match v.as_str() {
         "new" => true,
@@ -2806,6 +2851,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     g += threads;
                     let mut samples: Vec<(Sample, bool)> = Vec::new();
                     let mut ply = 0;
+                    // Positions past the filters so far (NNUE_EVERY keeps every n-th).
+                    let mut kept = 0usize;
                     // The side to move at the first engine action (the opening's end).
                     let mut first_stm: Option<bool> = None;
                     let Some(white) = replay_game(line, |s, t, played| {
@@ -2815,6 +2862,10 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                             return;
                         }
                         if quiet && !is_quiet(s, played, local_vals) {
+                            return;
+                        }
+                        kept += 1;
+                        if (kept + game) % every != 0 {
                             return;
                         }
                         let relabelled = match labels {
@@ -3334,20 +3385,26 @@ fn netdata(args: &[String], out: &mut impl Write) {
     let no_check = std::env::var_os("NETDATA_NO_CHECK").is_some();
     let fen_path = std::env::var("NETDATA_FEN").ok();
     let want_fen = fen_path.is_some();
+    // NETDATA_NN=<path>: the NNUE evaluation of every record (f32, side to move, NaN without a
+    // network) as a sidecar, for training the residual on the blended evaluation.
+    let nn_path = std::env::var("NETDATA_NN").ok();
+    let want_nn = nn_path.is_some();
     // Base score: the evaluation the search uses (the tuned feature HCE).
     let ep = tuned_weights();
-    let chunks: Vec<(Vec<f32>, Vec<String>)> = std::thread::scope(|sc| {
+    let chunks: Vec<(Vec<f32>, Vec<String>, Vec<f32>)> = std::thread::scope(|sc| {
         let hs: Vec<_> = (0..threads)
             .map(|tid| {
                 let (lines, ep) = (&lines, &ep);
                 sc.spawn(move || {
                     let mut rec: Vec<f32> = Vec::new();
                     let mut fens: Vec<String> = Vec::new();
+                    let mut nns: Vec<f32> = Vec::new();
+                    let mut eng = want_nn.then(kairos::engine::ab::AlphaBeta::new);
                     let mut g = tid;
                     while g < lines.len() {
                         let line = &lines[g];
                         g += threads;
-                        let mut pending: Vec<(String, Vec<f32>, bool)> = Vec::new();
+                        let mut pending: Vec<(String, Vec<f32>, bool, f32)> = Vec::new();
                         let Some(white) = replay_game(line, |s, t, _| {
                             if no_check && s.has_phantom_check() {
                                 return;
@@ -3368,20 +3425,27 @@ fn netdata(args: &[String], out: &mut impl Write) {
                                     fen = format!("{}|{}", s.board(lo, t, c).get_fen(true), if c { "b" } else { "w" });
                                 }
                             }
-                            pending.push((fen, r, s.get_present().1));
+                            let nn = match eng.as_mut() {
+                                Some(e) => e.eval_parts(s).1.map_or(f32::NAN, |v| v as f32),
+                                None => f32::NAN,
+                            };
+                            pending.push((fen, r, s.get_present().1, nn));
                         }) else {
                             continue;
                         };
-                        for (fen, mut r, stm_black) in pending {
+                        for (fen, mut r, stm_black, nn) in pending {
                             r.push(if stm_black { 1.0 - white } else { white });
                             r.push(g as f32 - threads as f32);
                             rec.extend(r);
                             if want_fen {
                                 fens.push(fen);
                             }
+                            if want_nn {
+                                nns.push(nn);
+                            }
                         }
                     }
-                    (rec, fens)
+                    (rec, fens, nns)
                 })
             })
             .collect();
@@ -3389,7 +3453,7 @@ fn netdata(args: &[String], out: &mut impl Write) {
     });
     let mut bytes: Vec<u8> = Vec::new();
     let mut n = 0usize;
-    for (c, _) in &chunks {
+    for (c, _, _) in &chunks {
         n += c.len() / (NI + 4);
         for v in c {
             bytes.extend_from_slice(&v.to_le_bytes());
@@ -3398,13 +3462,17 @@ fn netdata(args: &[String], out: &mut impl Write) {
     std::fs::write(out_path, &bytes).expect("write records");
     if let Some(p) = &fen_path {
         let mut text = String::new();
-        for (_, f) in &chunks {
+        for (_, f, _) in &chunks {
             for line in f {
                 text.push_str(line);
                 text.push('\n');
             }
         }
         std::fs::write(p, text).expect("write fens");
+    }
+    if let Some(p) = &nn_path {
+        let v: Vec<u8> = chunks.iter().flat_map(|(_, _, nn)| nn.iter().flat_map(|x| x.to_le_bytes())).collect();
+        std::fs::write(p, v).expect("write nnue sidecar");
     }
     writeln!(out, "{} records ({} inputs + 4) from {} games -> {}", n, NI, lines.len(), out_path).unwrap();
 }
@@ -4732,6 +4800,141 @@ fn matescan(args: &[String], out: &mut impl Write) {
 /// ply, as `nnuedata` reads them), the deep score, the engine's static evaluation (blend as in
 /// play) and the correction-history keys of the corrhist5d patch with readable 5D features, as
 /// TSV, to measure which keys explain the static evaluation's error.
+/// `reachaudit <games.jsonl> <labels.tsv|-> <nodes> <stride> [plies]`: where a deep search's
+/// line sits in the interior ordering. For every `stride`-th labelled position (with `-`: every
+/// `stride`-th position from the 10th ply on), a `nodes` search gives the principal variation;
+/// for each of its first `plies` actions (default 3) prints the position's id, the ply down the
+/// PV, the action's rank in `node_order` without optional boards, as interior nodes enumerate
+/// (-1: not among the first 6000), its rank with them (`full`), the boards the side to move
+/// must play, and the action's kind.
+fn reachaudit(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::apply_uci_moves;
+    use kairos::engine::Limits;
+    let lines: Vec<String> = std::fs::read_to_string(&args[0]).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    let labels: Option<std::collections::HashSet<(usize, usize)>> = (args[1] != "-").then(|| {
+        std::fs::read_to_string(&args[1]).expect("labels").lines().filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let score: i32 = f.get(2)?.parse().ok()?;
+            (f.get(4) != Some(&"1") && score.abs() < 20000).then_some((f[0].parse().ok()?, f[1].parse().ok()?))
+        }).collect()
+    });
+    let nodes: u64 = args[2].parse().expect("nodes");
+    let stride: usize = args[3].parse().expect("stride");
+    let plies: usize = args.get(4).and_then(|x| x.parse().ok()).unwrap_or(3);
+    let mut pos: Vec<(String, State)> = Vec::new();
+    let mut k = 0usize;
+    for (game, line) in lines.iter().enumerate() {
+        let mut ply = 0;
+        let _ = replay_game(line, |s, _, _| {
+            ply += 1;
+            let take = match &labels {
+                Some(l) => l.contains(&(game, ply)),
+                None => ply >= 10,
+            };
+            // RA_MULTI=1: only positions with two or more boards to play.
+            let multi_only = std::env::var_os("RA_MULTI").is_some();
+            let (amin, amax) = s.get_active_range();
+            let mand = (amin..=amax).filter(|&l| s.get_timeline_end(l) == s.get_present()).count();
+            if take && !s.has_phantom_check() && (!multi_only || mand >= 2) {
+                if k % stride == 0 {
+                    pos.push((format!("{game}:{ply}"), s.clone()));
+                }
+                k += 1;
+            }
+        });
+    }
+    eprintln!("{} positions", pos.len());
+    let key = |a: &[String]| { let mut v = a.to_vec(); v.sort(); v.join(" ") };
+    let threads = 14;
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::scope(|sc| {
+        for tid in 0..threads {
+            let (pos, tx) = (&pos, tx.clone());
+            sc.spawn(move || {
+                let mut i = tid;
+                while i < pos.len() {
+                    let (id, root) = &pos[i];
+                    i += threads;
+                    let mut e = kairos::engine::ab::AlphaBeta::new();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    let mut last = String::new();
+                    e.find_best_move(root, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |m| if m.contains(" pv ") && !m.contains("bound") { last = m });
+                    let Some(pv) = last.split(" pv ").nth(1) else { continue };
+                    let acts: Vec<Vec<String>> = pv.split("submit").map(|a| a.split_whitespace().map(String::from).collect::<Vec<_>>()).filter(|a: &Vec<String>| !a.is_empty()).collect();
+                    let mut s = root.clone();
+                    let mut text = String::new();
+                    for (d, act) in acts.iter().take(plies).enumerate() {
+                        let player = s.get_present().1;
+                        let (amin, amax) = s.get_active_range();
+                        let mand = (amin..=amax).filter(|&l| s.get_timeline_end(l) == s.get_present()).count();
+                        let want = key(act);
+                        // The searched engine: its history orders quiet moves as the search did.
+                        let e0 = &e;
+                        let order = e0.node_order_with(&s, 6000, true);
+                        let rank = order.iter().position(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want).map_or(-1, |r| r as i64);
+                        let full = e0.node_order_with(&s, 6000, false);
+                        let rank_full = full.iter().position(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want).map_or(-1, |r| r as i64);
+                        let mut child = s.clone();
+                        if apply_uci_moves(&mut child, &format!("{} submit", act.join(" "))).is_err() {
+                            break;
+                        }
+                        let mv = full.iter().find(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want);
+                        let (mut travel, mut branch, mut capture, mut pawn, mut king, mut optional) = (false, false, false, false, false, false);
+                        if let Some(mv) = mv {
+                            for m in mv.iter() {
+                                let b = s.board(m.from.l(), m.from.t(), player);
+                                let p = b.kind(m.from.xy());
+                                pawn |= p == kairos::core::piece::PAWN_W;
+                                king |= b.royal() & kairos::core::bitboard::pmask(m.from.xy()) != 0;
+                                let l = m.from.l();
+                                optional |= !(l >= amin && l <= amax && s.get_timeline_end(l) == s.get_present());
+                                if m.from.tl() != m.to.tl() {
+                                    travel = true;
+                                    branch |= s.get_timeline_end(m.to.l()) != (m.to.t(), player);
+                                }
+                                let tb = s.board(m.to.l(), m.to.t(), player);
+                                capture |= tb.hostile(player) & kairos::core::bitboard::pmask(m.to.xy()) != 0;
+                            }
+                        }
+                        let check = child.has_phantom_check();
+                        // Each move's rank in its board's own order: the order of first appearance
+                        // of that board's moves in the best-first enumeration. A star action has
+                        // at most one move off its board's first.
+                        let mut ranks: Vec<String> = Vec::new();
+                        let mut off = 0;
+                        if act.len() > 1 {
+                            for m in act {
+                                let board = &m[..m.find(')').map_or(0, |i| i + 1)];
+                                let mut seen: Vec<String> = Vec::new();
+                                for a in order.iter() {
+                                    for x in a.iter().map(|x| x.to_string()) {
+                                        if x.starts_with(board) && !seen.contains(&x) {
+                                            seen.push(x);
+                                        }
+                                    }
+                                }
+                                let r = seen.iter().position(|x| x == m).map_or(-1, |r| r as i64);
+                                off += (r != 0) as usize;
+                                ranks.push(r.to_string());
+                            }
+                        }
+                        let star = act.len() > 1 && off <= 1;
+                        text.push_str(&format!("{id}\t{d}\t{rank}\t{rank_full}\t{mand}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", act.len(), travel as u8, branch as u8, capture as u8, check as u8, pawn as u8, king as u8, optional as u8, mv.is_some() as u8, ranks.join(","), star as u8, act.join(" ")));
+                        s = child;
+                    }
+                    let _ = tx.send(text);
+                }
+            });
+        }
+        drop(tx);
+        writeln!(out, "id\tply\trank\trank_full\tmand\tmoves\ttravel\tbranch\tcapture\tcheck\tpawn\tking\toptional\tfound\tboard_ranks\tstar\taction").unwrap();
+        for t in rx {
+            out.write_all(t.as_bytes()).unwrap();
+            out.flush().unwrap();
+        }
+    });
+}
+
 fn corrbias(args: &[String], out: &mut impl Write) {
     let labels: std::collections::HashMap<(usize, usize), i32> = std::fs::read_to_string(&args[0])
         .expect("labels")

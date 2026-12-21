@@ -101,6 +101,11 @@ impl State {
     pub fn hash(&self) -> u64 {
         self.m.hash() ^ (self.player as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ (self.present as u64).wrapping_mul(0xd6e8feb86659fd93)
     }
+    /// The repetition rule's key: the boards in play and the side to move, without their times
+    /// (see `Multiverse::repetition_hash`).
+    pub fn repetition_key(&self) -> u64 {
+        self.m.repetition_hash(tc_to_v(self.present, self.player), self.m.get_active_range()) ^ (self.player as u64).wrapping_mul(0x9e3779b97f4a7c15)
+    }
     /// Hash of the position in play: every timeline's last board, side to move and stored
     /// present, but none of the earlier boards. Positions reached by different move orders
     /// share it (the opening book's key: theory is move-order independent).

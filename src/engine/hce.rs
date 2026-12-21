@@ -728,7 +728,8 @@ pub fn board_terms(b: &Board, w: i32, h: i32) -> BoardTerms {
 
 /// Where `sides` gets each board's terms.
 pub trait TermSource {
-    fn terms(&mut self, b: &Board, w: i32, h: i32) -> &BoardTerms;
+    /// (`key`: the board's `board_key`, which places it in a cache.)
+    fn terms(&mut self, b: &Board, key: u64, w: i32, h: i32) -> &BoardTerms;
     /// Memoized `past_line` results by `past_key`.
     fn past_get(&mut self, _key: u64) -> Option<[i32; 2]> {
         None
@@ -736,16 +737,16 @@ pub trait TermSource {
     fn past_put(&mut self, _key: u64, _v: [i32; 2]) {}
     /// The terms of board `b` and, when `chess`, its standard-chess terms
     /// (`chess::board_chess`), memoized where the terms are.
-    fn terms_chess(&mut self, b: &Board, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
+    fn terms_chess(&mut self, b: &Board, key: u64, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
         let bc = chess.then(|| chess::board_chess(b, w, h));
-        (bc, self.terms(b, w, h))
+        (bc, self.terms(b, key, w, h))
     }
 }
 
 /// Terms computed on every request.
 struct Direct(BoardTerms);
 impl TermSource for Direct {
-    fn terms(&mut self, b: &Board, w: i32, h: i32) -> &BoardTerms {
+    fn terms(&mut self, b: &Board, _key: u64, w: i32, h: i32) -> &BoardTerms {
         self.0 = board_terms(b, w, h);
         &self.0
     }
@@ -771,33 +772,22 @@ impl Default for TermCache {
     }
 }
 
-/// Multipliers of `TermCache::slot`, one per word of `Board::raw_bbs`.
-const SLOT_MUL: [u64; 12] = [
-    0x4164d8399f767c45, 0x5bc8fbbcbde5c099, 0xb0c11fdecb91ce37, 0xd76d4330f1446beb, 0xa6eb8c9ebd69fe29, 0x87b0b125ec1d7da1,
-    0xd7210dff076ce2ef, 0xc6a5387777330bdb, 0x3fc1ea36f17fd375, 0x0d464138a6233255, 0x2827688de6a16a3b, 0x5f2dd97f1cfb10f7,
-];
-
 impl TermCache {
-    /// The slot of board `b` (words multiplied independently, then mixed once).
+    /// The slot of the board with `board_key` `key` (an entry still matches only the very
+    /// board, so the key only places it).
     #[inline]
-    fn slot(&self, b: &Board) -> usize {
-        let mut k = 0u64;
-        for (x, m) in b.raw_bbs().iter().zip(SLOT_MUL) {
-            k = k.wrapping_add((x ^ (x >> 32)).wrapping_mul(m));
-        }
-        k ^= k >> 29;
-        k = k.wrapping_mul(0xbf58476d1ce4e5b9);
-        (k >> 52) as usize & (self.slots.len() - 1)
+    fn slot(&self, key: u64) -> usize {
+        (key.wrapping_mul(0x9e3779b97f4a7c15) >> 52) as usize & (self.slots.len() - 1)
     }
 
     /// The slot holding board `b`'s terms, computed into it if it held something else.
     #[inline]
-    fn fill(&mut self, b: &Board, w: i32, h: i32) -> usize {
+    fn fill(&mut self, b: &Board, key: u64, w: i32, h: i32) -> usize {
         if self.size != (w, h) {
             self.size = (w, h);
             self.slots.iter_mut().for_each(|e| e.1 = false);
         }
-        let i = self.slot(b);
+        let i = self.slot(key);
         let e = &mut self.slots[i];
         if !e.1 || e.0 != *b {
             *e = (*b, true, board_terms(b, w, h));
@@ -818,13 +808,13 @@ impl TermSource for TermCache {
         self.past[(key >> 50) as usize] = (key, v);
     }
     #[inline]
-    fn terms(&mut self, b: &Board, w: i32, h: i32) -> &BoardTerms {
-        let i = self.fill(b, w, h);
+    fn terms(&mut self, b: &Board, key: u64, w: i32, h: i32) -> &BoardTerms {
+        let i = self.fill(b, key, w, h);
         &self.slots[i].2
     }
     #[inline]
-    fn terms_chess(&mut self, b: &Board, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
-        let i = self.fill(b, w, h);
+    fn terms_chess(&mut self, b: &Board, key: u64, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
+        let i = self.fill(b, key, w, h);
         let bc = chess.then(|| *self.chess[i].get_or_insert_with(|| chess::board_chess(b, w, h)));
         (bc, &self.slots[i].2)
     }
@@ -857,7 +847,7 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
         let (t, c) = s.get_timeline_end(l);
         let b = s.board(l, t, c);
         let active = l >= amin && l <= amax;
-        let (bc, bt) = src.terms_chess(b, w, h, active && chess_on);
+        let (bc, bt) = src.terms_chess(b, s.multiverse().key_of(l, t, c), w, h, active && chess_on);
         if let Some(a) = atts.get_mut((l - l_min) as usize) {
             *a = [bt.att[0], bt.att[1], bt.att_nr[0], bt.att_nr[1]];
         }
@@ -1259,7 +1249,7 @@ fn royal_5d(s: &State, sd: &mut Sides, src: &mut impl TermSource, atts: &[[Bitbo
         let at4 = match atts.get((l2 - lo) as usize) {
             Some(a) => *a,
             None => {
-                let t = src.terms(b2, w, h);
+                let t = src.terms(b2, tl2.keys().last().copied().unwrap_or(0), w, h);
                 [t.att[0], t.att[1], t.att_nr[0], t.att_nr[1]]
             }
         };
@@ -1772,7 +1762,7 @@ mod royal_tests {
                 let (att_c, def_nr) = match atts.get((l2 - lo) as usize) {
                     Some(a) => (a[ci], a[2 + d]),
                     None => {
-                        let t = src.terms(b2, w, h);
+                        let t = src.terms(b2, g.m.timeline(l2).keys().last().copied().unwrap_or(0), w, h);
                         (t.att[ci], t.att_nr[d])
                     }
                 };
@@ -1947,7 +1937,7 @@ mod royal_tests {
         let mut atts = [[0u64; 4]; ATT_LINES];
         for l in l_min..=l_max {
             let (t, c) = s.get_timeline_end(l);
-            let bt = src.terms(s.board(l, t, c), w, h);
+            let bt = src.terms(s.board(l, t, c), s.multiverse().key_of(l, t, c), w, h);
             if let Some(a) = atts.get_mut((l - l_min) as usize) {
                 *a = [bt.att[0], bt.att[1], bt.att_nr[0], bt.att_nr[1]];
             }
