@@ -3,6 +3,7 @@
 # 2015) and a compatible one (x86-64-v2) for older processors. The 5D Chess Lab Engine app
 # downloads the right one by these asset names, so keep them stable:
 #   kairos-<os>-<arch>[-avx2][.exe], os = windows | linux | macos, arch = x64 | arm64
+# Every build is profile-guided (scripts/pgo_build.sh), falling back to a plain build if that fails.
 # SHA256SUMS.txt lists every asset's checksum. Notes come from .github/release-notes/<tag>.md
 # when there is one.
 name: Release
@@ -13,8 +14,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to build and release
+        description: Existing tag to build and release (with dry_run, any branch or commit)
         required: true
+      dry_run:
+        description: Build and smoke-test only, publish nothing
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -46,18 +51,28 @@ jobs:
       - name: Rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --component llvm-tools
           rustup default stable
-      - name: Build
+      - name: Rosetta (the x64 macOS build runs its profile training under it)
+        if: runner.os == 'macOS' && startsWith(matrix.target, 'x86_64')
+        run: softwareupdate --install-rosetta --agree-to-license || true
+      - name: Build (profile-guided, plain if that fails)
         shell: bash
         env:
-          RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
-        run: cargo build --release --locked --features variants --bin kairos --target ${{ matrix.target }}
-      - name: Package
-        shell: bash
+          PGO_CPU: ${{ matrix.cpu }}
+          PGO_TARGET: ${{ matrix.target }}
+          PGO_FEATURES: variants
         run: |
+          # scripts/pgo_build.sh: same search, about 9% more nodes per second.
           mkdir dist
-          cp target/${{ matrix.target }}/release/kairos${{ matrix.ext }} dist/kairos-${{ matrix.name }}${{ matrix.ext }}
+          if bash scripts/pgo_build.sh kairos; then
+            out=target/pgo/${{ matrix.target }}/release
+          else
+            echo "::warning::profile-guided build failed, building without it"
+            RUSTFLAGS="-C target-cpu=${{ matrix.cpu }}" cargo build --release --locked --features variants --bin kairos --target ${{ matrix.target }}
+            out=target/${{ matrix.target }}/release
+          fi
+          cp $out/kairos${{ matrix.ext }} dist/kairos-${{ matrix.name }}${{ matrix.ext }}
       - name: Smoke test
         if: matrix.test
         shell: bash
@@ -73,6 +88,7 @@ jobs:
 
   release:
     needs: build
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
