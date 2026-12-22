@@ -77,8 +77,8 @@ else
   for try in 1 2 3 4 5; do git push -q origin sprt && break; [ $try = 5 ] && exit 1; sleep 10; done
   ID=""
   for _ in $(seq 60); do
-    ID=$(gh run list --branch sprt --limit 10 --json databaseId,headSha,workflowName \
-         -q ".[] | select(.headSha==\"$SHA\" and .workflowName==\"SPRT remote\") | .databaseId" | head -1)
+    ID=$(timeout 60 gh run list --branch sprt --limit 10 --json databaseId,headSha,workflowName \
+         -q ".[] | select(.headSha==\"$SHA\" and .workflowName==\"SPRT remote\") | .databaseId" | head -1) || true
     [ -n "$ID" ] && break; sleep 5
   done
 fi
