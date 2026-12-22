@@ -5541,6 +5541,9 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     // LEAF_ALL: positions with captures pending too; the record's game is then negative and its
     // ply field holds the gain quiescence adds (`train.py` adds it to the network's output).
     let quiet = std::env::var_os("LEAF_ALL").is_none();
+    // LEAF_TL: only positions with at least this many active timelines (roots and leaves).
+    let least: i32 = std::env::var("LEAF_TL").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let active = |s: &State| { let (a, z) = s.get_active_range(); z - a + 1 };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
     let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("res")));
@@ -5560,7 +5563,11 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                 let _ = replay_game(&all[k * step], |s, _, _| st.push(s.clone()));
                 if st.len() < 6 { continue; }
                 let z = (k as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
-                let root = st[2 + (z >> 20) as usize % (st.len() - 3)].clone();
+                st.pop();
+                st.drain(..2);
+                st.retain(|s| active(s) >= least);
+                if st.is_empty() { continue; }
+                let root = st[(z >> 20) as usize % st.len()].clone();
                 let mut e = AlphaBeta::new();
                 e.set_option("Hash", &OptionValue::Int(16));
                 LEAVES.with_borrow_mut(|l| { *l = Default::default(); l.cap = if quiet { leaves * 3 } else { leaves }; l.rng = z | 1; });
@@ -5570,6 +5577,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                 let mut kept = 0;
                 for (s, ..) in got {
                     if kept >= leaves { break; }
+                    if active(&s) < least { continue; }
                     let p = s.get_present();
                     let (a, z) = s.get_active_range();
                     let h = s.get_board_size().1;
