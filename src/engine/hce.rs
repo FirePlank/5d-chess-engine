@@ -821,10 +821,11 @@ impl TermSource for TermCache {
 }
 
 pub fn sides(s: &State) -> Sides {
-    sides_with(s, &mut Direct(BoardTerms::ZERO))
+    sides_with(s, &mut Direct(BoardTerms::ZERO), true)
 }
 
-pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
+/// The counts of `s`; the standard-chess terms (only the handcrafted score reads them) if `chess`.
+pub fn sides_with(s: &State, src: &mut impl TermSource, chess: bool) -> Sides {
     let mut sd = Sides {
         side: [[0; si::COUNT]; 2],
         heavy: 0,
@@ -841,7 +842,7 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
     let present = s.get_present();
     let (il_min, il_max) = s.get_initial_lines_range();
     let mut atts = [[0u64; 4]; ATT_LINES];
-    let chess_on = amax - amin < CHESS_MAX_LINES;
+    let chess_on = chess && amax - amin < CHESS_MAX_LINES;
     sd.chess_on = chess_on;
     for l in l_min..=l_max {
         let (t, c) = s.get_timeline_end(l);

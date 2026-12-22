@@ -45,7 +45,16 @@ REPO=$(ghr gh repo view --json nameWithOwner -q .nameWithOwner); ID=""
 while [ -z "$ID" ]; do sleep 15; ID=$(ghr gh run list -R "$REPO" -w Relabel --json databaseId,headSha -q ".[] | select(.headSha == \"$SHA\") | .databaseId" | head -1); done
 echo "run $ID  https://github.com/$REPO/actions/runs/$ID"
 while [ "$(ghr gh run view "$ID" -R "$REPO" --json status -q .status || echo unknown)" != completed ]; do sleep 45; done
-D="$R/games/leaf/$NAME"; mkdir -p "$D"; T=$(mktemp -d "$D/dl.XXXX")
-for i in $(seq 20); do ghr gh run download "$ID" -R "$REPO" -D "$T" -p 'label-*' && break; sleep 30; done
-mv "$T"/label-*/leaf_* "$D"/; rmdir "$T"/label-* "$T"
+D="$R/games/leaf/$NAME"; mkdir -p "$D"
+# One shard per download, each try into a fresh folder: gh never finishes a half-filled one.
+get() {
+  local t i; [ -s "$D/leaf_$1.rec" ] && return 0
+  for i in $(seq 20); do
+    t=$(mktemp -d "$D/dl.XXXX")
+    timeout 300 gh run download "$ID" -R "$REPO" -D "$t" -n "label-$1" >/dev/null 2>&1 && mv "$t"/leaf_*.* "$D"/ && rmdir "$t" && return 0
+    rm -f "$t"/leaf_*; rmdir "$t"; sleep 10
+  done
+  echo "shard $1 did not download"
+}
+for k in $(seq "$SHARDS"); do get "$k" & [ $((k % 8)) = 0 ] && wait; done; wait
 echo "$(( $(cat "$D"/*.rec | wc -c) / 360 )) records in $D"
