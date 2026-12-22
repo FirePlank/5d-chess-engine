@@ -535,6 +535,26 @@ struct TtTable {
     /// one puts it off until its other actions are done, and then takes its result from
     /// `fail_lows` (after Tom Kerrigan's simplified ABDADA). Else all walk the tree alike.
     busy: std::sync::OnceLock<Vec<std::sync::atomic::AtomicU64>>,
+    /// With several threads: the deepest iteration one of them finished in this search, and its
+    /// result. The others drop theirs of that depth and go on from it: with each finishing every
+    /// depth alone, their trees drifted apart (4 threads searched twice the nodes of one).
+    done_depth: std::sync::atomic::AtomicI32,
+    done: std::sync::Mutex<Option<FinishedDepth>>,
+}
+
+/// The root's state after a finished iteration (see `TtTable::done`).
+#[derive(Clone)]
+struct FinishedDepth {
+    /// Best first, with their `scores`.
+    roots: Vec<(i32, MoveSeq)>,
+    scores: Vec<i32>,
+    roots_complete: bool,
+    root_widened: bool,
+    lost_widened: bool,
+    best: (i32, MoveSeq, bool),
+    pv: Vec<MoveSeq>,
+    /// The share of its nodes the best action took (for the clock).
+    effort: f64,
 }
 
 /// Slots of `TtTable::busy`, log2.
@@ -582,7 +602,7 @@ impl TtTable {
                 let p = unsafe { std::alloc::alloc_zeroed(layout) as *mut TtSlot };
                 if !p.is_null() {
                     let slots = unsafe { Vec::from_raw_parts(p, n, n) };
-                    return TtTable { slots, spilled: AtomicBool::new(false), generation: std::sync::atomic::AtomicU8::new(0), fail_lows: std::sync::OnceLock::new(), busy: std::sync::OnceLock::new() };
+                    return TtTable { slots, spilled: AtomicBool::new(false), generation: std::sync::atomic::AtomicU8::new(0), fail_lows: std::sync::OnceLock::new(), busy: std::sync::OnceLock::new(), done_depth: Default::default(), done: Default::default() };
                 }
                 if n <= TT_BUCKET {
                     std::alloc::handle_alloc_error(layout);
@@ -601,7 +621,10 @@ impl TtTable {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn share_fail_lows(&self) {
+    /// A search with several threads starts.
+    fn start_sharing(&self) {
+        self.done_depth.store(0, Ordering::Relaxed);
+        *self.done.lock().expect("no thread panics holding it") = None;
         self.fail_lows.get_or_init(|| (0..1usize << FAIL_LOW_BITS).map(|_| FailLow::default()).collect());
         self.busy.get_or_init(|| (0..1usize << BUSY_BITS).map(|_| Default::default()).collect());
     }
@@ -647,6 +670,16 @@ impl TtTable {
     #[inline]
     fn cutoff(&self, key: u64, depth: i32, beta: i32) -> Option<i32> {
         self.probe(key, |e| (e.depth as i32 >= depth && matches!(e.bound, Bound::Lower | Bound::Exact) && e.score >= beta && e.score.abs() < MATE - 1000).then_some(e.score)).flatten()
+    }
+
+    /// The score above `alpha`, with its action, that a search of `key` to `depth` or deeper
+    /// already reached.
+    fn raised(&self, key: u64, depth: i32, alpha: i32) -> Option<(i32, MoveSeq)> {
+        self.probe(key, |e| {
+            let holds = e.depth as i32 >= depth && matches!(e.bound, Bound::Lower | Bound::Exact) && e.score > alpha && e.score.abs() < MATE - 1000;
+            (holds && !e.action.is_empty()).then(|| (e.score, e.action.clone()))
+        })
+        .flatten()
     }
 
     /// The slots of `key`'s bucket.
@@ -980,6 +1013,10 @@ pub struct AlphaBeta {
     bufs: Vec<Box<NodeBufs>>,
     /// Evaluation terms of recently seen boards.
     terms: Box<hce::TermCache>,
+    /// The iteration being searched, which ends when another thread finishes it (several
+    /// threads, one line; else past any depth), and whether that ended it.
+    shared_depth: i32,
+    overtaken: bool,
     /// Whether the position the next `negamax` call searches is in check, when known.
     known_check: Option<bool>,
     /// Calls of `check_abort` (see there).
@@ -1577,6 +1614,8 @@ impl AlphaBeta {
             bufs: Vec::new(),
             terms: Box::default(),
             phys_static: std::cell::RefCell::new(Vec::new()),
+            shared_depth: i32::MAX,
+            overtaken: false,
             known_check: None,
             clock_skips: 0,
             known: KnownCache::new(),
@@ -1747,6 +1786,9 @@ impl AlphaBeta {
             || clock && self.deadline.map(|d| Instant::now() >= d).unwrap_or(false)
             || self.node_limit.map(|n| self.nodes >= n).unwrap_or(false)
         {
+            self.aborted = true;
+        } else if self.smp && self.tt.done_depth.load(Ordering::Relaxed) >= self.shared_depth {
+            self.overtaken = true;
             self.aborted = true;
         }
         self.aborted
@@ -4785,6 +4827,19 @@ impl AlphaBeta {
                             self.proven = false;
                             break 'search Some(v);
                         }
+                        // Another thread raised alpha here meanwhile.
+                        if self.smp && pv && !excl_node
+                            && let Some((v, a)) = self.tt.raised(key, depth, alpha) {
+                            (best, best_proven, all_proven) = (v, false, false);
+                            self.pv_clear(ply + 1);
+                            self.pv_update(ply, &a);
+                            best_action = a;
+                            if v >= beta {
+                                self.proven = false;
+                                break 'search Some(v);
+                            }
+                            alpha = v;
+                        }
                         if !last && self.tt.is_busy(bkey) {
                             put_off.push((Some(index), item));
                             continue;
@@ -5007,6 +5062,10 @@ impl AlphaBeta {
                             alpha = v;
                             if pv {
                                 self.pv_update(ply, &act);
+                                // For the threads searching this node too (`TtTable::raised`).
+                                if self.smp && v < beta && v.abs() < MATE - 1000 && !excl_node {
+                                    self.tt_store(key, depth, Bound::Lower, v, false, &act, tt_pv);
+                                }
                             }
                         }
                     }
@@ -5609,6 +5668,8 @@ struct HelperJob {
     counters: Arc<Vec<NodeCounter>>,
     done: std::sync::mpsc::Sender<ThreadResult>,
     root_checks: Arc<std::collections::HashMap<MoveSeq, Vec<FullMove>>>,
+    root_exclude: Vec<FullMove>,
+    root_require: Option<RootRequire>,
 }
 
 enum HelperMsg {
@@ -5657,11 +5718,12 @@ impl Helper {
                     match msg {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
+                            e.cap_history.iter_mut().for_each(|h| *h = 0);
                             e.cont_history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
-                            let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, rep, start, tt, stop, counters, done, root_checks } = *job;
+                            let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, rep, start, tt, stop, counters, done, root_checks, root_exclude, root_require } = *job;
                             if stop.load(Ordering::Relaxed) {
                                 continue; // That search is over already.
                             }
@@ -5669,6 +5731,8 @@ impl Helper {
                             e.multipv = multipv;
                             e.rep = rep;
                             e.root_checks = root_checks;
+                            e.root_exclude = root_exclude;
+                            e.root_require = root_require;
                             if !match (&e.nnue, &nnue) {
                                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                                 (None, None) => true,
@@ -6189,7 +6253,7 @@ impl AlphaBeta {
                 None => break,
             }
         }
-        self.tt.share_fail_lows();
+        self.tt.start_sharing();
         let counters: Arc<Vec<NodeCounter>> = Arc::new((0..self.helpers.len()).map(|_| NodeCounter::default()).collect());
         let helper_stop = Arc::new(AtomicBool::new(false));
         let (done, results_rx) = std::sync::mpsc::channel();
@@ -6211,6 +6275,8 @@ impl AlphaBeta {
                 counters: counters.clone(),
                 done: done.clone(),
                 root_checks: self.root_checks.clone(),
+                root_exclude: self.root_exclude.clone(),
+                root_require: self.root_require.clone(),
             };
             if h.tx.send(HelperMsg::Search(Box::new(job))).is_ok() {
                 launched += 1;
@@ -6307,7 +6373,8 @@ impl AlphaBeta {
         let mut root_widened = false;
         let mut base_depth = first;
         while base_depth <= max_depth {
-            let depth = base_depth;
+            let mut depth = base_depth;
+            self.shared_depth = if self.smp && !multi { depth } else { i32::MAX };
             let prev_best = best.clone();
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
@@ -6476,6 +6543,20 @@ impl AlphaBeta {
                     }
                 }
             }
+            self.shared_depth = i32::MAX;
+            if std::mem::take(&mut self.overtaken) {
+                // Another thread finished this depth (or a later one): on from its result.
+                self.aborted = false;
+                let done = self.tt.done.lock().expect("no thread panics holding it");
+                let d = done.clone().expect("`done_depth` was set");
+                depth = self.tt.done_depth.load(Ordering::Relaxed);
+                drop(done);
+                base_depth = depth;
+                (roots, scores, roots_complete, root_widened, lost_widened) = (d.roots, d.scores, d.roots_complete, d.root_widened, d.lost_widened);
+                all_proven = d.best.2;
+                effort = d.effort;
+                (iter_best, iter_pv, fail_high) = (Some(d.best), d.pv, None);
+            }
             // Every root action searched loses to a mate, or the best wins only by a mate in 3
             // or more: the actions on boards the side to move need not play are added (once,
             // searched early) and the depth is searched again (they may mate sooner or save).
@@ -6552,6 +6633,24 @@ impl AlphaBeta {
                 // A kept mate keeps the lines it was found with (as in Apeiron).
                 if multi && !kept {
                     lines = depth_lines;
+                }
+                if self.smp && !multi {
+                    let mut done = self.tt.done.lock().expect("no thread panics holding it");
+                    if self.tt.done_depth.load(Ordering::Relaxed) < depth {
+                        scores.resize(roots.len(), -INF);
+                        scores.sort_unstable_by(|a, b| b.cmp(a));
+                        *done = Some(FinishedDepth {
+                            roots: roots.clone(),
+                            scores: scores.clone(),
+                            roots_complete,
+                            root_widened,
+                            lost_widened,
+                            best: (best_score, best.clone(), best_proven),
+                            pv: best_pv.clone(),
+                            effort,
+                        });
+                        self.tt.done_depth.store(depth, Ordering::Relaxed);
+                    }
                 }
             }
             if !self.aborted && main {
