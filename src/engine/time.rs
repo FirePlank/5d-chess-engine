@@ -35,7 +35,6 @@ impl TimePlan {
     /// timelines at the root (for `Limits::delay_per_timeline`).
     pub fn new(limits: &Limits, boards: usize, timelines: usize) -> Option<TimePlan> {
         if let Some(mt) = limits.movetime {
-            let mt = if timelines >= 3 { mt * 2 } else { mt };
             return Some(TimePlan { optimum: mt, maximum: mt, clock: false, free: 0 });
         }
         let remaining = limits.time_left?;
