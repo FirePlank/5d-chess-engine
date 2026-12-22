@@ -415,6 +415,12 @@ def target(head, k, lam):
     return torch.nan_to_num(y), ~(no_t & no_r)
 
 
+def added(head):
+    """What quiescence adds to the static evaluation of a search position with captures pending
+    (`ktools leafgen` LEAF_ALL: negative game number, the gain in the ply field); 0 elsewhere."""
+    return torch.where(head[:, 2] < 0, head[:, 3], torch.zeros_like(head[:, 3])).clamp(-20000, 20000)
+
+
 BLOCK = 1 << 20  # records read at once (and shuffled among)
 
 
@@ -509,7 +515,7 @@ def measure(net, batches, k, lam, dev):
     with torch.no_grad():
         for b in batches:
             b = to(b, dev)
-            p = torch.sigmoid(net(b) / k)
+            p = torch.sigmoid((net(b) + added(b['head'])) / k)
             y, ok = target(b['head'], k, lam)
             tot += float((((p - y) ** 2) * ok).sum())
             w += int(ok.sum())
@@ -653,7 +659,7 @@ def main():
         rng.shuffle(plan)
         for blk, r in epoch_batches(plan, rng, args):
             b = to(blk.batch(r), dev)
-            p = torch.sigmoid(net(b) / args.k)
+            p = torch.sigmoid((net(b) + added(b['head'])) / args.k)
             y, ok = target(b['head'], args.k, args.lam)
             loss = blk.weight * (((p - y) ** 2) * ok).sum() / ok.sum().clamp(min=1)
             opt.zero_grad(set_to_none=True)
