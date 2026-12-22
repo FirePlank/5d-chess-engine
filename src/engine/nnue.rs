@@ -56,9 +56,6 @@ const MAX_INPUTS: usize = ROLES * MAX_EMB + ROLES + MAX_RACC + ND;
 /// Activation of 1.0, and the weight scale after the first layer (a shift of `SHIFT`).
 pub const ONE: i32 = 127;
 pub const SHIFT: u32 = 6;
-/// The same for the head's hidden layer, whose inputs reach past `ONE` (pooled sums and counts),
-/// so that a coarse weight's rounding would show in the score.
-pub const HEAD_SHIFT: u32 = 8;
 /// Fixed-point bits of the dense input scales and of the output scale.
 pub const FIX: u32 = 16;
 /// Boards back along a timeline a board missing from the cache looks for one to update from.
@@ -271,7 +268,9 @@ pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
     }
 }
 
-const MAGIC: &[u8; 8] = b"KNNUE011";
+/// One head, or (`MAGIC_BUCKETS`) one per `bucket` of the timeline count.
+const MAGIC: &[u8; 8] = b"KNNUE003";
+const MAGIC_BUCKETS: &[u8; 8] = b"KNNUE006";
 pub const BUCKETS: usize = 4;
 
 /// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
@@ -316,8 +315,8 @@ pub struct Model {
     dense_m: Vec<i32>,
     /// Heads (1 or `BUCKETS`), one after another in each of the arrays below.
     heads: usize,
-    /// [head inputs][hidden] (input-major) at scale 1 << `HEAD_SHIFT`; bias at `ONE` times that.
-    head_w: Vec<i16>,
+    /// [head inputs][hidden] (input-major) at scale 64; bias at `ONE` * 64.
+    head_w: Vec<i8>,
     head_b: Vec<i32>,
     /// Output weights at scale 64 and bias at `ONE` * 64; the score is (out * out_q) >> FIX.
     out_w: Vec<i32>,
@@ -325,7 +324,7 @@ pub struct Model {
     out_q: i32,
     /// `l2_w` by groups of 4 inputs: [input / 4][emb][4] (one `maddubs` group per output).
     l2_c: Vec<i8>,
-    /// `head_w` by pairs of inputs: [input / 2][hidden][2] (one `madd` pair per output).
+    /// `head_w` by pairs of inputs, widened: [input / 2][hidden][2] (one `madd` pair per output).
     head_p: Vec<i16>,
 }
 
@@ -342,21 +341,23 @@ impl Model {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
-        if bytes.len() < 48 || bytes[..8] != *MAGIC {
-            return Err("not a kairos NNUE file (KNNUE011)".into());
+        let heads = match bytes.get(..8) {
+            Some(m) if m == MAGIC => 1,
+            Some(m) if m == MAGIC_BUCKETS => BUCKETS,
+            _ => 0,
+        };
+        if bytes.len() < 44 || heads == 0 {
+            return Err("not a kairos NNUE file (KNNUE003 or KNNUE006)".into());
         }
         let u = |i: usize| u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
-        let (nb, acc, emb, roles, nd, hidden, nr, racc, use_dense, heads) = (u(0), u(1), u(2), u(3), u(4), u(5), u(6), u(7), u(8) != 0, u(9));
-        if heads != 1 && heads != BUCKETS {
-            return Err(format!("{} heads: need 1 or {}", heads, BUCKETS));
-        }
+        let (nb, acc, emb, roles, nd, hidden, nr, racc, use_dense) = (u(0), u(1), u(2), u(3), u(4), u(5), u(6), u(7), u(8) != 0);
         if nb != NB || roles != ROLES || nd != ND || nr != NR {
             return Err(format!("feature layout {}x{}x{}x{} differs from the engine's {}x{}x{}x{}", nb, roles, nd, nr, NB, ROLES, ND, NR));
         }
         if acc > MAX_ACC || emb > MAX_EMB || hidden > MAX_HIDDEN || racc > MAX_RACC || acc % 2 != 0 || emb % 8 != 0 || hidden % 8 != 0 || racc % 2 != 0 || acc * emb * hidden == 0 {
             return Err(format!("layers {}x{}x{}x{}: need even, multiples of 8, at most {}x{}x{}x{}", acc, emb, hidden, racc, MAX_ACC, MAX_EMB, MAX_HIDDEN, MAX_RACC));
         }
-        let mut at = 48;
+        let mut at = 44;
         let mut take = |n: usize| -> Result<&[u8], String> {
             let r = bytes.get(at..at + n).ok_or("truncated NNUE file")?;
             at += n;
@@ -373,21 +374,13 @@ impl Model {
         let rel_w = i16s(take(2 * NR * racc)?);
         let rel_b = i32s(take(4 * racc)?);
         let dense_m = i32s(take(4 * ND)?);
-        let head_w = i16s(take(2 * heads * inputs * hidden)?);
+        let head_w = i8s(take(heads * inputs * hidden)?);
         let head_b = i32s(take(4 * heads * hidden)?);
         let out_w = i32s(take(4 * heads * hidden)?);
         let out_b = i32s(take(4 * heads)?);
         let out_q = i32s(take(4)?)[0];
         if at != bytes.len() {
             return Err("trailing data in NNUE file".into());
-        }
-        // No head sum can leave i32, whatever its (i16) inputs.
-        for k in 0..heads * hidden {
-            let w = &head_w[k / hidden * inputs * hidden..][..inputs * hidden];
-            let bound = (head_b[k] as i64).abs() + 32767 * w.iter().skip(k % hidden).step_by(hidden).map(|&x| (x as i64).abs()).sum::<i64>();
-            if bound > i32::MAX as i64 {
-                return Err(format!("head unit {} can reach {}, past i32", k, bound));
-            }
         }
         // No accumulator can leave i16: the bias plus the largest weights of a full board.
         for j in 0..acc {
@@ -402,8 +395,8 @@ impl Model {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut b = MAGIC.to_vec();
-        for v in [NB, self.acc, self.emb, ROLES, ND, self.hidden, NR, self.racc, self.use_dense as usize, self.heads] {
+        let mut b = if self.heads == 1 { MAGIC } else { MAGIC_BUCKETS }.to_vec();
+        for v in [NB, self.acc, self.emb, ROLES, ND, self.hidden, NR, self.racc, self.use_dense as usize] {
             b.extend_from_slice(&(v as u32).to_le_bytes());
         }
         self.ft_w.iter().chain(&self.ft_b).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
@@ -411,7 +404,7 @@ impl Model {
         self.l2_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.rel_w.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.rel_b.iter().chain(&self.dense_m).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
-        self.head_w.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
+        self.head_w.iter().for_each(|x| b.push(*x as u8));
         self.head_b.iter().chain(&self.out_w).chain(&self.out_b).chain([&self.out_q]).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         b
     }
@@ -441,8 +434,8 @@ impl Model {
             rel_b: (0..racc).map(|_| r(-40, 80)).collect(),
             dense_m: (0..ND).map(|_| r(1000, 300000)).collect(),
             heads: 1,
-            head_w: (0..inputs * hidden).map(|_| r(-120, 120) as i16).collect(),
-            head_b: (0..hidden).map(|_| r(-8000, 16000)).collect(),
+            head_w: (0..inputs * hidden).map(|_| r(-30, 30) as i8).collect(),
+            head_b: (0..hidden).map(|_| r(-2000, 4000)).collect(),
             out_w: (0..hidden).map(|_| r(-200, 200)).collect(),
             out_b: vec![0],
             out_q: 1 << 14,
@@ -466,7 +459,7 @@ impl Model {
         for k in 0..self.heads {
             for i in 0..self.head_inputs() {
                 for j in 0..hd {
-                    self.head_p[k * size + ((i / 2) * hd + j) * 2 + i % 2] = self.head_w[k * size + i * hd + j];
+                    self.head_p[k * size + ((i / 2) * hd + j) * 2 + i % 2] = self.head_w[k * size + i * hd + j] as i16;
                 }
             }
         }
@@ -574,7 +567,7 @@ impl Model {
         kernels::pairs(x, &self.head_p[k * size..(k + 1) * size], sum);
         let mut out = self.out_b[k] as i64;
         for (&s, &w) in sum.iter().zip(&self.out_w[k * hd..(k + 1) * hd]) {
-            out += (s >> HEAD_SHIFT).clamp(0, ONE) as i64 * w as i64;
+            out += (s >> SHIFT).clamp(0, ONE) as i64 * w as i64;
         }
         shr_round(out * self.out_q as i64, FIX) as i32
     }
@@ -866,7 +859,7 @@ mod kernels {
     }
 
     /// `sum[j] += Σ x[i] * w[i][j]` over pairs of inputs (`w` as `Model::head_p`), skipping
-    /// pairs of zeros. No sum can leave i32 (`Model::from_bytes` checks the weights).
+    /// pairs of zeros. |x| <= 32767 and |w| <= 128, so a pair cannot leave i32.
     #[inline]
     pub fn pairs(x: &[i16], w: &[i16], sum: &mut [i32]) {
         #[cfg(target_feature = "avx2")]
