@@ -4506,8 +4506,14 @@ impl AlphaBeta {
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
+                        let extended = self.threat_ext[ply];
                         let v = self.negamax_here(s, (depth - 1) / 2, ply, sb - 1, sb, false);
                         (self.excluded, self.excl_key) = outer;
+                        // It ran at this ply: its tried actions are not this node's (they would
+                        // take the malus of this node's cutoff), nor is its missing extension.
+                        self.quiets[ply].0.clear();
+                        self.tacticals[ply].0.clear();
+                        self.threat_ext[ply] = extended;
                         if self.aborted {
                             return 0;
                         }
