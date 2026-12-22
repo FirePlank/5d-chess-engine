@@ -100,56 +100,6 @@ pub fn board_features(b: &Board, h: i32, view: bool, out: &mut [u16; MAX_BOARD_F
     n
 }
 
-/// Attack status of the pieces of a board, one bit per square each: attacked by an enemy piece of
-/// a lower class (pawns; minor pieces and rooks; queens and princesses; royals), attacked at all,
-/// defended. On-board moves only.
-type Status = [Bitboard; 3];
-/// Status combinations: a piece's row in a network that reads them is `status * NB + feature`.
-const STATES: usize = 8;
-
-fn attack_status(b: &Board) -> Status {
-    let occ = b.occupied();
-    let mut low = [[0; 4]; 2];
-    let (heavy, royal) = (b.lrook() & b.lbishop(), b.royal());
-    for (c, by) in low.iter_mut().enumerate() {
-        for sq in marked_pos(b.hostile(c == 0)) {
-            let z = pmask(sq);
-            let (class, a) = if b.lpawn() & z != 0 {
-                (0, if c == 1 { black_pawn_attack(sq) } else { white_pawn_attack(sq) })
-            } else {
-                let mut a = 0;
-                if b.lknight() & z != 0 {
-                    a |= knight_attack(sq);
-                }
-                if b.lking() & z != 0 {
-                    a |= king_attack(sq);
-                }
-                if b.lrook() & z != 0 {
-                    a |= rook_attack(sq, occ);
-                }
-                if b.lbishop() & z != 0 {
-                    a |= bishop_attack(sq, occ);
-                }
-                (if royal & z != 0 { 3 } else if heavy & z != 0 { 2 } else { 1 }, a)
-            };
-            by[class] |= a;
-        }
-        // Attacks by this class or a lower one.
-        for k in 1..4 {
-            by[k] |= by[k - 1];
-        }
-    }
-    let mut st = [0; 3];
-    for c in 0..2 {
-        let (me, by, own) = (b.hostile(c == 0), &low[1 - c], &low[c]);
-        let minor = me & !b.lpawn() & !heavy & !royal;
-        st[0] |= (minor & by[0]) | (me & heavy & !royal & by[1]) | (me & royal & by[2]);
-        st[1] |= me & by[3];
-        st[2] |= me & own[3];
-    }
-    st
-}
-
 /// Board feature `f` seen from the other colour's side, on a board of height `h`: own and enemy
 /// swap and ranks count from the other back rank (`board_features` for the other view, feature
 /// by feature).
@@ -321,8 +271,6 @@ pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
 /// One head, or (`MAGIC_BUCKETS`) one per `bucket` of the timeline count.
 const MAGIC: &[u8; 8] = b"KNNUE003";
 const MAGIC_BUCKETS: &[u8; 8] = b"KNNUE006";
-/// Heads per bucket, and board features by attack status (`STATES` x `NB` rows).
-const MAGIC_STATUS: &[u8; 8] = b"KNNUE008";
 pub const BUCKETS: usize = 4;
 
 /// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
@@ -353,9 +301,7 @@ pub struct Model {
     pub racc: usize,
     /// Whether the head reads the dense bridge inputs (else they are 0 and never computed).
     pub use_dense: bool,
-    /// Whether a piece's row depends on its attack status (`STATES`).
-    status: bool,
-    /// [NB][acc] (`STATES` of them one after another with `status`) at scale `ONE`, and its bias.
+    /// [NB][acc] at scale `ONE`, and its bias.
     ft_w: Vec<i16>,
     ft_b: Vec<i16>,
     /// [2 * acc][emb] (input-major) at scale 64; bias at `ONE` * 64.
@@ -397,18 +343,16 @@ impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
         let heads = match bytes.get(..8) {
             Some(m) if m == MAGIC => 1,
-            Some(m) if m == MAGIC_BUCKETS || m == MAGIC_STATUS => BUCKETS,
+            Some(m) if m == MAGIC_BUCKETS => BUCKETS,
             _ => 0,
         };
-        let status = bytes.starts_with(MAGIC_STATUS);
-        let rows = if status { STATES * NB } else { NB };
         if bytes.len() < 44 || heads == 0 {
-            return Err("not a kairos NNUE file (KNNUE003, KNNUE006 or KNNUE008)".into());
+            return Err("not a kairos NNUE file (KNNUE003 or KNNUE006)".into());
         }
         let u = |i: usize| u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
         let (nb, acc, emb, roles, nd, hidden, nr, racc, use_dense) = (u(0), u(1), u(2), u(3), u(4), u(5), u(6), u(7), u(8) != 0);
-        if nb != rows || roles != ROLES || nd != ND || nr != NR {
-            return Err(format!("feature layout {}x{}x{}x{} differs from the engine's {}x{}x{}x{}", nb, roles, nd, nr, rows, ROLES, ND, NR));
+        if nb != NB || roles != ROLES || nd != ND || nr != NR {
+            return Err(format!("feature layout {}x{}x{}x{} differs from the engine's {}x{}x{}x{}", nb, roles, nd, nr, NB, ROLES, ND, NR));
         }
         if acc > MAX_ACC || emb > MAX_EMB || hidden > MAX_HIDDEN || racc > MAX_RACC || acc % 2 != 0 || emb % 8 != 0 || hidden % 8 != 0 || racc % 2 != 0 || acc * emb * hidden == 0 {
             return Err(format!("layers {}x{}x{}x{}: need even, multiples of 8, at most {}x{}x{}x{}", acc, emb, hidden, racc, MAX_ACC, MAX_EMB, MAX_HIDDEN, MAX_RACC));
@@ -423,7 +367,7 @@ impl Model {
         let i32s = |b: &[u8]| b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
         let i8s = |b: &[u8]| b.iter().map(|&x| x as i8).collect::<Vec<_>>();
         let inputs = ROLES * emb + ROLES + racc + ND;
-        let ft_w = i16s(take(2 * rows * acc)?);
+        let ft_w = i16s(take(2 * NB * acc)?);
         let ft_b = i16s(take(2 * acc)?);
         let l2_w = i8s(take(2 * acc * emb)?);
         let l2_b = i32s(take(4 * emb)?);
@@ -438,25 +382,21 @@ impl Model {
         if at != bytes.len() {
             return Err("trailing data in NNUE file".into());
         }
-        // No accumulator can leave i16: the bias plus every square's largest piece and unmoved
-        // weights.
+        // No accumulator can leave i16: the bias plus the largest weights of a full board.
         for j in 0..acc {
-            let mut top = [[0; 64]; 2];
-            for f in 0..rows {
-                let m = &mut top[(f % NB >= KINDS.len() * 128) as usize][f % 64];
-                *m = (*m).max((ft_w[f * acc + j] as i32).abs());
-            }
-            let bound = (ft_b[j] as i32).abs() + top.iter().flatten().sum::<i32>();
+            let mut col: Vec<i32> = (0..NB).map(|f| (ft_w[f * acc + j] as i32).abs()).collect();
+            col.sort_unstable_by(|a, b| b.cmp(a));
+            let bound = (ft_b[j] as i32).abs() + col[..MAX_BOARD_FEATURES].iter().sum::<i32>();
             if bound > i16::MAX as i32 {
                 return Err(format!("accumulator {} can reach {}, past i16", j, bound));
             }
         }
-        Ok(Model { acc, emb, hidden, racc, use_dense, status, ft_w, ft_b, l2_w, l2_b, rel_w, rel_b, dense_m, heads, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
+        Ok(Model { acc, emb, hidden, racc, use_dense, ft_w, ft_b, l2_w, l2_b, rel_w, rel_b, dense_m, heads, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut b = if self.status { MAGIC_STATUS } else if self.heads == 1 { MAGIC } else { MAGIC_BUCKETS }.to_vec();
-        for v in [self.ft_w.len() / self.acc, self.acc, self.emb, ROLES, ND, self.hidden, NR, self.racc, self.use_dense as usize] {
+        let mut b = if self.heads == 1 { MAGIC } else { MAGIC_BUCKETS }.to_vec();
+        for v in [NB, self.acc, self.emb, ROLES, ND, self.hidden, NR, self.racc, self.use_dense as usize] {
             b.extend_from_slice(&(v as u32).to_le_bytes());
         }
         self.ft_w.iter().chain(&self.ft_b).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
@@ -486,7 +426,6 @@ impl Model {
             hidden,
             racc,
             use_dense,
-            status: false,
             ft_w: (0..NB * acc).map(|_| r(-24, 24) as i16).collect(),
             ft_b: (0..acc).map(|_| r(-40, 80) as i16).collect(),
             l2_w: (0..2 * acc * emb).map(|_| r(-40, 40) as i8).collect(),
@@ -551,51 +490,29 @@ impl Model {
         }
     }
 
-    /// The attack status of `b`, for a network that reads it.
-    fn status_of(&self, b: &Board) -> Status {
-        if self.status { attack_status(b) } else { [0; 3] }
-    }
-
-    /// `square_features` as this network's rows: the piece's by its status in `st`.
-    #[inline]
-    fn square_rows(&self, b: &Board, st: &Status, h: i32, view: bool, sq: i32, out: &mut [u16; 2]) -> usize {
-        let n = square_features(b, h, view, sq, out);
-        let k = (st[0] >> sq & 1) | (st[1] >> sq & 1) << 1 | (st[2] >> sq & 1) << 2;
-        if n > 0 {
-            out[0] += k as u16 * NB as u16;
-        }
-        n
-    }
-
     /// Both views' accumulators of `b` (white's view, then black's) from scratch.
-    fn refresh_board(&self, b: &Board, st: &Status, h: i32, acc: &mut [i16]) {
-        let mut f = [0u16; 2];
+    fn refresh_board(&self, b: &Board, h: i32, acc: &mut [i16]) {
+        let mut f = [0u16; MAX_BOARD_FEATURES];
         for v in 0..2 {
-            let a = &mut acc[v * self.acc..(v + 1) * self.acc];
-            a.copy_from_slice(&self.ft_b);
-            for sq in marked_pos(b.occupied() & !b.wall()) {
-                let n = self.square_rows(b, st, h, v == 1, sq, &mut f);
-                for &x in &f[..n] {
-                    self.add_row(x, a);
-                }
-            }
+            let n = board_features(b, h, v == 1, &mut f);
+            self.refresh(&f[..n], &mut acc[v * self.acc..(v + 1) * self.acc]);
         }
     }
 
     /// `acc`, both views' accumulators of `prev`, turned into those of `b`: the squares whose
-    /// contents or status differ lose their old features and gain the new ones.
-    fn update_board(&self, (prev, pst): (&Board, &Status), (b, st): (&Board, &Status), h: i32, acc: &mut [i16]) {
+    /// contents differ lose their old features and gain the new ones.
+    fn update_board(&self, prev: &Board, b: &Board, h: i32, acc: &mut [i16]) {
         let (pa, ba) = (prev.raw_bbs(), b.raw_bbs());
-        let changed = pa.iter().zip(&ba).chain(pst.iter().zip(st)).fold(0, |m, (x, y)| m | (x ^ y));
+        let changed = pa.iter().zip(&ba).fold(0, |m, (x, y)| m | (x ^ y));
         let mut f = [0u16; 2];
         for sq in marked_pos(changed) {
             for v in 0..2 {
                 let a = &mut acc[v * self.acc..(v + 1) * self.acc];
-                let n = self.square_rows(prev, pst, h, v == 1, sq, &mut f);
+                let n = square_features(prev, h, v == 1, sq, &mut f);
                 for &x in &f[..n] {
                     self.sub_row(x, a);
                 }
-                let n = self.square_rows(b, st, h, v == 1, sq, &mut f);
+                let n = square_features(b, h, v == 1, sq, &mut f);
                 for &x in &f[..n] {
                     self.add_row(x, a);
                 }
@@ -741,8 +658,6 @@ pub struct Cache {
     /// computed), the board's `raw_bbs`, then the two embeddings (`emb` bytes each).
     slots: Vec<u64>,
     accs: Vec<i16>,
-    /// Each slot's board's attack status.
-    status: Vec<Status>,
     /// Scratch for a position's relation features.
     rel: Vec<u16>,
 }
@@ -752,7 +667,7 @@ impl Cache {
     const USED: u64 = 1 << 32;
 
     pub fn new() -> Cache {
-        Cache { acc: 0, emb: 0, stride: 0, slots: Vec::new(), accs: Vec::new(), status: Vec::new(), rel: Vec::with_capacity(MAX_RELATIONS) }
+        Cache { acc: 0, emb: 0, stride: 0, slots: Vec::new(), accs: Vec::new(), rel: Vec::with_capacity(MAX_RELATIONS) }
     }
 
     /// Forget every entry (another model, or a new one).
@@ -789,7 +704,6 @@ impl Cache {
             self.stride = 13 + 2 * m.emb.div_ceil(8);
             self.slots = vec![0; n * self.stride];
             self.accs = vec![0; n * 2 * m.acc];
-            self.status = vec![[0; 3]; n];
         }
         let i = Self::slot(s, bi.l, bi.t, bi.c);
         let bit = 2u64 << (32 + stm as u32);
@@ -816,15 +730,13 @@ impl Cache {
                         break;
                     }
                 }
-                let st = m.status_of(b);
                 match from {
                     Some((p, j)) => {
                         acc.copy_from_slice(&self.accs[j * 2 * m.acc..(j + 1) * 2 * m.acc]);
-                        m.update_board((p, &self.status[j]), (b, &st), h, acc);
+                        m.update_board(p, b, h, acc);
                     }
-                    None => m.refresh_board(b, &st, h, acc),
+                    None => m.refresh_board(b, h, acc),
                 }
-                self.status[i] = st;
                 self.accs[i * 2 * m.acc..(i + 1) * 2 * m.acc].copy_from_slice(acc);
                 let e = &mut self.slots[i * w..i * w + 13];
                 e[0] = Self::USED | h as u32 as u64;
