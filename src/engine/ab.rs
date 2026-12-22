@@ -1630,7 +1630,7 @@ impl AlphaBeta {
         // The network's share of the evaluation (`EvalBlend`), at full strength with one loaded.
         let blend = if self.skill_level == 8 && self.nnue.is_some() { self.nnue_blend } else { 0 };
         // The handcrafted counts: for the handcrafted evaluation, or a network that reads them.
-        let sd = (blend < 100 || self.nnue.as_ref().is_some_and(|m| m.use_dense)).then(|| hce::sides_with(s, &mut *self.terms));
+        let sd = (blend < 100 || self.nnue.as_ref().is_some_and(|m| m.use_dense)).then(|| hce::sides_with(s, &mut *self.terms, blend < 100));
         let nn = match &self.nnue {
             Some(m) if blend > 0 => Some(m.evaluate(s, sd.as_ref(), &mut self.nnue_cache).clamp(-EVAL_MAX, EVAL_MAX)),
             _ => None,
@@ -1677,7 +1677,7 @@ impl AlphaBeta {
     /// The handcrafted and network evaluations of `s` (side to move's view) before the blend,
     /// for fitting `EvalBlend` offline (`ktools blendfit`).
     pub fn eval_parts(&mut self, s: &State) -> (i32, Option<i32>) {
-        let sd = hce::sides_with(s, &mut *self.terms);
+        let sd = hce::sides_with(s, &mut *self.terms, true);
         let nn = self.nnue.as_ref().map(|m| m.evaluate(s, Some(&sd), &mut self.nnue_cache).clamp(-EVAL_MAX, EVAL_MAX));
         (self.handcrafted(s, &sd), nn)
     }
