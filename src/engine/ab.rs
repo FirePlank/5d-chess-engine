@@ -649,16 +649,6 @@ impl TtTable {
         self.probe(key, |e| (e.depth as i32 >= depth && matches!(e.bound, Bound::Lower | Bound::Exact) && e.score >= beta && e.score.abs() < MATE - 1000).then_some(e.score)).flatten()
     }
 
-    /// The score above `alpha`, with its action, that a search of `key` to `depth` or deeper
-    /// already reached.
-    fn raised(&self, key: u64, depth: i32, alpha: i32) -> Option<(i32, MoveSeq)> {
-        self.probe(key, |e| {
-            let holds = e.depth as i32 >= depth && matches!(e.bound, Bound::Lower | Bound::Exact) && e.score > alpha && e.score.abs() < MATE - 1000;
-            (holds && !e.action.is_empty()).then(|| (e.score, e.action.clone()))
-        })
-        .flatten()
-    }
-
     /// The slots of `key`'s bucket.
     #[inline]
     fn bucket(&self, key: u64) -> &[TtSlot] {
@@ -4795,19 +4785,6 @@ impl AlphaBeta {
                             self.proven = false;
                             break 'search Some(v);
                         }
-                        // Another thread raised alpha here meanwhile.
-                        if self.smp && pv && !excl_node
-                            && let Some((v, a)) = self.tt.raised(key, depth, alpha) {
-                            (best, best_proven, all_proven) = (v, false, false);
-                            self.pv_clear(ply + 1);
-                            self.pv_update(ply, &a);
-                            best_action = a;
-                            if v >= beta {
-                                self.proven = false;
-                                break 'search Some(v);
-                            }
-                            alpha = v;
-                        }
                         if !last && self.tt.is_busy(bkey) {
                             put_off.push((Some(index), item));
                             continue;
@@ -5030,10 +5007,6 @@ impl AlphaBeta {
                             alpha = v;
                             if pv {
                                 self.pv_update(ply, &act);
-                                // For the threads searching this node too (`TtTable::raised`).
-                                if self.smp && v < beta && v.abs() < MATE - 1000 && !excl_node {
-                                    self.tt_store(key, depth, Bound::Lower, v, false, &act, tt_pv);
-                                }
                             }
                         }
                     }
@@ -5636,8 +5609,6 @@ struct HelperJob {
     counters: Arc<Vec<NodeCounter>>,
     done: std::sync::mpsc::Sender<ThreadResult>,
     root_checks: Arc<std::collections::HashMap<MoveSeq, Vec<FullMove>>>,
-    root_exclude: Vec<FullMove>,
-    root_require: Option<RootRequire>,
 }
 
 enum HelperMsg {
@@ -5686,12 +5657,11 @@ impl Helper {
                     match msg {
                         HelperMsg::NewGame => {
                             e.history.iter_mut().for_each(|h| *h = 0);
-                            e.cap_history.iter_mut().for_each(|h| *h = 0);
                             e.cont_history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
                         }
                         HelperMsg::Search(job) => {
-                            let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, rep, start, tt, stop, counters, done, root_checks, root_exclude, root_require } = *job;
+                            let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, rep, start, tt, stop, counters, done, root_checks } = *job;
                             if stop.load(Ordering::Relaxed) {
                                 continue; // That search is over already.
                             }
@@ -5699,8 +5669,6 @@ impl Helper {
                             e.multipv = multipv;
                             e.rep = rep;
                             e.root_checks = root_checks;
-                            e.root_exclude = root_exclude;
-                            e.root_require = root_require;
                             if !match (&e.nnue, &nnue) {
                                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                                 (None, None) => true,
@@ -6243,8 +6211,6 @@ impl AlphaBeta {
                 counters: counters.clone(),
                 done: done.clone(),
                 root_checks: self.root_checks.clone(),
-                root_exclude: self.root_exclude.clone(),
-                root_require: self.root_require.clone(),
             };
             if h.tx.send(HelperMsg::Search(Box::new(job))).is_ok() {
                 launched += 1;
