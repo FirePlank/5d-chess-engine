@@ -4283,6 +4283,8 @@ impl AlphaBeta {
         self.quiets[ply].0.clear();
         self.tacticals[ply].0.clear();
         let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
+        // The action that led here answered a check (the parent's bit).
+        let evaded = self.hist_chk >> 17 & 1 != 0;
         self.hist_chk = (known_check == Some(true)) as usize * (1 << 17) | Self::multi_board_bit(s);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
@@ -4398,8 +4400,10 @@ impl AlphaBeta {
             }
             // Razoring (Stockfish): an evaluation far below alpha is checked by quiescence alone;
             // its fail low stands (the margin grows with depth squared: it converges). The
-            // October test used 500 at depth 1, about a twentieth of Stockfish's margin.
-            {
+            // October test used 500 at depth 1, about a twentieth of Stockfish's margin. Not right
+            // after the opponent answered a check: the material a mating attack gave up is what
+            // puts the evaluation that far below, and quiescence sees no mate in one.
+            if !evaded {
                 let e = self.static_eval(s);
                 if e < beta - 1 - RAZOR_BASE - RAZOR_SQ * depth * depth {
                     let v = self.qsearch_here(s, ply, beta - 1, beta, QDEPTH, Some(false));
