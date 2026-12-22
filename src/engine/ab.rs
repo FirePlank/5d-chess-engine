@@ -4428,7 +4428,7 @@ impl AlphaBeta {
             depth
         };
         let before_iir = depth;
-        let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !evaded && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
+        let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
         // the static evaluation that let the null move be tried misses it. The node's actions
