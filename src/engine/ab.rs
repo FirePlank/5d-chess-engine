@@ -84,6 +84,8 @@ const QCAP_LAST: usize = 2;
 const GAIN_MEMO_BITS: u32 = 12;
 /// Slots of `AlphaBeta::mated_memo`, log2.
 const MATED_MEMO_BITS: u32 = 14;
+/// Slots of `AlphaBeta::lone_memo`, log2.
+const LONE_MEMO_BITS: u32 = 14;
 /// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
 /// travel): actions looked at in node order, and searched.
 const QT_GEN: usize = 8;
@@ -1031,6 +1033,10 @@ pub struct AlphaBeta {
     /// Positions in check with no legal action, proven by the evasion search (the proof is
     /// the same every time: they are mated again without building the evasions).
     mated_memo: Vec<u64>,
+    /// `lone_mate`'s line storage.
+    lone_buf: CheckBuf,
+    /// Positions without a `lone_mate` (as `mated_memo`).
+    lone_memo: Vec<u64>,
     /// The board NNUE that replaces the handcrafted evaluation at full strength (`EvalFile`),
     /// and its board embeddings.
     nnue: Option<Arc<super::nnue::Model>>,
@@ -1623,6 +1629,8 @@ impl AlphaBeta {
             known: KnownCache::new(),
             gain_memo: vec![(0, 0); 1 << GAIN_MEMO_BITS],
             mated_memo: vec![0; 1 << MATED_MEMO_BITS],
+            lone_buf: CheckBuf::default(),
+            lone_memo: vec![0; 1 << LONE_MEMO_BITS],
             nnue: super::nnue::embedded(),
             nnue_cache: Box::default(),
             nnue_blend: 100,
@@ -2473,6 +2481,66 @@ impl AlphaBeta {
             }
         }
         out
+    }
+
+    /// A checkmate by one travel played alone (not in `tried`) that creates a timeline and moves
+    /// the present back, giving check across time or timelines from its new board or onto it: the
+    /// mates `travel_mate` misses, at a cost of about 1% of the time.
+    fn lone_mate(&mut self, s: &mut State, info: &HcInfo, tried: &Tried) -> Option<MoveSeq> {
+        let fba = info.first_branch_axis();
+        if fba >= info.dimension() {
+            return None;
+        }
+        let (present, player) = s.get_present();
+        let (lo, hi) = s.get_lines_range();
+        let nl = s.new_line();
+        let (na, nb) = active_range_for(s.multiverse().layout(), lo.min(nl), hi.max(nl));
+        if nl < na || nl > nb {
+            return None;
+        }
+        let key = s.hash() | 1;
+        let slot = (key >> (64 - LONE_MEMO_BITS)) as usize;
+        if self.lone_memo[slot] == key {
+            return None;
+        }
+        // Each board travelled to with every piece arriving there on it (another copy where two
+        // kinds arrive on one square): a check with one of them is a check with all.
+        let mut boards: Vec<(crate::core::vec4::Vec4, Board)> = Vec::new();
+        let mut travels: Vec<(usize, FullMove, Piece)> = Vec::new();
+        for i in info.get_universe()[fba].iter() {
+            let Some((m, mover)) = info.branch_arrival(i) else { continue };
+            if m.to.t() >= present {
+                continue;
+            }
+            let mover = if player { to_black(mover) } else { mover };
+            let (to, xy, b) = (m.to.tl(), m.to.xy(), s.board(m.to.l(), m.to.t(), player));
+            let k = boards.iter().position(|x| x.0 == to && [b.get_piece(xy), mover].contains(&x.1.get_piece(xy))).unwrap_or_else(|| {
+                boards.push((to, *b));
+                boards.len() - 1
+            });
+            boards[k].1 = boards[k].1.replace_piece(xy, mover);
+            travels.push((k, m, mover));
+        }
+        let mut checks = CheckPosition::with_range_in(s, lo.min(nl), hi.max(nl), std::mem::take(&mut self.lone_buf));
+        let gives: Vec<bool> = boards.iter().map(|(to, b)| checks.new_line_check(nl, (to.t() + 1, player), b)).collect();
+        travels.retain(|&(k, m, mover)| {
+            gives[k] && checks.new_line_check(nl, (m.to.t() + 1, player), &s.board(m.to.l(), m.to.t(), player).replace_piece(m.to.xy(), mover))
+        });
+        self.lone_buf = checks.into_buf();
+        for (_, m, _) in travels {
+            let mut act = MoveSeq::new();
+            act.push(m);
+            let Some(mark) = Self::make_checked(s, &act) else { continue };
+            let mate = self.in_check(s) && !tried.contains(&act) && self.is_mate(s);
+            s.unmake(mark);
+            if mate {
+                return Some(act);
+            }
+        }
+        if !interrupted() {
+            self.lone_memo[slot] = key;
+        }
+        None
     }
 
     /// Whether the piece `mover` of `player` travelling by `m` attacks an enemy royal on the
@@ -5130,6 +5198,27 @@ impl AlphaBeta {
                     outcome = Some(best);
                     break;
                 }
+            }
+        }
+        // No cutoff: a travel left out by the cap or by `without_future` may mate at once.
+        if outcome.is_none() && !excl_node && best < MATE - 1000 {
+            let mate = self.lone_mate(s, &nb.info, &pre_tried);
+            if interrupted() {
+                self.aborted = true;
+                outcome = Some(0);
+            } else if let Some(act) = mate {
+                self.bufs.push(nb);
+                let v = MATE - (ply as i32 + 1);
+                self.pv_clear(ply + 1);
+                if pv {
+                    self.pv_update(ply, &act);
+                }
+                self.tt_store(key, depth, Bound::Exact, mate_to_tt(v, ply), true, &act, tt_pv);
+                if ply <= MAX_PLY {
+                    self.mate_killers[ply] = Some(act);
+                }
+                self.proven = true;
+                return v;
             }
         }
         // Every action searched loses to a mate: the ones with a move on a board the side to
