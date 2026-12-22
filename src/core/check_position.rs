@@ -256,6 +256,21 @@ impl<'a> CheckPosition<'a> {
         self.royals = [self.royals[0] | royals_of(b, false), self.royals[1] | royals_of(b, true)];
     }
 
+    /// Whether `b`, put at turn `at` on line `l` (one the state doesn't have), gives a check of the
+    /// side to move there to another board or gets one from another, in a position without such
+    /// checks before.
+    pub fn new_line_check(&mut self, l: i32, at: Turn, b: &Board) -> bool {
+        let (v, i) = (v_of(at), (l - self.first_line) as usize);
+        self.lines[i] = LineView { start: v, end: v, added_start: v, added: b, ..NO_LINE };
+        // Only the new board's royals can be newly attacked from the other boards.
+        let others = std::mem::replace(&mut self.royals, [royals_of(b, false), royals_of(b, true)]);
+        let attacked = self.first_check(at.1, false).is_some();
+        self.royals = others;
+        let r = attacked || self.first_check_in(at.1, &[l]).is_some();
+        self.lines[i] = NO_LINE;
+        r
+    }
+
     /// Board at half-turn `v` of line `l`.
     #[inline(always)]
     fn board_v(&self, l: i32, v: i32) -> Option<&'a Board> {
