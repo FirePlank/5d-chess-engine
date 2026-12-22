@@ -26,11 +26,8 @@ ROLES = int(__import__('os').environ.get('NNUE_ROLES', 6))
 # Dense inputs (nnue::ND); NNUE_ND for exports made with more of the handcrafted terms.
 ND = int(__import__('os').environ.get('NNUE_ND', 2 * 54 + 2 * 30 + 4))
 NR = 2 * 12 * 9 * 5 * 2 * 2 + 2 * 12 * 12 * 5 * 2  # relation features (nnue::NR)
-MAGIC = b'KNNUE003'
-# A network whose head also reads each role's elementwise max of the board embeddings.
-MAGIC_MAX = b'KNNUE004'
+MAGIC = b'KNNUE011'
 # One head per bucket of the active timeline count (nnue::bucket): 1, 2, 3-4, 5 or more.
-MAGIC_BUCKETS = b'KNNUE006'
 BUCKETS, LINES = 4, ND - 4
 REC = np.dtype([('h', '<f4', 4), ('d', '<i2', ND)])
 BRD = np.dtype([('rec', '<u4'), ('role', '<u2'), ('n', '<u2'), ('off', '<u8')])
@@ -318,7 +315,7 @@ class Net(torch.nn.Module):
                 w.clamp_(-127 / 64, 127 / 64)
 
     def quantize(self):
-        """The engine's integer model (src/engine/nnue.rs, KNNUE002), as numpy arrays."""
+        """The engine's integer model (src/engine/nnue.rs, KNNUE011), as numpy arrays."""
         g = lambda t: t.detach().cpu().double().numpy()
         r = lambda a: np.floor(a + 0.5).astype(np.int64)
         q = {
@@ -329,8 +326,8 @@ class Net(torch.nn.Module):
             'rel_w': r(g(self.rel.weight)[:, :self.racc] * ONE).astype(np.int16),
             'rel_b': r(g(self.rb)[:self.racc] * ONE).astype(np.int32),
             'dense_m': r(g(self.dense_mul) * ONE * (1 << FIX)).astype(np.int32),
-            'head_w': np.clip(r(np.stack(np.split(g(self.lh.weight), self.heads)).transpose(0, 2, 1) * 64), -128, 127).astype(np.int8),
-            'head_b': r(g(self.lh.bias) * ONE * 64).astype(np.int32),
+            'head_w': np.clip(r(np.stack(np.split(g(self.lh.weight), self.heads)).transpose(0, 2, 1) * (1 << HEAD_SHIFT)), -32767, 32767).astype(np.int16),
+            'head_b': r(g(self.lh.bias) * ONE * (1 << HEAD_SHIFT)).astype(np.int32),
             'out_w': r(g(self.lo.weight).reshape(-1) * 64).astype(np.int32),
             'out_b': r(g(self.lo.bias) * ONE * 64).astype(np.int32),
             'out_q': int(r(np.array(self.out_scale / (ONE * 64) * (1 << FIX)))),
@@ -345,14 +342,15 @@ class Net(torch.nn.Module):
 FT_MAX = 1.9       # |first-layer weight|: 128 features * 1.9 + bias stays inside i16 at scale ONE
 ONE = 127          # nnue::ONE
 SHIFT = 6          # nnue::SHIFT
+HEAD_SHIFT = 8     # nnue::HEAD_SHIFT
 FIX = 16           # nnue::FIX
 MAX_FEATURES = 128  # nnue::MAX_BOARD_FEATURES
 
 
 def qbytes(q):
-    assert q['heads'] == 1 or not q.get('pool_max'), 'no engine format for buckets with max pooling'
-    out = bytearray(MAGIC_BUCKETS if q['heads'] > 1 else MAGIC_MAX if q.get('pool_max') else MAGIC)
-    out += struct.pack('<9I', NB, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']))
+    assert not q.get('pool_max'), 'max pooling has no engine format'
+    out = bytearray(MAGIC)
+    out += struct.pack('<10I', NB, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'])
     for k in ('ft_w', 'ft_b', 'l2_w', 'l2_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
         out += np.ascontiguousarray(q[k]).astype(q[k].dtype.newbyteorder('<')).tobytes()
     out += struct.pack('<i', q['out_q'])
@@ -402,7 +400,7 @@ def qforward(q, b):
     x = np.concatenate(parts + [np.minimum(counts * ONE, 32767), ract, dq], 1)
     k = bucket(b['dense'][:, LINES]).numpy() if q['heads'] > 1 else np.zeros(n, dtype=np.int64)
     s = q['head_b'].reshape(-1, hid)[k].astype(np.int64) + np.einsum('ni,nih->nh', x, q['head_w'].reshape(q['heads'], -1, hid).astype(np.int64)[k])
-    h = np.clip(s >> SHIFT, 0, ONE)
+    h = np.clip(s >> HEAD_SHIFT, 0, ONE)
     o = q['out_b'][k] + (h * q['out_w'].reshape(-1, hid)[k].astype(np.int64)).sum(1)
     return shr_round(o * q['out_q'], FIX)
 
@@ -568,8 +566,8 @@ def main():
     ap.add_argument('--hidden', type=int, default=32)
     ap.add_argument('--racc', type=int, default=64, help='relation accumulator width')
     ap.add_argument('--no-dense', action='store_true', help='without the handcrafted counts (a pure NNUE)')
-    ap.add_argument('--pool-max', action='store_true', help="the head also reads each role's elementwise max of the board embeddings (KNNUE004)")
-    ap.add_argument('--buckets', action='store_true', help='one head per bucket of the active timeline count (KNNUE006)')
+    ap.add_argument('--pool-max', action='store_true', help="the head also reads each role's elementwise max of the board embeddings (trainer-only)")
+    ap.add_argument('--buckets', action='store_true', help='one head per bucket of the active timeline count')
     ap.add_argument('--k', type=float, default=4350.0, help='internal units per logistic unit')
     ap.add_argument('--lam', type=float, default=0.9, help='teacher share of the target')
     ap.add_argument('--epochs', type=int, default=10)
