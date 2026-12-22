@@ -1577,7 +1577,7 @@ impl AlphaBeta {
             mated_memo: vec![0; 1 << MATED_MEMO_BITS],
             nnue: super::nnue::embedded(),
             nnue_cache: Box::default(),
-            nnue_blend: 75,
+            nnue_blend: 85,
             last_score: 0,
             last_proven: false,
             resume: None,
