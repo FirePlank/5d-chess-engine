@@ -1,7 +1,7 @@
 """Error of nets on positions quiescence evaluated (`ktools leafgen`): leaf_eval.py prefix,prefix net.pt[=elo] ..."""
 import sys
 import numpy as np, torch
-sys.path.insert(0, 'scripts/nnue')
+sys.path.insert(0, __import__('os').path.dirname(__import__('os').path.abspath(__file__)))
 import train as T
 K = 4350.0
 dev = 'cuda'
