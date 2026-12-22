@@ -62,6 +62,10 @@ fn board_diff(a: &Board, b: &Board) -> Bitboard {
 pub const INF: i32 = 32000;
 const MAX_PLY: usize = 128;
 
+/// The search for actions with a wasted move at a node lost to a mate gives up after
+/// generating this many times the action cap.
+const WASTED_GEN: usize = 4;
+
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
@@ -3244,25 +3248,39 @@ impl AlphaBeta {
         (b, recheck)
     }
 
-    /// Root actions with a move on a board the side to move need not play (the ones
-    /// `without_future` leaves out) that `roots` lacks: at most `ROOT_WIDEN_CAP`, in the
-    /// cursor's order (checks, then captures), travels first.
-    fn root_widen(&self, root: &State, roots: &[(i32, MoveSeq)]) -> Vec<(i32, MoveSeq)> {
-        let (hc, ss) = HcInfo::build_hc(root);
-        if !Self::trims_future(root, &hc, &ss) {
-            return Vec::new();
-        }
-        let mut cursor = BestFirstCursor::default();
-        self.start_actions(root, &hc, &mut cursor, &mut OrderScratch::default(), Self::future_only(root, &hc, &ss), false);
+    /// Root actions `roots` lacks: with a move on a board the side to move need not play (the
+    /// ones `without_future` leaves out), then any other, wasted moves included (see
+    /// `wasted_problem`). At most `ROOT_WIDEN_CAP` of each, in the cursor's order (checks, then
+    /// captures), travels first; and whether that is every legal action.
+    fn root_widen(&self, root: &State, roots: &[(i32, MoveSeq)]) -> (Vec<(i32, MoveSeq)>, bool) {
+        let (mut hc, ss) = HcInfo::build_hc(root);
+        let mut seen: std::collections::HashSet<MoveSeq> = roots.iter().map(|r| r.1.clone()).collect();
         let mut out: Vec<(i32, MoveSeq)> = Vec::new();
-        while out.len() < ROOT_WIDEN_CAP {
-            let Some(a) = cursor.next(&hc, root) else { break };
-            if !roots.iter().any(|r| r.1 == a) {
-                out.push((self.action_score(root, &a, 0), a));
+        let mut complete = false;
+        for wasted in [false, true] {
+            if !wasted && !Self::trims_future(root, &hc, &ss) {
+                continue;
+            }
+            hc.keep_wasted = wasted;
+            let space = if wasted { SearchSpace::from_vec(ss.hcs.clone()) } else { Self::future_only(root, &hc, &ss) };
+            let mut cursor = BestFirstCursor::default();
+            self.start_actions(root, &hc, &mut cursor, &mut OrderScratch::default(), space, false);
+            if wasted {
+                cursor.set_budget(Some(ROOT_GEN_STEPS));
+            }
+            let first = out.len();
+            while out.len() < first + ROOT_WIDEN_CAP {
+                let Some(a) = cursor.next(&hc, root) else {
+                    complete = wasted && !cursor.budget_spent() && !interrupted();
+                    break;
+                };
+                if !self.root_excluded(&a) && seen.insert(a.clone()) {
+                    out.push((self.action_score(root, &a, 0), a));
+                }
             }
         }
         out.sort_by_key(|(_, a)| !a.iter().any(|m| m.from.tl() != m.to.tl()));
-        out
+        (out, complete)
     }
 
     /// Order the node's coordinates into `cursor` and start it on `ss`.
@@ -3607,6 +3625,12 @@ impl AlphaBeta {
 
     /// Play a remembered action (TT/killer) only if it is legal in `s`.
     fn make_checked(s: &mut State, act: &MoveSeq) -> Option<Mark> {
+        Self::make_legal(s, act, false)
+    }
+
+    /// `make_checked`; with `keep_wasted`, also an action with a wasted move (the best action
+    /// of a node that had to search those, see `wasted_problem`).
+    fn make_legal(s: &mut State, act: &MoveSeq, keep_wasted: bool) -> Option<Mark> {
         let _prof = crate::misc::prof::scope(11);
         let player = s.get_present().1;
         let mark = s.mark();
@@ -3630,7 +3654,7 @@ impl AlphaBeta {
             }
         }
         // A remembered action that wastes a move here is not one the search would generate.
-        let wasted = |s: &State| branching != 0 && plays_wasted_move(s, act, |i| i >= 64 || branching >> i & 1 != 0);
+        let wasted = |s: &State| !keep_wasted && branching != 0 && plays_wasted_move(s, act, |i| i >= 64 || branching >> i & 1 != 0);
         if ok && !wasted(s) && s.submit::<false>() && !s.royal_capturable(s.get_present().1) {
             return Some(mark);
         }
@@ -4046,7 +4070,7 @@ impl AlphaBeta {
                         break;
                     }
                     // Every evasion was searched (but the left-out variants).
-                    if excluded_any {
+                    if excluded_any || info.wasted_cut.get() {
                         all_proven = false;
                     }
                     break 'search false;
@@ -4474,7 +4498,7 @@ impl AlphaBeta {
             }
             self.prev_keys[ply] = remembered_key(s, &act);
             self.note_prior(s, &act, ply, self.prev_keys[ply] != NO_KEY);
-            let Some(mark) = Self::make_checked(s, &act) else { continue };
+            let Some(mark) = Self::make_legal(s, &act, tt_action.as_ref() == Some(&act)) else { continue };
             if bkey != 0 {
                 self.tt.set_busy(bkey, true);
             }
@@ -5041,90 +5065,111 @@ impl AlphaBeta {
                 }
             }
         }
-        let mut widen_complete = false;
-        if outcome.is_none() && best < -MATE + 1000 && full.as_ref().is_some_and(|f| Self::trims_future(s, &nb.info, f)) {
-            let space = Self::future_only(s, &nb.info, full.as_ref().expect("checked"));
-            {
-                let NodeBufs { info, cursor, order, .. } = &mut *nb;
-                self.order_skipped(s, info, order, cursor);
+        // Every action searched loses to a mate: before that counts, the ones left out for
+        // looking pointless are searched: with a move on a board the side to move need not
+        // play (`without_future`), then with a wasted move (`wasted_problem`).
+        let trimmed = outcome.is_none() && best < -MATE + 1000 && full.as_ref().is_some_and(|f| Self::trims_future(s, &nb.info, f));
+        let mut wasted_cut = false;
+        let mut complete = [false; 2];
+        for pass in 0..2 {
+            if pass == 1 {
+                wasted_cut = nb.info.wasted_cut.get();
             }
-            nb.cursor.restart(&nb.info, space);
-            let mut widened = 0usize;
-            outcome = 'widen: loop {
-                // A batch in the cursor's order (checks, then captures), travels first.
-                let mut batch: Vec<MoveSeq> = Vec::with_capacity(BATCH);
-                let mut done = false;
-                while batch.len() < BATCH {
-                    if self.check_abort() {
-                        break 'widen Some(0);
-                    }
-                    let next = {
-                        let NodeBufs { info, cursor, order, .. } = &mut *nb;
-                        cursor.next_with(info, s, &mut |o, sc| self.branch_order(s, info, order, o, sc))
-                    };
-                    match next {
-                        Err(NeedBranch) => nb.info.materialize_branch(s),
-                        Ok(None) if interrupted() => {
-                            self.aborted = true;
+            if outcome.is_some() || best >= -MATE + 1000 || !(if pass == 0 { trimmed } else { wasted_cut }) {
+                continue;
+            }
+            if pass == 0 {
+                let space = Self::future_only(s, &nb.info, full.as_ref().expect("checked"));
+                {
+                    let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                    self.order_skipped(s, info, order, cursor);
+                }
+                nb.cursor.restart(&nb.info, space);
+            } else {
+                let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                let space = info.rebuild(s, true);
+                info.keep_wasted = true;
+                self.start_actions(s, info, cursor, order, space, true);
+            }
+                let (mut widened, mut made) = (0usize, 0usize);
+                outcome = 'widen: loop {
+                    // A batch in the cursor's order (checks, then captures), travels first.
+                    let mut batch: Vec<MoveSeq> = Vec::with_capacity(BATCH);
+                    let mut done = false;
+                    while batch.len() < BATCH {
+                        if self.check_abort() {
                             break 'widen Some(0);
                         }
-                        Ok(None) => {
-                            done = true;
-                            break;
-                        }
-                        Ok(Some(act)) => {
-                            if !pre_tried.contains(&act) {
-                                batch.push(act);
+                        let next = {
+                            let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                            cursor.next_with(info, s, &mut |o, sc| self.branch_order(s, info, order, o, sc))
+                        };
+                        match next {
+                            Err(NeedBranch) => nb.info.materialize_branch(s),
+                            Ok(None) if interrupted() => {
+                                self.aborted = true;
+                                break 'widen Some(0);
+                            }
+                            Ok(None) => {
+                                done = true;
+                                break;
+                            }
+                            Ok(Some(act)) => {
+                                made += 1;
+                                if !pre_tried.contains(&act) && (pass == 0 || crate::core::naive::wastes_moves(s, &act)) {
+                                    batch.push(act);
+                                } else if pass == 1 && made > WASTED_GEN * cap {
+                                    break 'widen None;
+                                }
                             }
                         }
                     }
-                }
-                batch.sort_by_key(|a| !a.iter().any(|m| m.from.tl() != m.to.tl()));
-                for act in batch {
-                    if widened >= cap {
-                        break 'widen None;
-                    }
-                    self.prev_keys[ply] = action_key(s, &act);
-                    self.note_prior(s, &act, ply, true);
-                    let mark = Self::make(s, &act);
-                    let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
-                    let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
-                    if self.aborted {
-                        break 'widen Some(0);
-                    }
-                    widened += 1;
-                    searched += 1;
-                    all_proven &= self.proven;
-                    if v > best {
-                        best = v;
-                        best_proven = self.proven;
-                        best_action = act.clone();
-                        if v > alpha {
-                            alpha = v;
-                            if pv {
-                                self.pv_update(ply, &act);
+                    batch.sort_by_key(|a| !a.iter().any(|m| m.from.tl() != m.to.tl()));
+                    for act in batch {
+                        if widened >= cap {
+                            break 'widen None;
+                        }
+                        self.prev_keys[ply] = action_key(s, &act);
+                        self.note_prior(s, &act, ply, true);
+                        let mark = Self::make(s, &act);
+                        let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
+                        let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
+                        if self.aborted {
+                            break 'widen Some(0);
+                        }
+                        widened += 1;
+                        searched += 1;
+                        all_proven &= self.proven;
+                        if v > best {
+                            best = v;
+                            best_proven = self.proven;
+                            best_action = act.clone();
+                            if v > alpha {
+                                alpha = v;
+                                if pv {
+                                    self.pv_update(ply, &act);
+                                }
                             }
                         }
-                    }
-                    if alpha >= beta {
-                        self.on_cutoff(s, &act, depth, ply);
-                        if best >= MATE - 1000 && ply <= MAX_PLY {
-                            self.mate_killers[ply] = Some(act.clone());
+                        if alpha >= beta {
+                            self.on_cutoff(s, &act, depth, ply);
+                            if best >= MATE - 1000 && ply <= MAX_PLY {
+                                self.mate_killers[ply] = Some(act.clone());
+                            }
+                            let proven = mate_proven(best, best_proven, false);
+                            self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                            self.proven = proven;
+                            break 'widen Some(best);
                         }
-                        let proven = mate_proven(best, best_proven, false);
-                        self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
-                        self.proven = proven;
-                        break 'widen Some(best);
+                        if v > -MATE + 1000 {
+                            break 'widen None;
+                        }
                     }
-                    if v > -MATE + 1000 {
-                        break 'widen None;
+                    if done {
+                        complete[pass] = true;
+                        break None;
                     }
-                }
-                if done {
-                    widen_complete = true;
-                    break None;
-                }
-            };
+                };
         }
         // A mated score needs every legal action searched: the cursor ran out, none was left
         // out, and every move on an optional board `without_future` dropped was searched
@@ -5134,7 +5179,8 @@ impl AlphaBeta {
             && best < -MATE + 1000
             && exhausted
             && !skipped
-            && (widen_complete || !full.as_ref().is_some_and(|f| Self::trims_future(s, &nb.info, f)));
+            && (complete[0] || !trimmed)
+            && (complete[1] || !wasted_cut);
         self.bufs.push(nb);
         if let Some(v) = outcome {
             // (A cutoff has set `proven`; an abort returns 0.)
@@ -5435,7 +5481,7 @@ impl AlphaBeta {
         s.enable_undo();
         let mut seen = vec![s.hash()];
         for act in pv {
-            if Self::make_checked(&mut s, act).is_none() {
+            if Self::make_legal(&mut s, act, true).is_none() {
                 return line;
             }
             seen.push(s.hash());
@@ -5443,7 +5489,7 @@ impl AlphaBeta {
         }
         while line.len() < len {
             let Some(act) = self.tt.probe(s.hash(), |e| e.action.clone()) else { break };
-            if act.is_empty() || Self::make_checked(&mut s, &act).is_none() {
+            if act.is_empty() || Self::make_legal(&mut s, &act, true).is_none() {
                 break;
             }
             if seen.contains(&s.hash()) {
@@ -6057,9 +6103,9 @@ impl AlphaBeta {
             return None;
         }
         // Every legal root action is searched (for proving that the root is mated).
-        let roots_complete = complete && !full.as_ref().is_some_and(|f| Self::trims_future(root, &hc, f));
+        let roots_complete = complete && !hc.wasted_cut.get() && !full.as_ref().is_some_and(|f| Self::trims_future(root, &hc, f));
         // A forced action on the clock is played at once.
-        if complete && roots.len() == 1 && plan.as_ref().is_some_and(|p| p.clock) && future_mate.is_none() {
+        if complete && !hc.wasted_cut.get() && roots.len() == 1 && plan.as_ref().is_some_and(|p| p.clock) && future_mate.is_none() {
             return Some(Action::from_seq(&roots[0].1, root));
         }
         // A checking travel the root's actions come to late or never (one creating a timeline
@@ -6206,7 +6252,7 @@ impl AlphaBeta {
         &mut self,
         root: &State,
         mut roots: Vec<(i32, MoveSeq)>,
-        roots_complete: bool,
+        mut roots_complete: bool,
         max_depth: i32,
         start: Instant,
         plan: Option<&TimePlan>,
@@ -6423,7 +6469,8 @@ impl AlphaBeta {
             // searched early) and the depth is searched again (they may mate sooner or save).
             if !self.aborted && !root_widened && iter_best.as_ref().is_some_and(|b| b.0 < -MATE + 1000 || (b.0 > MATE - 1000 && b.0 <= MATE - 5)) {
                 root_widened = true;
-                let extra = self.root_widen(root, &roots);
+                let (extra, complete) = self.root_widen(root, &roots);
+                roots_complete |= complete;
                 if !extra.is_empty() {
                     // Preserve the winning candidate ahead of the optional actions.
                     // On a losing mate, keep searching the new defenses first.
@@ -7118,6 +7165,22 @@ mod tests {
         let v = e.negamax(&mut s, 4, 3, -INF, INF, true);
         assert_eq!(v, MATE - 4, "the mate in one from the inactive timeline");
         assert_eq!(e.pv_rows[3][0], MoveSeq::from(&[FullMove::parse("(2T1)d5(0T1)b3").unwrap()][..]));
+    }
+
+    /// The only escape from a mate in three takes a bishop on an inactive board ((2T2)Bb1x(3T2)a1:
+    /// White is stalemated later), a wasted move the generator leaves out: no mate is claimed
+    /// before those are searched.
+    #[test]
+    fn no_mate_claim_refuted_by_a_wasted_move() {
+        let s = crate::core::perft::parse_g_line("G 15 size 2x2 odd fen [bn/NB:0:1:w] [B1/1K*:-1:1:w] [k*1/1b:1:1:w] moves (0T1)b1(1T1)a1 (-1T1)a2(0T1)b2 submit (2T1)a2b1 (1T1)a2a1 (0T1)a2(-1T1)a1 submit (-1T2)b1a1 (2T2)b2(1T2)b1 (0T2)a1(2T2)b1 submit").unwrap();
+        for multipv in [1, 4] {
+            let mut e = AlphaBeta::new();
+            e.multipv = multipv;
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let best = e.find_best_move(&s, &Limits { depth: Some(12), ..Default::default() }, &stop, &mut |_| {}).unwrap();
+            assert!(e.last_score.abs() < 1000, "score {}", e.last_score);
+            assert!(best.moves().iter().any(|m| m.fm.to_string() == "(2T2)b1(3T2)a1"), "{:?}", best);
+        }
     }
 
     /// The same game two moves earlier: 3.(0T3)Ub1>>(0T1)d3 was reported as a mate in 4
