@@ -217,13 +217,13 @@ const ROOT_EFFORT_SCALE: f64 = 0.75;
 const RFP_DEPTH: i32 = 2;
 /// ProbCut's margin over beta (Stockfish's ~187 cp in this evaluation's units).
 /// Razoring margin below alpha: base plus per depth squared (Stockfish's scale).
-const RAZOR_BASE: i32 = 5600;
-const RAZOR_SQ: i32 = 3200;
-const PROBCUT_MARGIN: i32 = 2000;
+const RAZOR_BASE: i32 = 7000;
+const RAZOR_SQ: i32 = 4000;
+const PROBCUT_MARGIN: i32 = 2500;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
-const FUT_BASE: i32 = 480;
-const FUT_PER_PLY: i32 = 1200;
-const RFP_MARGIN: i32 = 200;
+const FUT_BASE: i32 = 600;
+const FUT_PER_PLY: i32 = 1500;
+const RFP_MARGIN: i32 = 250;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
 /// eval is at least beta, search the pass with depth reduced by NMP_R + depth / NMP_DIV.
 const NMP_MIN_DEPTH: i32 = 2;
