@@ -218,10 +218,6 @@ const PROBCUT_MARGIN: i32 = 2500;
 const FUT_BASE: i32 = 600;
 const FUT_PER_PLY: i32 = 1500;
 const RFP_MARGIN: i32 = 250;
-/// `nnue::Cache::doubt` of a node reduced less (above) or more (below): about a sixth and a
-/// quarter of the search's positions.
-const DOUBT_HIGH: u8 = 50;
-const DOUBT_LOW: u8 = 10;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
 /// eval is at least beta, search the pass with depth reduced by NMP_R + depth / NMP_DIV.
 const NMP_MIN_DEPTH: i32 = 2;
@@ -873,8 +869,6 @@ struct KnownSlot {
     key: u64,
     eval: i32,
     flags: u8,
-    /// `nnue::Cache::doubt` of the evaluation.
-    doubt: u8,
 }
 
 /// Static evaluation and in-check status by position hash (direct-mapped; a hit is a full
@@ -898,7 +892,7 @@ impl KnownCache {
     fn store(&mut self, i: usize, key: u64, f: impl FnOnce(&mut KnownSlot)) {
         let e = &mut self.slots[i];
         if e.key != key || e.flags == 0 {
-            *e = KnownSlot { key, eval: 0, flags: 0, doubt: 0 };
+            *e = KnownSlot { key, eval: 0, flags: 0 };
         }
         f(e);
     }
@@ -1626,17 +1620,12 @@ impl AlphaBeta {
     }
 
     fn static_eval(&mut self, s: &State) -> i32 {
-        self.eval_doubt(s).0
-    }
-
-    /// The static evaluation, and how far it is likely to be from a search's (`nnue::Cache::doubt`).
-    fn eval_doubt(&mut self, s: &State) -> (i32, u8) {
         let _prof = crate::misc::prof::scope(9);
         let key = s.hash();
         let i = self.known.slot(key);
         let e = self.known.slots[i];
         if e.key == key && e.flags & KNOWN_EVAL != 0 {
-            return (e.eval, e.doubt);
+            return e.eval;
         }
         // The network's share of the evaluation (`EvalBlend`), at full strength with one loaded.
         let blend = if self.skill_level == 8 && self.nnue.is_some() { self.nnue_blend } else { 0 };
@@ -1655,12 +1644,11 @@ impl AlphaBeta {
             (n, None) => n.unwrap_or(0),
         };
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
-        let doubt = if blend > 0 { self.nnue_cache.doubt } else { super::nnue::DOUBT_MEAN };
         self.known.store(i, key, |e| {
-            (e.eval, e.doubt) = (v, doubt);
+            e.eval = v;
             e.flags |= KNOWN_EVAL;
         });
-        (v, doubt)
+        v
     }
 
     /// Whether a piece other than a king can still move: one on a timeline's latest board,
@@ -4671,12 +4659,6 @@ impl AlphaBeta {
             let (amin, amax) = s.get_active_range();
             (amax - amin + 1).max(3)
         };
-        // Late moves are reduced less where the static evaluation is likely wrong, more where it is
-        // likely right.
-        let doubt_r = if node_check { 0 } else {
-            let d = self.eval_doubt(s).1;
-            (d < DOUBT_LOW) as i32 - (d > DOUBT_HIGH) as i32
-        };
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
         // The action cap stopped the loop with actions left (see the lone checks below).
@@ -4900,7 +4882,6 @@ impl AlphaBeta {
                             r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
-                            r += doubt_r;
                             // (To a quiescence search only where the formula alone reaches the
                             // whole depth, as at the root.)
                             let deep = lmr(depth, index) - 1 >= depth - 1;
