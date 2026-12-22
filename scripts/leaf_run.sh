@@ -35,7 +35,8 @@ s = s.replace('path: label_${{ matrix.shard }}.tsv', 'path: leaf_${{ matrix.shar
 open(p, 'w', encoding='utf8', newline='\n').write(s)
 EOF
 printf '{"name": "%s", "shards": %s, "nodes": 0, "max_seconds": %s}\n' "$NAME" "$SHARDS" "$MAXS" > .github/relabel.json
-git add -A src Cargo.toml Cargo.lock data .github "relabel/$NAME"
+# (An antivirus scan can hold a new object file for a moment.)
+for try in 1 2 3 4 5; do git add -A src Cargo.toml Cargo.lock data .github "relabel/$NAME" && break; [ $try = 5 ] && exit 1; sleep 3; done
 git commit -q -m "relabel: $NAME"
 SHA=$(git rev-parse HEAD)
 [ -z "${DRY:-}" ] || { git show --stat HEAD | tail -5; sed -n '/Label shard/,$p' .github/workflows/relabel.yml; exit 0; }
