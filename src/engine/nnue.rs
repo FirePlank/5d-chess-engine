@@ -268,21 +268,7 @@ pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
     }
 }
 
-/// One head, or (`MAGIC_BUCKETS`) one per `bucket` of the timeline count.
 const MAGIC: &[u8; 8] = b"KNNUE003";
-const MAGIC_BUCKETS: &[u8; 8] = b"KNNUE006";
-pub const BUCKETS: usize = 4;
-
-/// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
-#[inline]
-fn bucket(d: &[i16; ND]) -> usize {
-    match d[2 * hce::si::COUNT + 2 * hce::ex::COUNT] {
-        ..=1 => 0,
-        2 => 1,
-        3 | 4 => 2,
-        _ => 3,
-    }
-}
 
 static EMBEDDED: std::sync::OnceLock<Option<std::sync::Arc<Model>>> = std::sync::OnceLock::new();
 
@@ -313,14 +299,12 @@ pub struct Model {
     rel_b: Vec<i32>,
     /// Dense input i's activation is (d * dense_m[i]) >> FIX (rounded), at scale `ONE`.
     dense_m: Vec<i32>,
-    /// Heads (1 or `BUCKETS`), one after another in each of the arrays below.
-    heads: usize,
     /// [head inputs][hidden] (input-major) at scale 64; bias at `ONE` * 64.
     head_w: Vec<i8>,
     head_b: Vec<i32>,
     /// Output weights at scale 64 and bias at `ONE` * 64; the score is (out * out_q) >> FIX.
     out_w: Vec<i32>,
-    out_b: Vec<i32>,
+    out_b: i32,
     out_q: i32,
     /// `l2_w` by groups of 4 inputs: [input / 4][emb][4] (one `maddubs` group per output).
     l2_c: Vec<i8>,
@@ -341,13 +325,8 @@ impl Model {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
-        let heads = match bytes.get(..8) {
-            Some(m) if m == MAGIC => 1,
-            Some(m) if m == MAGIC_BUCKETS => BUCKETS,
-            _ => 0,
-        };
-        if bytes.len() < 44 || heads == 0 {
-            return Err("not a kairos NNUE file (KNNUE003 or KNNUE006)".into());
+        if bytes.len() < 44 || &bytes[..8] != MAGIC {
+            return Err("not a kairos NNUE file (KNNUE003)".into());
         }
         let u = |i: usize| u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
         let (nb, acc, emb, roles, nd, hidden, nr, racc, use_dense) = (u(0), u(1), u(2), u(3), u(4), u(5), u(6), u(7), u(8) != 0);
@@ -374,11 +353,10 @@ impl Model {
         let rel_w = i16s(take(2 * NR * racc)?);
         let rel_b = i32s(take(4 * racc)?);
         let dense_m = i32s(take(4 * ND)?);
-        let head_w = i8s(take(heads * inputs * hidden)?);
-        let head_b = i32s(take(4 * heads * hidden)?);
-        let out_w = i32s(take(4 * heads * hidden)?);
-        let out_b = i32s(take(4 * heads)?);
-        let out_q = i32s(take(4)?)[0];
+        let head_w = i8s(take(inputs * hidden)?);
+        let head_b = i32s(take(4 * hidden)?);
+        let out_w = i32s(take(4 * hidden)?);
+        let tail = i32s(take(8)?);
         if at != bytes.len() {
             return Err("trailing data in NNUE file".into());
         }
@@ -391,11 +369,11 @@ impl Model {
                 return Err(format!("accumulator {} can reach {}, past i16", j, bound));
             }
         }
-        Ok(Model { acc, emb, hidden, racc, use_dense, ft_w, ft_b, l2_w, l2_b, rel_w, rel_b, dense_m, heads, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
+        Ok(Model { acc, emb, hidden, racc, use_dense, ft_w, ft_b, l2_w, l2_b, rel_w, rel_b, dense_m, head_w, head_b, out_w, out_b: tail[0], out_q: tail[1], l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut b = if self.heads == 1 { MAGIC } else { MAGIC_BUCKETS }.to_vec();
+        let mut b = MAGIC.to_vec();
         for v in [NB, self.acc, self.emb, ROLES, ND, self.hidden, NR, self.racc, self.use_dense as usize] {
             b.extend_from_slice(&(v as u32).to_le_bytes());
         }
@@ -405,7 +383,7 @@ impl Model {
         self.rel_w.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.rel_b.iter().chain(&self.dense_m).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.head_w.iter().for_each(|x| b.push(*x as u8));
-        self.head_b.iter().chain(&self.out_w).chain(&self.out_b).chain([&self.out_q]).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
+        self.head_b.iter().chain(&self.out_w).chain([&self.out_b, &self.out_q]).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         b
     }
 
@@ -433,11 +411,10 @@ impl Model {
             rel_w: (0..NR * racc).map(|_| r(-60, 60) as i16).collect(),
             rel_b: (0..racc).map(|_| r(-40, 80)).collect(),
             dense_m: (0..ND).map(|_| r(1000, 300000)).collect(),
-            heads: 1,
             head_w: (0..inputs * hidden).map(|_| r(-30, 30) as i8).collect(),
             head_b: (0..hidden).map(|_| r(-2000, 4000)).collect(),
             out_w: (0..hidden).map(|_| r(-200, 200)).collect(),
-            out_b: vec![0],
+            out_b: 0,
             out_q: 1 << 14,
             l2_c: Vec::new(),
             head_p: Vec::new(),
@@ -455,12 +432,9 @@ impl Model {
             }
         }
         self.head_p = vec![0; self.head_w.len()];
-        let size = self.head_inputs() * hd;
-        for k in 0..self.heads {
-            for i in 0..self.head_inputs() {
-                for j in 0..hd {
-                    self.head_p[k * size + ((i / 2) * hd + j) * 2 + i % 2] = self.head_w[k * size + i * hd + j] as i16;
-                }
+        for i in 0..self.head_inputs() {
+            for j in 0..hd {
+                self.head_p[((i / 2) * hd + j) * 2 + i % 2] = self.head_w[i * hd + j] as i16;
             }
         }
         self
@@ -559,14 +533,12 @@ impl Model {
                 x[base + ROLES + i] = shr_round(v as i64 * self.dense_m[i] as i64, FIX).clamp(-32767, 32767) as i16;
             }
         }
-        let k = if self.heads == 1 { 0 } else { bucket(d) };
-        let (hd, size) = (self.hidden, x.len() * self.hidden);
         let mut sum = [0i32; MAX_HIDDEN];
-        let sum = &mut sum[..hd];
-        sum.copy_from_slice(&self.head_b[k * hd..(k + 1) * hd]);
-        kernels::pairs(x, &self.head_p[k * size..(k + 1) * size], sum);
-        let mut out = self.out_b[k] as i64;
-        for (&s, &w) in sum.iter().zip(&self.out_w[k * hd..(k + 1) * hd]) {
+        let sum = &mut sum[..self.hidden];
+        sum.copy_from_slice(&self.head_b);
+        kernels::pairs(x, &self.head_p, sum);
+        let mut out = self.out_b as i64;
+        for (&s, &w) in sum.iter().zip(&self.out_w) {
             out += (s >> SHIFT).clamp(0, ONE) as i64 * w as i64;
         }
         shr_round(out * self.out_q as i64, FIX) as i32

@@ -29,9 +29,6 @@ NR = 2 * 12 * 9 * 5 * 2 * 2 + 2 * 12 * 12 * 5 * 2  # relation features (nnue::NR
 MAGIC = b'KNNUE003'
 # A network whose head also reads each role's elementwise max of the board embeddings.
 MAGIC_MAX = b'KNNUE004'
-# One head per bucket of the active timeline count (nnue::bucket): 1, 2, 3-4, 5 or more.
-MAGIC_BUCKETS = b'KNNUE006'
-BUCKETS, LINES = 4, ND - 4
 REC = np.dtype([('h', '<f4', 4), ('d', '<i2', ND)])
 BRD = np.dtype([('rec', '<u4'), ('role', '<u2'), ('n', '<u2'), ('off', '<u8')])
 
@@ -209,11 +206,6 @@ def ranges(starts, counts):
     return base + np.arange(total, dtype=np.int64)
 
 
-def bucket(lines):
-    """nnue::bucket of the active timeline counts `lines`."""
-    return (lines > 1).long() + (lines > 2).long() + (lines > 4).long()
-
-
 class Net(torch.nn.Module):
     def __init__(self, acc, emb, hidden, racc, use_dense, dense_mul, out_scale, pool_max=False):
         super().__init__()
@@ -221,7 +213,6 @@ class Net(torch.nn.Module):
         # Each role's boards pooled by sum, and with `pool_max` by elementwise max as well: a
         # sum dilutes the one board that decides (a mate on any board loses) among the rest.
         self.pool_max = pool_max
-        self.heads = 1
         self.rel = torch.nn.EmbeddingBag(NR, max(racc, 1), mode='sum')  # unused when racc is 0
         self.rb = torch.nn.Parameter(torch.full((max(racc, 1),), 0.1))
         self.ft = torch.nn.EmbeddingBag(NB, acc, mode='sum')
@@ -256,18 +247,6 @@ class Net(torch.nn.Module):
         self.lh = lh
         self.pool_max = True
 
-    def add_buckets(self):
-        """One copy of the head per bucket: the output is unchanged until they train apart."""
-        lh, lo = self.lh, self.lo
-        self.heads = BUCKETS
-        self.lh = torch.nn.Linear(lh.in_features, lh.out_features * BUCKETS)
-        self.lo = torch.nn.Linear(self.hidden, BUCKETS)
-        with torch.no_grad():
-            self.lh.weight.copy_(lh.weight.repeat(BUCKETS, 1))
-            self.lh.bias.copy_(lh.bias.repeat(BUCKETS))
-            self.lo.weight.copy_(lo.weight.repeat(BUCKETS, 1))
-            self.lo.bias.copy_(lo.bias.repeat(BUCKETS))
-
     def add_threats(self):
         """Threat rows, zero: the network's output is unchanged until they train."""
         self.thr = torch.nn.EmbeddingBag(NT, self.acc, mode='sum')
@@ -298,10 +277,6 @@ class Net(torch.nn.Module):
             parts.append(mx.view(n, ROLES * self.emb))
         x = torch.cat(parts + [counts.view(n, ROLES), r, d], 1)
         h = torch.clamp(self.lh(x), 0, 1)
-        if self.heads > 1:
-            k = bucket(b['dense'][:, LINES])
-            h = h.view(n, self.heads, self.hidden)[torch.arange(n, device=h.device), k]
-            return ((h * self.lo.weight[k]).sum(1) + self.lo.bias[k]) * self.out_scale
         return self.lo(h).squeeze(1) * self.out_scale
 
     def clip(self):
@@ -329,13 +304,13 @@ class Net(torch.nn.Module):
             'rel_w': r(g(self.rel.weight)[:, :self.racc] * ONE).astype(np.int16),
             'rel_b': r(g(self.rb)[:self.racc] * ONE).astype(np.int32),
             'dense_m': r(g(self.dense_mul) * ONE * (1 << FIX)).astype(np.int32),
-            'head_w': np.clip(r(np.stack(np.split(g(self.lh.weight), self.heads)).transpose(0, 2, 1) * 64), -128, 127).astype(np.int8),
+            'head_w': np.clip(r(g(self.lh.weight).T * 64), -128, 127).astype(np.int8),
             'head_b': r(g(self.lh.bias) * ONE * 64).astype(np.int32),
             'out_w': r(g(self.lo.weight).reshape(-1) * 64).astype(np.int32),
-            'out_b': r(g(self.lo.bias) * ONE * 64).astype(np.int32),
+            'out_b': int(r(g(self.lo.bias) * ONE * 64)[0]),
             'out_q': int(r(np.array(self.out_scale / (ONE * 64) * (1 << FIX)))),
         }
-        q.update(acc=self.acc, emb=self.emb, hidden=self.hidden, racc=self.racc, use_dense=self.use_dense, pool_max=self.pool_max, heads=self.heads)
+        q.update(acc=self.acc, emb=self.emb, hidden=self.hidden, racc=self.racc, use_dense=self.use_dense, pool_max=self.pool_max)
         return q
 
     def to_bytes(self):
@@ -350,12 +325,11 @@ MAX_FEATURES = 128  # nnue::MAX_BOARD_FEATURES
 
 
 def qbytes(q):
-    assert q['heads'] == 1 or not q.get('pool_max'), 'no engine format for buckets with max pooling'
-    out = bytearray(MAGIC_BUCKETS if q['heads'] > 1 else MAGIC_MAX if q.get('pool_max') else MAGIC)
+    out = bytearray(MAGIC_MAX if q.get('pool_max') else MAGIC)
     out += struct.pack('<9I', NB, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']))
-    for k in ('ft_w', 'ft_b', 'l2_w', 'l2_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
+    for k in ('ft_w', 'ft_b', 'l2_w', 'l2_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w'):
         out += np.ascontiguousarray(q[k]).astype(q[k].dtype.newbyteorder('<')).tobytes()
-    out += struct.pack('<i', q['out_q'])
+    out += struct.pack('<2i', q['out_b'], q['out_q'])
     return bytes(out)
 
 
@@ -400,10 +374,9 @@ def qforward(q, b):
         d = np.zeros_like(d)
     dq = np.where(d != 0, np.clip(shr_round(d * q['dense_m'].astype(np.int64), FIX), -32767, 32767), 0)
     x = np.concatenate(parts + [np.minimum(counts * ONE, 32767), ract, dq], 1)
-    k = bucket(b['dense'][:, LINES]).numpy() if q['heads'] > 1 else np.zeros(n, dtype=np.int64)
-    s = q['head_b'].reshape(-1, hid)[k].astype(np.int64) + np.einsum('ni,nih->nh', x, q['head_w'].reshape(q['heads'], -1, hid).astype(np.int64)[k])
+    s = q['head_b'].astype(np.int64) + x @ q['head_w'].reshape(-1, hid).astype(np.int64)
     h = np.clip(s >> SHIFT, 0, ONE)
-    o = q['out_b'][k] + (h * q['out_w'].reshape(-1, hid)[k].astype(np.int64)).sum(1)
+    o = q['out_b'] + h @ q['out_w'].astype(np.int64)
     return shr_round(o * q['out_q'], FIX)
 
 
@@ -412,15 +385,13 @@ def save(net, out):
     king-zone rows has no engine format yet: only the checkpoint."""
     if not hasattr(net, 'zone') and not hasattr(net, 'thr'):
         open(out, 'wb').write(net.to_bytes())
-    torch.save({'zone': hasattr(net, 'zone'), 'thr': hasattr(net, 'thr'), 'acc': net.acc, 'emb': net.emb, 'hidden': net.hidden, 'racc': net.racc, 'use_dense': net.use_dense, 'out_scale': net.out_scale, 'pool_max': getattr(net, 'pool_max', False), 'heads': net.heads,
+    torch.save({'zone': hasattr(net, 'zone'), 'thr': hasattr(net, 'thr'), 'acc': net.acc, 'emb': net.emb, 'hidden': net.hidden, 'racc': net.racc, 'use_dense': net.use_dense, 'out_scale': net.out_scale, 'pool_max': getattr(net, 'pool_max', False),
                 'state': net.state_dict()}, out + '.pt')
 
 
 def load(path):
     c = torch.load(path, map_location='cpu')
     net = Net(c['acc'], c['emb'], c['hidden'], c['racc'], c['use_dense'], np.zeros(ND), c['out_scale'], c.get('pool_max', False))
-    if c.get('heads', 1) > 1:
-        net.add_buckets()
     if c.get('zone'):
         net.add_zone()
     if c.get('thr'):
@@ -569,10 +540,8 @@ def main():
     ap.add_argument('--racc', type=int, default=64, help='relation accumulator width')
     ap.add_argument('--no-dense', action='store_true', help='without the handcrafted counts (a pure NNUE)')
     ap.add_argument('--pool-max', action='store_true', help="the head also reads each role's elementwise max of the board embeddings (KNNUE004)")
-    ap.add_argument('--buckets', action='store_true', help='one head per bucket of the active timeline count (KNNUE006)')
     ap.add_argument('--k', type=float, default=4350.0, help='internal units per logistic unit')
     ap.add_argument('--lam', type=float, default=0.9, help='teacher share of the target')
-    ap.add_argument('--mate-weight', type=float, default=1.0, help='weight of the records labelled a mate (+-20000, `ktools leafgen`)')
     ap.add_argument('--epochs', type=int, default=10)
     ap.add_argument('--batch', type=int, default=4096)
     ap.add_argument('--lr', type=float, default=1e-3)
@@ -621,8 +590,6 @@ def main():
         net = Net(args.acc, args.emb, args.hidden, args.racc, not args.no_dense, dense_scale(data), args.out_scale, args.pool_max)
     if args.pool_max and not net.pool_max:
         net.add_pool_max()
-    if args.buckets and net.heads == 1:
-        net.add_buckets()
     if args.zone and not hasattr(net, 'zone'):
         net.add_zone()
     if args.threats and not hasattr(net, 'thr'):
@@ -694,8 +661,6 @@ def main():
             b = to(blk.batch(r), dev)
             p = torch.sigmoid((net(b) + added(b['head'])) / args.k)
             y, ok = target(b['head'], args.k, args.lam)
-            if args.mate_weight != 1:
-                ok = ok * torch.where(b['head'][:, 0].abs() >= 20000, args.mate_weight, 1.0)
             loss = blk.weight * (((p - y) ** 2) * ok).sum() / ok.sum().clamp(min=1)
             opt.zero_grad(set_to_none=True)
             loss.backward()
