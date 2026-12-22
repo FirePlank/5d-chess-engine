@@ -2,6 +2,7 @@ pub mod ab;
 pub mod book;
 pub mod chess;
 pub mod chess_tab;
+mod doubt;
 pub mod evalnet;
 pub mod hce;
 pub mod nnue;

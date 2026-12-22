@@ -272,6 +272,8 @@ pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
 const MAGIC: &[u8; 8] = b"KNNUE003";
 const MAGIC_BUCKETS: &[u8; 8] = b"KNNUE006";
 pub const BUCKETS: usize = 4;
+/// The average of `Cache::doubt`.
+pub const DOUBT_MEAN: u8 = 28;
 
 /// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
 #[inline]
@@ -540,8 +542,8 @@ impl Model {
     }
 
     /// The score from the pooled embeddings `pooled` (per role), the role counts and the dense
-    /// inputs.
-    fn head(&self, pooled: &[i32], counts: &[i32; ROLES], rel: &[u16], d: &[i16; ND]) -> i32 {
+    /// inputs, and how far from a search's it is likely to be (`doubt`).
+    fn head(&self, pooled: &[i32], counts: &[i32; ROLES], rel: &[u16], d: &[i16; ND]) -> (i32, u8) {
         let _prof = crate::misc::prof::scope(22);
         let mut x = [0i16; MAX_INPUTS];
         let x = &mut x[..self.head_inputs()];
@@ -566,10 +568,22 @@ impl Model {
         sum.copy_from_slice(&self.head_b[k * hd..(k + 1) * hd]);
         kernels::pairs(x, &self.head_p[k * size..(k + 1) * size], sum);
         let mut out = self.out_b[k] as i64;
-        for (&s, &w) in sum.iter().zip(&self.out_w[k * hd..(k + 1) * hd]) {
-            out += (s >> SHIFT).clamp(0, ONE) as i64 * w as i64;
+        for (s, &w) in sum.iter_mut().zip(&self.out_w[k * hd..(k + 1) * hd]) {
+            *s = (*s >> SHIFT).clamp(0, ONE);
+            out += *s as i64 * w as i64;
         }
-        shr_round(out * self.out_q as i64, FIX) as i32
+        let v = shr_round(out * self.out_q as i64, FIX) as i32;
+        (v, self.doubt(k, sum, v))
+    }
+
+    /// How far the score `v` of bucket `k`, with last hidden activations `h`, is likely to be from
+    /// a search's, in 1/256 of a win (`super::doubt`).
+    fn doubt(&self, k: usize, h: &[i32], v: i32) -> u8 {
+        let Some(w) = super::doubt::WEIGHTS.get(k).filter(|w| w.len() == h.len() + 3) else { return DOUBT_MEAN };
+        let m = (v.abs() as f32 / 4350.0).min(6.0);
+        let (wh, wm) = w.split_at(h.len());
+        let sum: f32 = h.iter().zip(wh).map(|(&x, &w)| x as f32 * w).sum::<f32>() / ONE as f32;
+        (sum + m * wm[0] + wm[1] / (1.0 + m * m) + wm[2]).clamp(0.0, 255.0) as u8
     }
 
     /// The relation accumulator's activations (at scale `ONE`) from relation features `rel`.
@@ -618,7 +632,8 @@ impl Model {
             let _prof = crate::misc::prof::scope(23);
             relation_features(s, &mut rel);
         }
-        let v = self.head(pooled, &counts, &rel, &d);
+        let (v, doubt) = self.head(pooled, &counts, &rel, &d);
+        cache.doubt = doubt;
         cache.rel = rel;
         v
     }
@@ -642,7 +657,7 @@ impl Model {
             }
             counts[r] += 1;
         }
-        self.head(&pooled, &counts, rel, &d)
+        self.head(&pooled, &counts, rel, &d).0
     }
 }
 
@@ -660,6 +675,8 @@ pub struct Cache {
     accs: Vec<i16>,
     /// Scratch for a position's relation features.
     rel: Vec<u16>,
+    /// How far the last evaluation is likely to be from a search's, in 1/256 of a win.
+    pub doubt: u8,
 }
 
 impl Cache {
@@ -667,7 +684,7 @@ impl Cache {
     const USED: u64 = 1 << 32;
 
     pub fn new() -> Cache {
-        Cache { acc: 0, emb: 0, stride: 0, slots: Vec::new(), accs: Vec::new(), rel: Vec::with_capacity(MAX_RELATIONS) }
+        Cache { acc: 0, emb: 0, stride: 0, slots: Vec::new(), accs: Vec::new(), rel: Vec::with_capacity(MAX_RELATIONS), doubt: DOUBT_MEAN }
     }
 
     /// Forget every entry (another model, or a new one).
