@@ -698,8 +698,9 @@ fn board_sides(b: &Board, side: &mut [[i32; si::COUNT]; 2], w: i32, h: i32) -> [
 /// also what it contributes while inactive).
 #[derive(Clone, Copy)]
 pub struct BoardTerms {
-    side: [[i32; si::COUNT]; 2],
-    extra: [[i32; ex::COUNT]; 2],
+    // (Small counts: 16 bits halve what a cached board takes.)
+    side: [[i16; si::COUNT]; 2],
+    extra: [[i16; ex::COUNT]; 2],
     heavy: i32,
     /// Squares each color attacks: all pieces, and pieces other than royals.
     att: [Bitboard; 2],
@@ -718,10 +719,17 @@ impl BoardTerms {
 
 pub fn board_terms(b: &Board, w: i32, h: i32) -> BoardTerms {
     let mut t = BoardTerms::ZERO;
-    let att = board_sides(b, &mut t.side, w, h);
+    let (mut side, mut extra) = ([[0i32; si::COUNT]; 2], [[0i32; ex::COUNT]; 2]);
+    let att = board_sides(b, &mut side, w, h);
     t.att = [att[0].attacks, att[1].attacks];
     t.att_nr = [att[0].attacks_nr, att[1].attacks_nr];
-    board_extra(b, &mut t.extra, w, h, t.att_nr);
+    board_extra(b, &mut extra, w, h, t.att_nr);
+    let narrow = |x: i32| {
+        debug_assert!(x as i16 as i32 == x);
+        x as i16
+    };
+    t.side = side.map(|f| f.map(narrow));
+    t.extra = extra.map(|f| f.map(narrow));
     t.heavy = (b.queen() | b.bishop() | b.princess()).count_ones() as i32;
     t
 }
@@ -821,10 +829,11 @@ impl TermSource for TermCache {
 }
 
 pub fn sides(s: &State) -> Sides {
-    sides_with(s, &mut Direct(BoardTerms::ZERO))
+    sides_with(s, &mut Direct(BoardTerms::ZERO), true)
 }
 
-pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
+/// The counts of `s`; the standard-chess terms (only the handcrafted score reads them) if `chess`.
+pub fn sides_with(s: &State, src: &mut impl TermSource, chess: bool) -> Sides {
     let mut sd = Sides {
         side: [[0; si::COUNT]; 2],
         heavy: 0,
@@ -841,7 +850,13 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
     let present = s.get_present();
     let (il_min, il_max) = s.get_initial_lines_range();
     let mut atts = [[0u64; 4]; ATT_LINES];
-    let chess_on = amax - amin < CHESS_MAX_LINES;
+    // Each line's white and black pieces other than pawns and royals (`KING_PROX_5D` below).
+    let mut officers = [[0u64; 2]; ATT_LINES];
+    let officers_of = |b: &Board| {
+        let p = !(b.lpawn() | b.royal());
+        [b.white() & !b.black() & p, b.black() & !b.white() & p]
+    };
+    let chess_on = chess && amax - amin < CHESS_MAX_LINES;
     sd.chess_on = chess_on;
     for l in l_min..=l_max {
         let (t, c) = s.get_timeline_end(l);
@@ -850,14 +865,15 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
         let (bc, bt) = src.terms_chess(b, s.multiverse().key_of(l, t, c), w, h, active && chess_on);
         if let Some(a) = atts.get_mut((l - l_min) as usize) {
             *a = [bt.att[0], bt.att[1], bt.att_nr[0], bt.att_nr[1]];
+            officers[(l - l_min) as usize] = officers_of(b);
         }
         if active {
             for c in 0..2 {
                 for i in 0..si::COUNT {
-                    sd.side[c][i] += bt.side[c][i];
+                    sd.side[c][i] += bt.side[c][i] as i32;
                 }
                 for i in 0..ex::COUNT {
-                    sd.extra[c][i] += bt.extra[c][i];
+                    sd.extra[c][i] += bt.extra[c][i] as i32;
                 }
             }
             if let Some(bc) = bc {
@@ -874,17 +890,17 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
             sd.mandatory += ((t, c) == present) as i32;
             for d in 0..2 {
                 if c as usize != d {
-                    sd.extra[d][ex::DEF_HOT] += bt.extra[d][ex::DEF_BOARD];
+                    sd.extra[d][ex::DEF_HOT] += bt.extra[d][ex::DEF_BOARD] as i32;
                 }
             }
             sd.extra[c as usize][ex::TO_MOVE] += 1;
             if (t, c) == present {
                 for d in 0..2 {
-                    sd.extra[d][ex::ZONE_MAND] += bt.side[d][si::K_ZONE_ATT];
+                    sd.extra[d][ex::ZONE_MAND] += bt.side[d][si::K_ZONE_ATT] as i32;
                 }
             }
             for d in 0..2 {
-                let z = bt.side[d][si::K_ZONE_ATT];
+                let z = bt.side[d][si::K_ZONE_ATT] as i32;
                 if c as usize != d {
                     sd.extra[d][ex::ZONE_HOT] += z;
                 }
@@ -893,7 +909,7 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
         } else {
             for c in 0..2 {
                 for k in 0..10 {
-                    sd.side[c][si::MAT_I + k] += bt.side[c][si::MAT_A + k];
+                    sd.side[c][si::MAT_I + k] += bt.side[c][si::MAT_A + k] as i32;
                 }
             }
             sd.inactive += 1;
@@ -906,6 +922,9 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
     }
     // Pieces on neighbouring timelines near each active royal.
     for l in amin..=amax {
+        if l_min == l_max {
+            break;
+        }
         let (t, c) = s.get_timeline_end(l);
         let b = s.board(l, t, c);
         for col in 0..2usize {
@@ -916,10 +935,14 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
                     if l2 == l {
                         continue;
                     }
-                    let (t2, c2) = s.get_timeline_end(l2);
-                    let b2 = s.board(l2, t2, c2);
-                    let enemy = if col == 0 { b2.black() & !b2.white() } else { b2.white() & !b2.black() };
-                    sd.extra[1 - col][ex::KING_PROX_5D] += (r & enemy & !b2.lpawn() & !b2.royal()).count_ones() as i32;
+                    let enemy = match officers.get((l2 - l_min) as usize) {
+                        Some(o) => o[1 - col],
+                        None => {
+                            let (t2, c2) = s.get_timeline_end(l2);
+                            officers_of(s.board(l2, t2, c2))[1 - col]
+                        }
+                    };
+                    sd.extra[1 - col][ex::KING_PROX_5D] += (r & enemy).count_ones() as i32;
                 }
             }
         }

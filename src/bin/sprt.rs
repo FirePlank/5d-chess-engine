@@ -886,6 +886,11 @@ fn main() {
     let new_cmd = arg(&args, "--new").expect("--new <cmd>");
     let base_cmd = arg(&args, "--base").expect("--base <cmd>");
     let book: Vec<Opening> = arg(&args, "--book").map(|p| parse_book(&p)).unwrap_or_default();
+    // Generated openings repeat, which makes a match's error bars too small: never by accident.
+    if book.is_empty() && !args.iter().any(|a| a == "--unpaired" || a == "--generated-openings") {
+        eprintln!("no opening book: pass --book data/books/mixed.g (or --generated-openings to play without one)");
+        std::process::exit(2);
+    }
     let book_plies: usize = arg(&args, "--book-plies").and_then(|v| v.parse().ok()).unwrap_or(6);
     let conc: usize = arg(&args, "--concurrency").and_then(|v| v.parse().ok()).unwrap_or(8);
     let max_games: usize = arg(&args, "--max-games")
