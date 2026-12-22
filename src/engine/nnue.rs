@@ -49,8 +49,8 @@ pub const ND: usize = 2 * hce::si::COUNT + 2 * hce::ex::COUNT + 4;
 pub const MAX_BOARD_FEATURES: usize = 128;
 /// Largest layer widths a model may have (the evaluation works in fixed buffers).
 const MAX_ACC: usize = 512;
-const MAX_EMB: usize = 128;
-const MAX_HIDDEN: usize = 256;
+const MAX_EMB: usize = 64;
+const MAX_HIDDEN: usize = 64;
 const MAX_RACC: usize = 128;
 const MAX_INPUTS: usize = ROLES * MAX_EMB + ROLES + MAX_RACC + ND;
 /// Activation of 1.0, and the weight scale after the first layer (a shift of `SHIFT`).
@@ -271,8 +271,6 @@ pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
 /// One head, or (`MAGIC_BUCKETS`) one per `bucket` of the timeline count.
 const MAGIC: &[u8; 8] = b"KNNUE003";
 const MAGIC_BUCKETS: &[u8; 8] = b"KNNUE006";
-/// `MAGIC_BUCKETS` whose heads have a second hidden layer, stored after the rest.
-const MAGIC_DEEP: &[u8; 8] = b"KNNUE009";
 pub const BUCKETS: usize = 4;
 
 /// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
@@ -324,12 +322,6 @@ pub struct Model {
     out_w: Vec<i32>,
     out_b: Vec<i32>,
     out_q: i32,
-    /// The second hidden layer's width (0: none), reading the first one's activations: weights
-    /// (by groups of 4 inputs, as `l2_c`), bias and its own output weights, one set per head.
-    deep: usize,
-    deep_w: Vec<i8>,
-    deep_b: Vec<i32>,
-    deep_o: Vec<i32>,
     /// `l2_w` by groups of 4 inputs: [input / 4][emb][4] (one `maddubs` group per output).
     l2_c: Vec<i8>,
     /// `head_w` by pairs of inputs, widened: [input / 2][hidden][2] (one `madd` pair per output).
@@ -351,11 +343,11 @@ impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
         let heads = match bytes.get(..8) {
             Some(m) if m == MAGIC => 1,
-            Some(m) if m == MAGIC_BUCKETS || m == MAGIC_DEEP => BUCKETS,
+            Some(m) if m == MAGIC_BUCKETS => BUCKETS,
             _ => 0,
         };
         if bytes.len() < 44 || heads == 0 {
-            return Err("not a kairos NNUE file (KNNUE003, KNNUE006 or KNNUE009)".into());
+            return Err("not a kairos NNUE file (KNNUE003 or KNNUE006)".into());
         }
         let u = |i: usize| u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
         let (nb, acc, emb, roles, nd, hidden, nr, racc, use_dense) = (u(0), u(1), u(2), u(3), u(4), u(5), u(6), u(7), u(8) != 0);
@@ -387,13 +379,6 @@ impl Model {
         let out_w = i32s(take(4 * heads * hidden)?);
         let out_b = i32s(take(4 * heads)?);
         let out_q = i32s(take(4)?)[0];
-        let deep = if bytes[..8] == *MAGIC_DEEP { i32s(take(4)?)[0] as usize } else { 0 };
-        if deep > MAX_HIDDEN || deep % 8 != 0 {
-            return Err(format!("second hidden layer of {}: need a multiple of 8, at most {}", deep, MAX_HIDDEN));
-        }
-        let deep_w = i8s(take(heads * hidden * deep)?);
-        let deep_b = i32s(take(4 * heads * deep)?);
-        let deep_o = i32s(take(4 * heads * deep)?);
         if at != bytes.len() {
             return Err("trailing data in NNUE file".into());
         }
@@ -406,11 +391,11 @@ impl Model {
                 return Err(format!("accumulator {} can reach {}, past i16", j, bound));
             }
         }
-        Ok(Model { acc, emb, hidden, racc, use_dense, ft_w, ft_b, l2_w, l2_b, rel_w, rel_b, dense_m, heads, head_w, head_b, out_w, out_b, out_q, deep, deep_w, deep_b, deep_o, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
+        Ok(Model { acc, emb, hidden, racc, use_dense, ft_w, ft_b, l2_w, l2_b, rel_w, rel_b, dense_m, heads, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut b = if self.deep > 0 { MAGIC_DEEP } else if self.heads == 1 { MAGIC } else { MAGIC_BUCKETS }.to_vec();
+        let mut b = if self.heads == 1 { MAGIC } else { MAGIC_BUCKETS }.to_vec();
         for v in [NB, self.acc, self.emb, ROLES, ND, self.hidden, NR, self.racc, self.use_dense as usize] {
             b.extend_from_slice(&(v as u32).to_le_bytes());
         }
@@ -421,14 +406,6 @@ impl Model {
         self.rel_b.iter().chain(&self.dense_m).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.head_w.iter().for_each(|x| b.push(*x as u8));
         self.head_b.iter().chain(&self.out_w).chain(&self.out_b).chain([&self.out_q]).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
-        if self.deep > 0 {
-            b.extend_from_slice(&(self.deep as u32).to_le_bytes());
-            // `deep_w` is kept in groups of 4 inputs: back to the file's order.
-            for k in 0..self.heads * self.hidden {
-                b.extend((0..self.deep).map(|j| self.deep_w[(k / 4 * self.deep + j) * 4 + k % 4] as u8));
-            }
-            self.deep_b.iter().chain(&self.deep_o).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
-        }
         b
     }
 
@@ -462,10 +439,6 @@ impl Model {
             out_w: (0..hidden).map(|_| r(-200, 200)).collect(),
             out_b: vec![0],
             out_q: 1 << 14,
-            deep: 0,
-            deep_w: Vec::new(),
-            deep_b: Vec::new(),
-            deep_o: Vec::new(),
             l2_c: Vec::new(),
             head_p: Vec::new(),
         }
@@ -480,12 +453,6 @@ impl Model {
             for j in 0..e {
                 self.l2_c[((i / 4) * e + j) * 4 + i % 4] = self.l2_w[i * e + j];
             }
-        }
-        let w = std::mem::take(&mut self.deep_w);
-        self.deep_w = vec![0; w.len()];
-        for (i, &x) in w.iter().enumerate() {
-            let (k, j) = (i / self.deep, i % self.deep);
-            self.deep_w[(k / 4 * self.deep + j) * 4 + k % 4] = x;
         }
         self.head_p = vec![0; self.head_w.len()];
         let size = self.head_inputs() * hd;
@@ -599,20 +566,8 @@ impl Model {
         sum.copy_from_slice(&self.head_b[k * hd..(k + 1) * hd]);
         kernels::pairs(x, &self.head_p[k * size..(k + 1) * size], sum);
         let mut out = self.out_b[k] as i64;
-        let mut act = [0u8; MAX_HIDDEN];
-        for ((a, &s), &w) in act.iter_mut().zip(sum.iter()).zip(&self.out_w[k * hd..(k + 1) * hd]) {
-            *a = (s >> SHIFT).clamp(0, ONE) as u8;
-            out += *a as i64 * w as i64;
-        }
-        if self.deep > 0 {
-            let (dp, size) = (self.deep, hd * self.deep);
-            let mut sum = [0i32; MAX_HIDDEN];
-            let sum = &mut sum[..dp];
-            sum.copy_from_slice(&self.deep_b[k * dp..(k + 1) * dp]);
-            kernels::chunks4(&act[..hd], &self.deep_w[k * size..(k + 1) * size], sum);
-            for (&s, &w) in sum.iter().zip(&self.deep_o[k * dp..(k + 1) * dp]) {
-                out += (s >> SHIFT).clamp(0, ONE) as i64 * w as i64;
-            }
+        for (&s, &w) in sum.iter().zip(&self.out_w[k * hd..(k + 1) * hd]) {
+            out += (s >> SHIFT).clamp(0, ONE) as i64 * w as i64;
         }
         shr_round(out * self.out_q as i64, FIX) as i32
     }
@@ -820,8 +775,6 @@ impl Default for Cache {
 /// Stockfish's sparse layer), with wasm SIMD (`i32x4.dot_i16x8_s`, for the browser) or portable.
 #[allow(clippy::needless_range_loop)] // registers indexed alongside pointer offsets
 mod kernels {
-    // (The SIMD versions do `N` registers of outputs, from output `at`: at most 64 at a time.)
-
     /// `sum[j] += Σ a[i] * w[i][j]` over groups of 4 inputs (`w` as `Model::l2_c`), skipping
     /// groups of zeros. a[i] <= 127 and |w| <= 128, so the `maddubs` pairs cannot saturate.
     #[inline]
@@ -830,32 +783,28 @@ mod kernels {
         {
             // SAFETY: AVX2 is enabled at compile time; the slices hold whole groups.
             unsafe {
-                for at in (0..sum.len()).step_by(64) {
-                    match sum.len() - at {
-                        8 => chunks4_avx2::<1>(a, w, sum, at),
-                        16 => chunks4_avx2::<2>(a, w, sum, at),
-                        24 => chunks4_avx2::<3>(a, w, sum, at),
-                        32 => chunks4_avx2::<4>(a, w, sum, at),
-                        40 => chunks4_avx2::<5>(a, w, sum, at),
-                        48 => chunks4_avx2::<6>(a, w, sum, at),
-                        56 => chunks4_avx2::<7>(a, w, sum, at),
-                        _ => chunks4_avx2::<8>(a, w, sum, at),
-                    }
+                match sum.len() {
+                    8 => chunks4_avx2::<1>(a, w, sum),
+                    16 => chunks4_avx2::<2>(a, w, sum),
+                    24 => chunks4_avx2::<3>(a, w, sum),
+                    32 => chunks4_avx2::<4>(a, w, sum),
+                    40 => chunks4_avx2::<5>(a, w, sum),
+                    48 => chunks4_avx2::<6>(a, w, sum),
+                    56 => chunks4_avx2::<7>(a, w, sum),
+                    _ => chunks4_avx2::<8>(a, w, sum),
                 }
             }
         }
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        for at in (0..sum.len()).step_by(64) {
-            match sum.len() - at {
-                8 => chunks4_wasm::<2>(a, w, sum, at),
-                16 => chunks4_wasm::<4>(a, w, sum, at),
-                24 => chunks4_wasm::<6>(a, w, sum, at),
-                32 => chunks4_wasm::<8>(a, w, sum, at),
-                40 => chunks4_wasm::<10>(a, w, sum, at),
-                48 => chunks4_wasm::<12>(a, w, sum, at),
-                56 => chunks4_wasm::<14>(a, w, sum, at),
-                _ => chunks4_wasm::<16>(a, w, sum, at),
-            }
+        match sum.len() {
+            8 => chunks4_wasm::<2>(a, w, sum),
+            16 => chunks4_wasm::<4>(a, w, sum),
+            24 => chunks4_wasm::<6>(a, w, sum),
+            32 => chunks4_wasm::<8>(a, w, sum),
+            40 => chunks4_wasm::<10>(a, w, sum),
+            48 => chunks4_wasm::<12>(a, w, sum),
+            56 => chunks4_wasm::<14>(a, w, sum),
+            _ => chunks4_wasm::<16>(a, w, sum),
         }
         #[cfg(not(any(target_feature = "avx2", all(target_arch = "wasm32", target_feature = "simd128"))))]
         chunks4_scalar(a, w, sum)
@@ -877,7 +826,7 @@ mod kernels {
 
     #[cfg(target_feature = "avx2")]
     #[target_feature(enable = "avx2")]
-    unsafe fn chunks4_avx2<const N: usize>(a: &[u8], w: &[i8], sum: &mut [i32], at: usize) {
+    unsafe fn chunks4_avx2<const N: usize>(a: &[u8], w: &[i8], sum: &mut [i32]) {
         // SAFETY: the caller guarantees AVX2 and whole groups; every pointer stays in its slice.
         unsafe {
             use std::arch::x86_64::*;
@@ -896,15 +845,15 @@ mod kernels {
                 let c = c as usize;
                 let v = (a.as_ptr().add(4 * c) as *const u32).read_unaligned();
                 let xv = _mm256_set1_epi32(v as i32);
-                let g = w.as_ptr().add((c * e + at) * 4) as *const __m256i;
+                let g = w.as_ptr().add(c * e * 4) as *const __m256i;
                 for k in 0..N {
                     let p = _mm256_maddubs_epi16(xv, _mm256_loadu_si256(g.add(k)));
                     acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(p, ones));
                 }
             }
             for k in 0..N {
-                let s = _mm256_loadu_si256(sum.as_ptr().add(at + 8 * k) as *const __m256i);
-                _mm256_storeu_si256(sum.as_mut_ptr().add(at + 8 * k) as *mut __m256i, _mm256_add_epi32(s, acc[k]));
+                let s = _mm256_loadu_si256(sum.as_ptr().add(8 * k) as *const __m256i);
+                _mm256_storeu_si256(sum.as_mut_ptr().add(8 * k) as *mut __m256i, _mm256_add_epi32(s, acc[k]));
             }
         }
     }
@@ -917,32 +866,28 @@ mod kernels {
         {
             // SAFETY: AVX2 is enabled at compile time; the slices hold whole pairs.
             unsafe {
-                for at in (0..sum.len()).step_by(64) {
-                    match sum.len() - at {
-                        8 => pairs_avx2::<1>(x, w, sum, at),
-                        16 => pairs_avx2::<2>(x, w, sum, at),
-                        24 => pairs_avx2::<3>(x, w, sum, at),
-                        32 => pairs_avx2::<4>(x, w, sum, at),
-                        40 => pairs_avx2::<5>(x, w, sum, at),
-                        48 => pairs_avx2::<6>(x, w, sum, at),
-                        56 => pairs_avx2::<7>(x, w, sum, at),
-                        _ => pairs_avx2::<8>(x, w, sum, at),
-                    }
+                match sum.len() {
+                    8 => pairs_avx2::<1>(x, w, sum),
+                    16 => pairs_avx2::<2>(x, w, sum),
+                    24 => pairs_avx2::<3>(x, w, sum),
+                    32 => pairs_avx2::<4>(x, w, sum),
+                    40 => pairs_avx2::<5>(x, w, sum),
+                    48 => pairs_avx2::<6>(x, w, sum),
+                    56 => pairs_avx2::<7>(x, w, sum),
+                    _ => pairs_avx2::<8>(x, w, sum),
                 }
             }
         }
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        for at in (0..sum.len()).step_by(64) {
-            match sum.len() - at {
-                8 => pairs_wasm::<2>(x, w, sum, at),
-                16 => pairs_wasm::<4>(x, w, sum, at),
-                24 => pairs_wasm::<6>(x, w, sum, at),
-                32 => pairs_wasm::<8>(x, w, sum, at),
-                40 => pairs_wasm::<10>(x, w, sum, at),
-                48 => pairs_wasm::<12>(x, w, sum, at),
-                56 => pairs_wasm::<14>(x, w, sum, at),
-                _ => pairs_wasm::<16>(x, w, sum, at),
-            }
+        match sum.len() {
+            8 => pairs_wasm::<2>(x, w, sum),
+            16 => pairs_wasm::<4>(x, w, sum),
+            24 => pairs_wasm::<6>(x, w, sum),
+            32 => pairs_wasm::<8>(x, w, sum),
+            40 => pairs_wasm::<10>(x, w, sum),
+            48 => pairs_wasm::<12>(x, w, sum),
+            56 => pairs_wasm::<14>(x, w, sum),
+            _ => pairs_wasm::<16>(x, w, sum),
         }
         #[cfg(not(any(target_feature = "avx2", all(target_arch = "wasm32", target_feature = "simd128"))))]
         pairs_scalar(x, w, sum)
@@ -964,7 +909,7 @@ mod kernels {
 
     #[cfg(target_feature = "avx2")]
     #[target_feature(enable = "avx2")]
-    unsafe fn pairs_avx2<const N: usize>(x: &[i16], w: &[i16], sum: &mut [i32], at: usize) {
+    unsafe fn pairs_avx2<const N: usize>(x: &[i16], w: &[i16], sum: &mut [i32]) {
         // SAFETY: the caller guarantees AVX2 and whole groups; every pointer stays in its slice.
         unsafe {
             use std::arch::x86_64::*;
@@ -981,14 +926,14 @@ mod kernels {
                 let p = p as usize;
                 let both = (x.as_ptr().add(2 * p) as *const u32).read_unaligned();
                 let xv = _mm256_set1_epi32(both as i32);
-                let g = w.as_ptr().add((p * h + at) * 2) as *const __m256i;
+                let g = w.as_ptr().add(p * h * 2) as *const __m256i;
                 for k in 0..N {
                     acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(xv, _mm256_loadu_si256(g.add(k))));
                 }
             }
             for k in 0..N {
-                let s = _mm256_loadu_si256(sum.as_ptr().add(at + 8 * k) as *const __m256i);
-                _mm256_storeu_si256(sum.as_mut_ptr().add(at + 8 * k) as *mut __m256i, _mm256_add_epi32(s, acc[k]));
+                let s = _mm256_loadu_si256(sum.as_ptr().add(8 * k) as *const __m256i);
+                _mm256_storeu_si256(sum.as_mut_ptr().add(8 * k) as *mut __m256i, _mm256_add_epi32(s, acc[k]));
             }
         }
     }
@@ -996,10 +941,10 @@ mod kernels {
     /// inputs for each of its outputs: widened to i16 and dotted with the inputs twice over,
     /// each half gives every output's two input pairs in adjacent lanes, added at the end.
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    fn chunks4_wasm<const N: usize>(a: &[u8], w: &[i8], sum: &mut [i32], at: usize) {
+    fn chunks4_wasm<const N: usize>(a: &[u8], w: &[i8], sum: &mut [i32]) {
         use core::arch::wasm32::*;
         let e = sum.len();
-        assert!(e >= at + 4 * N && w.len() >= a.len() / 4 * e * 4);
+        assert!(e == 4 * N && w.len() >= a.len() / 4 * e * 4);
         let mut lo = [i32x4_splat(0); N];
         let mut hi = [i32x4_splat(0); N];
         for (c, x) in a.chunks_exact(4).enumerate() {
@@ -1008,7 +953,7 @@ mod kernels {
             }
             let (x0, x1, x2, x3) = (x[0] as u16, x[1] as u16, x[2] as u16, x[3] as u16);
             let xv = u16x8(x0, x1, x2, x3, x0, x1, x2, x3);
-            let g = &w[(c * e + at) * 4..(c + 1) * e * 4];
+            let g = &w[c * e * 4..(c + 1) * e * 4];
             for k in 0..N {
                 // SAFETY: 16 bytes at 16 * k lie in `g` (4 * N outputs of 4 bytes each).
                 let wv = unsafe { (g.as_ptr().add(16 * k) as *const v128).read_unaligned() };
@@ -1018,7 +963,7 @@ mod kernels {
         }
         for k in 0..N {
             let t = i32x4_add(i32x4_shuffle::<0, 2, 4, 6>(lo[k], hi[k]), i32x4_shuffle::<1, 3, 5, 7>(lo[k], hi[k]));
-            for (j, s) in sum[at + 4 * k..at + 4 * k + 4].iter_mut().enumerate() {
+            for (j, s) in sum[4 * k..4 * k + 4].iter_mut().enumerate() {
                 *s += match j {
                     0 => i32x4_extract_lane::<0>(t),
                     1 => i32x4_extract_lane::<1>(t),
@@ -1031,10 +976,10 @@ mod kernels {
 
     /// `pairs` with wasm SIMD, `N` blocks of 4 outputs (8 weights: each output's pair).
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    fn pairs_wasm<const N: usize>(x: &[i16], w: &[i16], sum: &mut [i32], at: usize) {
+    fn pairs_wasm<const N: usize>(x: &[i16], w: &[i16], sum: &mut [i32]) {
         use core::arch::wasm32::*;
         let h = sum.len();
-        assert!(h >= at + 4 * N && w.len() >= x.len() / 2 * h * 2);
+        assert!(h == 4 * N && w.len() >= x.len() / 2 * h * 2);
         let mut acc = [i32x4_splat(0); N];
         for (p, v) in x.chunks_exact(2).enumerate() {
             let both = (v[0] as u16 as u32) | (v[1] as u16 as u32) << 16;
@@ -1042,7 +987,7 @@ mod kernels {
                 continue;
             }
             let xv = u32x4_splat(both);
-            let g = &w[(p * h + at) * 2..(p + 1) * h * 2];
+            let g = &w[p * h * 2..(p + 1) * h * 2];
             for k in 0..N {
                 // SAFETY: 8 weights at 8 * k lie in `g` (4 * N outputs of 2 weights each).
                 let wv = unsafe { (g.as_ptr().add(8 * k) as *const v128).read_unaligned() };
@@ -1051,7 +996,7 @@ mod kernels {
         }
         for k in 0..N {
             let t = acc[k];
-            for (j, s) in sum[at + 4 * k..at + 4 * k + 4].iter_mut().enumerate() {
+            for (j, s) in sum[4 * k..4 * k + 4].iter_mut().enumerate() {
                 *s += match j {
                     0 => i32x4_extract_lane::<0>(t),
                     1 => i32x4_extract_lane::<1>(t),
@@ -1075,13 +1020,10 @@ mod tests {
     #[test]
     fn file_round_trip() {
         let m = Model::random(16, 8, 8, 16, true, 7);
-        let deep = Model { heads: BUCKETS, head_w: m.head_w.repeat(BUCKETS), head_b: m.head_b.repeat(BUCKETS), out_w: m.out_w.repeat(BUCKETS), out_b: vec![0; BUCKETS], deep: 16, deep_w: (0..BUCKETS * 8 * 16).map(|i| i as i8).collect(), deep_b: vec![5; BUCKETS * 16], deep_o: vec![-9; BUCKETS * 16], ..Model::random(16, 8, 8, 16, true, 7) }.with_layouts();
-        for m in [m, deep] {
-            let b = m.to_bytes();
-            let m2 = Model::from_bytes(&b).unwrap();
-            assert_eq!(m2.to_bytes(), b);
-            assert!(Model::from_bytes(&b[..b.len() - 4]).is_err());
-        }
+        let b = m.to_bytes();
+        let m2 = Model::from_bytes(&b).unwrap();
+        assert_eq!(m2.to_bytes(), b);
+        assert!(Model::from_bytes(&b[..b.len() - 4]).is_err());
     }
 
     #[test]
@@ -1141,25 +1083,23 @@ mod tests {
 
     #[test]
     fn kernels_match_scalar() {
-        for (emb, hidden) in [(32, 32), (72, 128)] {
-            let m = Model::random(64, emb, hidden, 32, true, 11);
-            let mut z = 5u32;
-            let mut r = move || {
-                z = z.wrapping_mul(1664525).wrapping_add(1013904223);
-                z >> 8
-            };
-            for _ in 0..200 {
-                let a: Vec<u8> = (0..128).map(|_| if r() % 3 == 0 { 0 } else { (r() % 128) as u8 }).collect();
-                let (mut s1, mut s2) = (vec![7i32; emb], vec![7i32; emb]);
-                kernels::chunks4(&a, &m.l2_c, &mut s1);
-                kernels::chunks4_scalar(&a, &m.l2_c, &mut s2);
-                assert_eq!(s1, s2);
-                let x: Vec<i16> = (0..m.head_inputs()).map(|_| if r() % 2 == 0 { 0 } else { (r() % 65535) as i32 - 32767 } as i16).collect();
-                let (mut s1, mut s2) = (vec![-3i32; hidden], vec![-3i32; hidden]);
-                kernels::pairs(&x, &m.head_p, &mut s1);
-                kernels::pairs_scalar(&x, &m.head_p, &mut s2);
-                assert_eq!(s1, s2);
-            }
+        let m = Model::random(64, 32, 32, 32, true, 11);
+        let mut z = 5u32;
+        let mut r = move || {
+            z = z.wrapping_mul(1664525).wrapping_add(1013904223);
+            z >> 8
+        };
+        for _ in 0..200 {
+            let a: Vec<u8> = (0..128).map(|_| if r() % 3 == 0 { 0 } else { (r() % 128) as u8 }).collect();
+            let (mut s1, mut s2) = (vec![7i32; 32], vec![7i32; 32]);
+            kernels::chunks4(&a, &m.l2_c, &mut s1);
+            kernels::chunks4_scalar(&a, &m.l2_c, &mut s2);
+            assert_eq!(s1, s2);
+            let x: Vec<i16> = (0..m.head_inputs()).map(|_| if r() % 2 == 0 { 0 } else { (r() % 65535) as i32 - 32767 } as i16).collect();
+            let (mut s1, mut s2) = (vec![-3i32; 32], vec![-3i32; 32]);
+            kernels::pairs(&x, &m.head_p, &mut s1);
+            kernels::pairs_scalar(&x, &m.head_p, &mut s2);
+            assert_eq!(s1, s2);
         }
     }
 
