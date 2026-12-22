@@ -1253,12 +1253,6 @@ fn static_threats(s: &State, out: &mut Vec<(i32, i32, i32)>) {
     }
 }
 
-/// Ordering bonus of quiet move `m` when it moves a piece of `threat` (timeline, square, value).
-#[inline]
-fn escape_bonus(threat: &[(i32, i32, i32)], m: &FullMove) -> i32 {
-    threat.iter().find(|&&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())).map_or(0, |&(_, _, v)| NULL_THREAT_ESCAPE / 2 + v * NULL_THREAT_ESCAPE / 600)
-}
-
 /// Material the moved piece stands to lose on its result board: all of it when attacked and
 /// undefended, otherwise what the cheapest attacker gains by taking it.
 #[inline]
@@ -1825,7 +1819,9 @@ impl AlphaBeta {
                     // Moving a piece the null move showed under attack (Stockfish's old threat
                     // move, Lunar's threat history): the defence is on those boards.
                     // (Scaled by the threatened piece: a queen under attack more than a pawn.)
-                    sc += escape_bonus(threat, m);
+                    if let Some(&(_, _, v)) = threat.iter().find(|&&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())) {
+                        sc += NULL_THREAT_ESCAPE / 2 + v * NULL_THREAT_ESCAPE / 600;
+                    }
                 }
                 if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(s.get_board_size().1, s.get_present().1) {
                     sc += 9000;
@@ -1936,9 +1932,6 @@ impl AlphaBeta {
                         let mut sc = p.base;
                         if !p.capture {
                             sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
-                            if !threat.is_empty() && let Entry::Physical { m, .. } = info.entry(n, i) {
-                                sc += escape_bonus(&threat, m);
-                            }
                         } else {
                             sc += self.cap_history[p.history as usize] / 4;
                         }
@@ -4570,11 +4563,6 @@ impl AlphaBeta {
         let null_esc = null_threat.clone();
         // A piece worth a minor or more is threatened: quiet actions that leave it are suspect.
         let big_threat = null_threat.iter().any(|&(_, _, v)| v >= 400);
-        // For the order alone, the pieces that stand to lose material on their own boards serve
-        // where the null move showed nothing.
-        if null_threat.is_empty() && known_check != Some(true) {
-            static_threats(s, &mut null_threat);
-        }
         nb.order.threat = null_threat;
         let ss = nb.info.rebuild(s, true);
         // At ply 1, search travel_mate's checking travels right after the remembered actions;
@@ -4773,8 +4761,7 @@ impl AlphaBeta {
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
                             let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS
-                                + act.iter().filter(|m| board_moves2.contains(m)).count() as i32 * BOARD_MOVE_BONUS2
-                                + act.iter().map(|m| escape_bonus(&nb.order.threat, m) / 4).sum::<i32>();
+                                + act.iter().filter(|m| board_moves2.contains(m)).count() as i32 * BOARD_MOVE_BONUS2;
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
                             batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, sloss));
                         }
