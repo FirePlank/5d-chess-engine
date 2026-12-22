@@ -5538,9 +5538,12 @@ fn leafgen(args: &[String], out: &mut impl Write) {
         all.extend(std::fs::read_to_string(f).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from));
     }
     let step = (all.len() / n).max(1);
+    // LEAF_ALL: positions with captures pending too; the record's game is then negative and its
+    // ply field holds the gain quiescence adds (`train.py` adds it to the network's output).
+    let quiet = std::env::var_os("LEAF_ALL").is_none();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
-    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4]));
+    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("res")));
     let cap: f64 = std::env::var("LEAF_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
     let t0 = Instant::now();
     let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
@@ -5549,6 +5552,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
         std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
             let stop = std::sync::atomic::AtomicBool::new(false);
             let vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
+            let vals1 = kairos::engine::local::values_lone(&hce::tuned_weights());
             loop {
                 let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if k >= n || k * step >= all.len() || t0.elapsed().as_secs_f64() > cap { break; }
@@ -5559,7 +5563,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                 let root = st[2 + (z >> 20) as usize % (st.len() - 3)].clone();
                 let mut e = AlphaBeta::new();
                 e.set_option("Hash", &OptionValue::Int(16));
-                LEAVES.with_borrow_mut(|l| { *l = Default::default(); l.cap = leaves * 3; l.rng = z | 1; });
+                LEAVES.with_borrow_mut(|l| { *l = Default::default(); l.cap = if quiet { leaves * 3 } else { leaves }; l.rng = z | 1; });
                 e.find_best_move(&root, &Limits { nodes: Some(nodes as u64), ..Default::default() }, &stop, &mut |_| {});
                 let got = LEAVES.with_borrow_mut(|l| { l.cap = 0; std::mem::take(&mut l.got) });
                 if e.last_score().abs() > 20000 { continue; }
@@ -5570,7 +5574,12 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let (a, z) = s.get_active_range();
                     let h = s.get_board_size().1;
                     let g: i32 = (a..=z).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, h, &vals)).sum();
-                    if g > 0 { continue; }
+                    if quiet && g > 0 { continue; }
+                    // What quiescence adds to the static evaluation here (as in `qsearch_inner`).
+                    let lone = a == z && s.get_board_size() == (8, 8);
+                    let lv = if lone { &vals1 } else { &vals };
+                    let g: i32 = (a..=z).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, h, lv)).sum();
+                    let add = match z - a + 1 { _ if lone => g * 5 / 4, 2 => g * 2, 3 | 4 => g * 3 / 2, _ => g * 5 / 4 };
                     kept += 1;
                     if e.find_best_move(&s, &Limits { nodes: Some(lab as u64), ..Default::default() }, &stop, &mut |_| {}).is_none() { continue; }
                     let score = e.last_score().clamp(-20000, 20000) as f32;
@@ -5578,9 +5587,13 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let dense = nnue::dense(&sd, &s);
                     let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
                     let boards: Vec<(u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, fb[..n].to_vec()) }).collect();
+                    let base = hce::evaluate(&s, &hce::tuned_weights());
+                    let evin = kairos::engine::evalnet::inputs(&s, base);
                     let mut o = sink.lock().unwrap();
-                    let (rec, idx, brd, ftr, _, c) = &mut *o;
-                    for x in [score, f32::NAN, k as f32, kept as f32] { rec.write_all(&x.to_le_bytes()).unwrap(); }
+                    let (rec, idx, brd, ftr, _, c, res) = &mut *o;
+                    // The residual net's record (evalnet inputs, base), then label, gain, game.
+                    for x in evin.iter().chain(&[base as f32, score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
+                    for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     idx.write_all(&c[1].to_le_bytes()).unwrap();
                     idx.write_all(&0u64.to_le_bytes()).unwrap();
@@ -5599,6 +5612,6 @@ fn leafgen(args: &[String], out: &mut impl Write) {
         }).unwrap();
     });
     let mut o = sink.into_inner().unwrap();
-    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4] { w.flush().unwrap(); }
+    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6] { w.flush().unwrap(); }
     writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
 }
