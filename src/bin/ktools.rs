@@ -5589,14 +5589,14 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let boards: Vec<(u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, fb[..n].to_vec()) }).collect();
                     let base = hce::evaluate(&s, &hce::tuned_weights());
                     let evin = kairos::engine::evalnet::inputs(&s, base);
-                    let mut o = sink.lock().unwrap();
-                    let (rec, idx, brd, ftr, _, c, res) = &mut *o;
+                    let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
+                    let (rec, idx, brd, ftr, rel, c, res) = &mut *o;
                     // The residual net's record (evalnet inputs, base), then label, gain, game.
                     for x in evin.iter().chain(&[base as f32, score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     idx.write_all(&c[1].to_le_bytes()).unwrap();
-                    idx.write_all(&0u64.to_le_bytes()).unwrap();
+                    idx.write_all(&c[3].to_le_bytes()).unwrap(); for x in &rf { rel.write_all(&x.to_le_bytes()).unwrap(); } c[3] += rf.len() as u64;
                     for (role, f) in &boards {
                         brd.write_all(&(c[0] as u32).to_le_bytes()).unwrap();
                         brd.write_all(&(*role as u16 | (h as u16) << 8).to_le_bytes()).unwrap();
