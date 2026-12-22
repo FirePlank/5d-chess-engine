@@ -982,6 +982,8 @@ pub struct AlphaBeta {
     terms: Box<hce::TermCache>,
     /// Whether the position the next `negamax` call searches is in check, when known.
     known_check: Option<bool>,
+    /// Calls of `check_abort` (see there).
+    clock_skips: u32,
     /// Static evaluations and in-check status of recently seen positions.
     known: KnownCache,
     /// `local::capture_gain` of recently seen boards, by their `board_key` (direct-mapped; a
@@ -1576,6 +1578,7 @@ impl AlphaBeta {
             terms: Box::default(),
             phys_static: std::cell::RefCell::new(Vec::new()),
             known_check: None,
+            clock_skips: 0,
             known: KnownCache::new(),
             gain_memo: vec![(0, 0); 1 << GAIN_MEMO_BITS],
             mated_memo: vec![0; 1 << MATED_MEMO_BITS],
@@ -1734,11 +1737,14 @@ impl AlphaBeta {
             // SAFETY: a helper's counter outlives its search (see `Helper::spawn`).
             unsafe { (*self.nodes_out).store(self.nodes, Ordering::Relaxed) };
         }
-        // Nodes cost tens of microseconds, so reading the clock every node is free.
+        // Nodes cost tens of microseconds, so reading the clock every node is free; not in
+        // WebAssembly, where each read calls into JavaScript.
+        self.clock_skips = self.clock_skips.wrapping_add(1);
+        let clock = !cfg!(target_arch = "wasm32") || self.clock_skips.is_multiple_of(16);
         let stop = unsafe { &*self.stop_ptr };
         if interrupt_mark()
             || stop.load(Ordering::Relaxed)
-            || self.deadline.map(|d| Instant::now() >= d).unwrap_or(false)
+            || clock && self.deadline.map(|d| Instant::now() >= d).unwrap_or(false)
             || self.node_limit.map(|n| self.nodes >= n).unwrap_or(false)
         {
             self.aborted = true;
