@@ -3432,7 +3432,7 @@ impl AlphaBeta {
     /// gave 2-4%. Travels creating a timeline stay with the rest (their ordering is deferred).
     fn star(info: &HcInfo, orders: &AxisOrders, hcs: &[Hc]) -> Vec<Hc> {
         let fba = info.first_branch_axis();
-        let physical = |n: usize, i: Index| matches!(info.entry(n, i), Entry::Physical { .. });
+        let nonjump = |n: usize, i: Index| matches!(info.entry(n, i), Entry::Physical { .. } | Entry::Null);
         let mut out = Vec::new();
         for hc in hcs {
             let dim = hc.dimension();
@@ -3441,9 +3441,7 @@ impl AlphaBeta {
             }
             let best = |n: usize| match hc[n].single() {
                 Some(i) => Some(i),
-                // (No move on a board that must be played is illegal: the null coordinate only
-                // where the board has no other, for the travels between two boards.)
-                None => orders.axis(n).iter().copied().find(|&i| hc[n].contains(i) && physical(n, i)).or_else(|| hc[n].contains(0).then_some(0)),
+                None => orders.axis(n).iter().copied().find(|&i| hc[n].contains(i) && nonjump(n, i)),
             };
             let Some(pt): Option<Vec<Index>> = (0..fba).map(best).collect() else { continue };
             let mut base = hc.clone();
