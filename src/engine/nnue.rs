@@ -70,8 +70,13 @@ pub const MAX_BOARD_FEATURES: usize = 128;
 pub const ACC: usize = 128;
 pub const EMB: usize = 32;
 pub const HIDDEN: usize = 32;
-/// Head inputs: pooled embeddings per role, role counts, dense inputs.
-const INPUTS: usize = ROLES * EMB + ROLES + ND;
+/// Cross checks (`cross_checks`): per role of an active timeline's latest board and side (own, enemy),
+/// the landings that check a royal of another board where the piece can be captured, those where it
+/// cannot, and the pieces that attack one already.
+pub const NX: usize = 3 * 2 * 3;
+/// Head inputs: pooled embeddings per role, role counts, dense inputs, cross checks (each count,
+/// then whether there is any).
+const INPUTS: usize = ROLES * EMB + ROLES + ND + 2 * NX;
 /// Activation of 1.0, and the weight scale after the first layer (a shift of `SHIFT`).
 pub const ONE: i32 = 127;
 pub const SHIFT: u32 = 6;
@@ -434,11 +439,12 @@ impl Attacks {
         }
     }
 
-    /// The squares of the check features.
+    /// The squares of the check features, and what the board's pieces can do to other boards.
     #[inline]
-    fn checks(&self, c: &Cover) -> Checks {
+    fn checks(&self, c: &Cover) -> (Checks, Moves) {
         let side = [self.white, self.planes[0]];
         let mut out = [0; 16];
+        let mut moves = Moves::default();
         for s in 0..2 {
             let (mut diag, mut orth, mut jump) = (0, 0, 0);
             for k in marked_pos(self.royal & side[1 - s]) {
@@ -447,13 +453,15 @@ impl Attacks {
                 jump |= knight_attack(k);
             }
             let foe = c.iter().fold(0, |m, x| m | x[1 - s]);
+            moves.foe[s] = foe;
             for (k, z) in [diag | orth, diag, jump, orth].into_iter().enumerate() {
+                moves.quiet[s][k] = c[k + 1][s] & !z & !side[s];
                 let x = c[k + 1][s] & z & !side[s];
                 out[(k * 2 + s) * 2] = x & foe;
                 out[(k * 2 + s) * 2 + 1] = x & !foe;
             }
         }
-        out
+        (out, moves)
     }
 
     /// Appends to `out` the check features on the squares `now` has and `was` has not.
@@ -506,6 +514,223 @@ type Cover = [[Bitboard; 2]; 6];
 /// The squares of the check features by (kind, own/enemy, safe).
 type Checks = [Bitboard; 16];
 
+/// What one board's queens, bishops, knights and rooks (in this order) can do to other boards, by
+/// side (white, black): the squares they can go to without checking a royal of this board, and
+/// all squares the other side attacks.
+#[derive(Clone, Copy, Default)]
+struct Moves {
+    quiet: [[Bitboard; 4]; 2],
+    foe: [Bitboard; 2],
+}
+
+/// What a board is to pieces of other boards: its royals by side (white, black) and its occupied
+/// squares.
+#[derive(Clone, Copy)]
+struct Targets {
+    royals: [Bitboard; 2],
+    all: Bitboard,
+}
+
+impl Targets {
+    /// A missing board: nothing to attack, nothing passes.
+    const NONE: Targets = Targets { royals: [0; 2], all: !0 };
+
+    #[inline]
+    fn of(b: &Board) -> Targets {
+        let royals = b.royal() & !b.wall();
+        Targets { royals: [royals & b.white(), royals & b.black()], all: b.occupied() }
+    }
+}
+
+/// One active timeline as `cross_checks` sees it.
+#[derive(Clone, Copy)]
+struct Line {
+    role: usize,
+    /// Half-turns its latest board is after the present, as its role tells.
+    end: i32,
+    moves: Moves,
+    /// Where the pieces of `moves` are.
+    at: [[Bitboard; 4]; 2],
+    /// Its boards by half-turns back.
+    boards: [Targets; 1 + PAST_BACK as usize],
+}
+
+impl Line {
+    /// The line with latest board `b`, whose moves are `moves`, its past still missing.
+    #[inline]
+    fn new(role: u8, b: &Board, moves: &Moves) -> Line {
+        let mut boards = [Targets::NONE; 1 + PAST_BACK as usize];
+        boards[0] = Targets::of(b);
+        let (r, bi, on) = (b.lrook(), b.lbishop(), !b.wall());
+        let kinds = [r & bi, bi & !r, b.lknight(), r & !bi];
+        let at = [b.white() & on, b.black() & on].map(|side| kinds.map(|k| k & side));
+        Line { role: role as usize, end: [0, 2, 1][role as usize], moves: *moves, at, boards }
+    }
+
+    /// The half-turn a piece of side `s` (0 the side to move) that moves now attacks from, both
+    /// sides having gone on.
+    #[inline]
+    fn turn(&self, s: usize) -> i32 {
+        self.end + 2 + (self.end as usize % 2 != s) as i32
+    }
+}
+
+/// Four bitboards, one per direction of a shift left, then right, and what stays on the board:
+/// north, south, east, west, or the diagonals.
+#[derive(Clone, Copy)]
+struct Four(#[cfg(target_feature = "avx2")] std::arch::x86_64::__m256i, #[cfg(not(target_feature = "avx2"))] [Bitboard; 4]);
+
+const STRAIGHT: ([u64; 4], [u64; 4], [Bitboard; 4]) = ([8, 0, 1, 0], [0, 8, 0, 1], [!0, !0, !A_FILE, !H_FILE]);
+const DIAGONAL: ([u64; 4], [u64; 4], [Bitboard; 4]) = ([9, 7, 0, 0], [0, 0, 9, 7], [!A_FILE, !H_FILE, !H_FILE, !A_FILE]);
+
+// (The compiler makes one direction after another of the portable code.)
+#[cfg(target_feature = "avx2")]
+impl Four {
+    #[inline(always)]
+    fn load(x: &[u64; 4]) -> Four {
+        // SAFETY: AVX2 is enabled at compile time (as below); 32 readable bytes.
+        Four(unsafe { std::arch::x86_64::_mm256_loadu_si256(x.as_ptr().cast()) })
+    }
+    #[inline(always)]
+    fn all(x: Bitboard) -> Four {
+        Four(unsafe { std::arch::x86_64::_mm256_set1_epi64x(x as i64) })
+    }
+    #[inline(always)]
+    fn or(self, o: Four) -> Four {
+        Four(unsafe { std::arch::x86_64::_mm256_or_si256(self.0, o.0) })
+    }
+    /// `self` without `o`.
+    #[inline(always)]
+    fn less(self, o: Four) -> Four {
+        Four(unsafe { std::arch::x86_64::_mm256_andnot_si256(o.0, self.0) })
+    }
+    #[inline(always)]
+    fn step(self, by: &([u64; 4], [u64; 4], [Bitboard; 4])) -> Four {
+        use std::arch::x86_64::*;
+        let (l, r, on) = (Four::load(&by.0), Four::load(&by.1), Four::load(&by.2));
+        Four(unsafe { _mm256_and_si256(_mm256_srlv_epi64(_mm256_sllv_epi64(self.0, l.0), r.0), on.0) })
+    }
+    #[inline(always)]
+    fn union(self) -> Bitboard {
+        // SAFETY: both are 32 plain bytes.
+        let x: [u64; 4] = unsafe { std::mem::transmute(self.0) };
+        x[0] | x[1] | x[2] | x[3]
+    }
+}
+
+#[cfg(not(target_feature = "avx2"))]
+impl Four {
+    #[inline(always)]
+    fn all(x: Bitboard) -> Four {
+        Four([x; 4])
+    }
+    #[inline(always)]
+    fn or(self, o: Four) -> Four {
+        Four(std::array::from_fn(|i| self.0[i] | o.0[i]))
+    }
+    /// `self` without `o`.
+    #[inline(always)]
+    fn less(self, o: Four) -> Four {
+        Four(std::array::from_fn(|i| self.0[i] & !o.0[i]))
+    }
+    #[inline(always)]
+    fn step(self, by: &([u64; 4], [u64; 4], [Bitboard; 4])) -> Four {
+        Four(std::array::from_fn(|i| self.0[i] << by.0[i] >> by.1[i] & by.2[i]))
+    }
+    #[inline(always)]
+    fn union(self) -> Bitboard {
+        self.0[0] | self.0[1] | self.0[2] | self.0[3]
+    }
+}
+
+/// Where pieces attack the royals on the 3 boards `t` in one direction through time and timelines
+/// (the nearest first), over the empty squares of those between: `still` without moving on the
+/// board, `straight` and `diagonal` moving, `jump` as a knight.
+struct Sources {
+    still: Bitboard,
+    straight: Four,
+    diagonal: Four,
+    jump: Four,
+}
+
+impl Sources {
+    /// The royals of colour `c` (0 white).
+    #[inline(always)]
+    fn of(t: [&Targets; 3], c: usize) -> Sources {
+        let k = t.map(|t| Four::all(t.royals[c]));
+        let (o1, o2) = (Four::all(t[0].all), Four::all(t[1].all));
+        let slide = |by| k[2].step(by).less(o2).or(k[1]).step(by).less(o1).or(k[0]).step(by);
+        Sources {
+            still: ((t[2].royals[c] & !t[1].all | t[1].royals[c]) & !t[0].all) | t[0].royals[c],
+            straight: slide(&STRAIGHT),
+            diagonal: slide(&DIAGONAL),
+            jump: k[0].step(&STRAIGHT).or(k[1]).step(&STRAIGHT),
+        }
+    }
+}
+
+/// The cross checks (see `NX`) of `lines`, the active timelines in order, for side to move `stm`:
+/// how the pieces on their latest boards attack royals of other boards, at most 3 steps away
+/// through time and timelines.
+fn cross_checks(lines: &[Line], stm: bool) -> [i32; NX] {
+    let mut out = [0; NX];
+    for (i, line) in lines.iter().enumerate() {
+        for s in 0..2 {
+            let c = s ^ stm as usize;
+            // Back along its own timeline, where the side has just been or is to move.
+            let past = if line.end as usize % 2 == s { [0, 2, 4] } else { [0, 1, 3] };
+            let own = Sources::of(past.map(|back| &line.boards[back]), 1 - c);
+            // (`turned`: `straight` where a bishop cannot go.)
+            let (mut rook, mut bishop, mut knight) = (own.still, 0, 0);
+            let (mut straight, mut turned, mut diagonal, mut jump) = (own.straight, Four::all(0), own.diagonal, own.jump);
+            if lines.len() > 1 {
+                let v = line.turn(s);
+                // The timelines 1 to 3 below and above: their boards, and how many half-turns the
+                // latest and the side's own turn on them are after this one's.
+                let side = |d: i32| [1, 2, 3].map(|q| match lines.get((i as i32 + d * q) as usize) {
+                    Some(m) => (&m.boards, m.end - v, m.turn(s) - v),
+                    None => (&[Targets::NONE; 1 + PAST_BACK as usize], 0, -99),
+                });
+                let near = [side(-1), side(1)];
+                // The board `dl` timelines and `dw` half-turns away.
+                let at = |dl: i32, dw: i32| -> &Targets {
+                    let (boards, end, turn) = near[(dl > 0) as usize][dl.unsigned_abs() as usize - 1];
+                    if dw > turn { &Targets::NONE } else { boards.get((end - dw).max(0) as usize).unwrap_or(&Targets::NONE) }
+                };
+                for (dl, dt) in [(-1, -1), (-1, 0), (-1, 1), (1, -1), (1, 0), (1, 1)] {
+                    let t = [1, 2, 3].map(|q| at(dl * q, 2 * dt * q));
+                    if t[0].royals[1 - c] | t[1].royals[1 - c] | t[2].royals[1 - c] == 0 {
+                        continue;
+                    }
+                    let x = Sources::of(t, 1 - c);
+                    diagonal = diagonal.or(x.diagonal);
+                    if dt != 0 {
+                        bishop |= x.still;
+                        turned = turned.or(x.straight);
+                    } else {
+                        rook |= x.still;
+                        straight = straight.or(x.straight);
+                        jump = jump.or(x.jump);
+                    }
+                }
+                for (dl, dt) in [(1, 2), (1, -2), (-1, 2), (-1, -2), (2, 1), (2, -1), (-2, 1), (-2, -1)] {
+                    knight |= at(dl, 2 * dt).royals[1 - c];
+                }
+            }
+            bishop |= straight.union();
+            knight |= jump.union();
+            let queen = rook | bishop | turned.or(diagonal).union();
+            let (m, o) = (&line.moves, &mut out[line.role * 6 + s * 3..][..3]);
+            for (k, z) in [queen, bishop, knight, rook].into_iter().enumerate() {
+                o[0] += (m.quiet[c][k] & z & m.foe[c]).count_ones() as i32;
+                o[1] += (m.quiet[c][k] & z & !m.foe[c]).count_ones() as i32;
+                o[2] += (line.at[c][k] & z).count_ones() as i32;
+            }
+        }
+    }
+    out
+}
+
 /// The features of `Attacks` by view: a board has at most 64 attackers with 8 targets each, and
 /// each piece one mobility and one safety feature; the checks (at most 8 * 64) are far fewer.
 struct Rows {
@@ -517,7 +742,7 @@ impl Rows {
     const NONE: Rows = Rows { n: 0, f: [[0; 1152]; 2] };
 }
 
-const MAGIC: &[u8; 8] = b"KNNUE013";
+const MAGIC: &[u8; 8] = b"KNNUE014";
 /// The file's header after `MAGIC` (as u32), which has to match.
 const LAYOUT: [usize; 12] = [NB, NROWS, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
 pub const BUCKETS: usize = 4;
@@ -635,7 +860,7 @@ fn shr_round(x: i64, bits: u32) -> i64 {
 impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
         if bytes.len() < 56 || bytes[..8] != *MAGIC {
-            return Err("not a kairos NNUE file (KNNUE013)".into());
+            return Err("not a kairos NNUE file (KNNUE014)".into());
         }
         let have: Vec<usize> = bytes[8..56].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize).collect();
         if have != LAYOUT {
@@ -775,17 +1000,17 @@ impl Model {
     }
 
     /// Both views' accumulators of `b` (white's view, then black's) from scratch.
-    fn refresh_board(&self, b: &Board, h: i32, acc: &mut [i16]) {
+    fn refresh_board(&self, b: &Board, h: i32, acc: &mut [i16]) -> Moves {
         let mut f = [0u16; MAX_BOARD_FEATURES];
         for v in 0..2 {
             let n = board_features(b, h, v == 1, &mut f);
             self.refresh(&f[..n], &mut acc[v * ACC..(v + 1) * ACC]);
         }
-        self.add_attacks(b, h, acc);
+        self.add_attacks(b, h, acc)
     }
 
     /// Adds every attack on `b` to both views' accumulators.
-    fn add_attacks(&self, b: &Board, h: i32, acc: &mut [i16]) {
+    fn add_attacks(&self, b: &Board, h: i32, acc: &mut [i16]) -> Moves {
         let (on, mut rows) = (Attacks::of(b), Rows::NONE);
         let mut cover = on.cover();
         for sq in marked_pos(on.pieces) {
@@ -795,8 +1020,10 @@ impl Model {
             on.push_mobility(self, sq, on.mobility(sq, reach), h, &mut rows);
         }
         on.push_safety(self, !0, &on.safety(&cover), h, &mut rows);
-        Attacks::push_checks(self, &on.checks(&cover), &[0; 16], h, &mut rows);
+        let (checks, moves) = on.checks(&cover);
+        Attacks::push_checks(self, &checks, &[0; 16], h, &mut rows);
         self.attack_rows(&rows, &rows, 0, acc);
+        moves
     }
 
     /// Brings attack row `f`, needed soon, into the cache.
@@ -829,7 +1056,7 @@ impl Model {
 
     /// `acc`, both views' accumulators of `prev`, turned into those of `b`: the squares whose
     /// contents differ lose their old features and gain the new ones.
-    fn update_board(&self, prev: &Board, b: &Board, h: i32, acc: &mut [i16], [old, new]: &mut [Rows; 2]) {
+    fn update_board(&self, prev: &Board, b: &Board, h: i32, acc: &mut [i16], [old, new]: &mut [Rows; 2]) -> Moves {
         let (pa, ba) = (prev.raw_bbs(), b.raw_bbs());
         let changed = pa.iter().zip(&ba).fold(0, |m, (x, y)| m | (x ^ y));
         let mut f = [0u16; 2];
@@ -891,10 +1118,11 @@ impl Model {
         let moved = a.iter().zip(&b).fold(changed, |m, (x, y)| m | (x ^ y));
         was.push_safety(self, moved, &a, h, old);
         now.push_safety(self, moved, &b, h, new);
-        let (a, b) = (was.checks(&was_cover), now.checks(&now_cover));
+        let ((a, _), (b, moves)) = (was.checks(&was_cover), now.checks(&now_cover));
         Attacks::push_checks(self, &a, &b, h, old);
         Attacks::push_checks(self, &b, &a, h, new);
         self.attack_rows(new, old, old.n, acc);
+        moves
     }
 
     /// The embedding of a board for side to move `stm`, before the clamp, from its accumulators
@@ -929,9 +1157,9 @@ impl Model {
         kernels::chunks4(&a, &self.link_c[kind * size..(kind + 1) * size], sum);
     }
 
-    /// The score from the pooled embeddings `pooled` (per role), the role counts and the dense
-    /// inputs.
-    fn head(&self, pooled: &[i32], counts: &[i32; ROLES], d: &[i16; ND]) -> i32 {
+    /// The score from the pooled embeddings `pooled` (per role), the role counts, the dense inputs
+    /// and the cross checks.
+    fn head(&self, pooled: &[i32], counts: &[i32; ROLES], d: &[i16; ND], cross: &[i32; NX]) -> i32 {
         let _prof = crate::misc::prof::scope(22);
         let mut x = [0i16; INPUTS];
         let x = &mut x[..INPUTS];
@@ -946,6 +1174,10 @@ impl Model {
         for ((o, &v), &m) in x[base + ROLES..].iter_mut().zip(d).zip(&self.dense_m) {
             let v = v as i32;
             *o = (v * (m >> FIX) + ((v * (m & 0xffff) + (1 << (FIX - 1))) >> FIX)).clamp(-32767, 32767) as i16;
+        }
+        for (i, &c) in cross.iter().enumerate() {
+            x[base + ROLES + ND + i] = (c.min(15) * 32) as i16;
+            x[base + ROLES + ND + NX + i] = (c > 0) as i16 * ONE as i16;
         }
         let k = if BUCKETS == 1 { 0 } else { bucket(d) };
         let (hd, size) = (HIDDEN, x.len() * HIDDEN);
@@ -969,6 +1201,7 @@ impl Model {
         let mut pooled = [0i32; ROLES * EMB];
         let pooled = &mut pooled[..ROLES * EMB];
         let mut counts = [0i32; ROLES];
+        let cross;
         {
             let _prof = crate::misc::prof::scope(20);
             let (lo, hi) = s.get_active_range();
@@ -982,6 +1215,8 @@ impl Model {
             let mut work = std::mem::take(&mut cache.work);
             work.clear();
             work.resize(lines * 3 * e, 0);
+            let mut seen = std::mem::take(&mut cache.lines);
+            seen.clear();
             let (l0, l1) = s.get_lines_range();
             for bi in boards(s).take((l1 - l0 + 1) as usize) {
                 let r = bi.role as usize;
@@ -993,6 +1228,7 @@ impl Model {
                     continue;
                 }
                 roles[k] = bi.role;
+                seen.push(Line::new(bi.role, bi.board, &cache.moves(i)));
                 // (Copied now: a later board may take the slot over.)
                 add_row(&mut work[k * 3 * e..][..e], cache.row(i, stm));
                 for d in 1..lines.min(3) {
@@ -1000,7 +1236,8 @@ impl Model {
                 }
             }
             for k in 0..active {
-                let ((pools, told), n) = cache.history(self, s, lo + k as i32, h, stm, if k < lines { lines.min(3) } else { 0 });
+                let ((pools, told), past) = cache.history(self, s, lo + k as i32, h, stm, if k < lines { lines.min(3) } else { 0 });
+                let n = past.len();
                 let near = n.min(2);
                 counts[ROLE_PAST_NEAR as usize] += near as i32;
                 counts[ROLE_PAST_FAR as usize] += (n - near) as i32;
@@ -1008,6 +1245,7 @@ impl Model {
                     *p += x as i32;
                 }
                 if k < lines {
+                    seen[k].boards[1..][..past.len()].copy_from_slice(past);
                     let n = lines.min(3) * e;
                     add(&mut work[k * 3 * e..][..n], &told[..n]);
                 }
@@ -1038,8 +1276,10 @@ impl Model {
                 pool_told(&mut pooled[roles[k] as usize * e..][..e], sum);
             }
             cache.work = work;
+            cross = cross_checks(&seen, stm);
+            cache.lines = seen;
         }
-        self.head(pooled, &counts, &dense(sd, s))
+        self.head(pooled, &counts, &dense(sd, s), &cross)
     }
 
     /// The evaluation from exported features (`ktools nnuedata`): each latest board's role and
@@ -1051,14 +1291,20 @@ impl Model {
         let mut acc = vec![0i16; 2 * ACC];
         let mut row = vec![0i16; EMB];
         let mut told = vec![vec![0i32; EMB]; boards.len()];
-        for (i, &(_, own, other)) in boards.iter().enumerate() {
+        let mut lines: Vec<Line> = Vec::new();
+        for (i, &(role, own, other)) in boards.iter().enumerate() {
             // As stored for a white side to move: its view first.
             self.refresh(own, &mut acc[..ACC]);
             self.refresh(other, &mut acc[ACC..]);
-            self.add_attacks(&board_of(own), h, &mut acc);
+            let board = board_of(own);
+            let moves = self.add_attacks(&board, h, &mut acc);
             self.embed(&acc, false, &mut row);
             add_row(&mut told[i], &row);
             let Some((k, back)) = at[i] else { continue };
+            if back == 0 {
+                lines.push(Line::new(role, &board, &moves));
+            }
+            lines[k].boards[back] = Targets::of(&board);
             for (j, to) in at.iter().enumerate() {
                 if let Some((q, 0)) = *to && j != i {
                     self.tell(&row, q.abs_diff(k).min(2) * 5 + back, &mut told[j]);
@@ -1070,7 +1316,7 @@ impl Model {
             pool_told(&mut pooled[r * EMB..(r + 1) * EMB], told);
             counts[r] += 1;
         }
-        self.head(&pooled, &counts, d)
+        self.head(&pooled, &counts, d, &cross_checks(&lines, false))
     }
 }
 
@@ -1079,34 +1325,36 @@ impl Model {
 pub struct Cache {
     /// Per slot, together so a hit reads one stretch of memory: a word with the board height
     /// (low half) and flags (bit 32: in use; bits 33, 34: embedding for white, black to move
-    /// computed), and the board's `raw_bbs`.
+    /// computed), the board's `raw_bbs`, and its `Moves` (`quiet`, then `foe`).
     slots: Vec<u64>,
     /// Per slot, the embedding (before the clamp) for white and for black to move.
     rows: Vec<i16>,
     /// The up to `PAST_BACK` boards before a timeline's last one, taken together (positions of a
     /// branch share them). `pools`: 2 rows of `emb` per entry, the pooled embeddings of the near
     /// and of the far ones. `told`: 3 rows, what they tell linked boards 0, 1 and 2 or more
-    /// timelines away. `tags`: a hash of their keys, the side to move and which of the 3 rows
+    /// timelines away. `targets`: the boards, the last one first. `tags`: a hash of their keys, the side to move and which of the 3 rows
     /// are computed; 0 for none.
     pools: Vec<i16>,
     told: Vec<i32>,
+    targets: Vec<[Targets; PAST_BACK as usize]>,
     tags: Vec<u64>,
     accs: Vec<i16>,
     /// Scratch for `Model::update_board`.
     rows_scratch: Box<[Rows; 2]>,
     /// Scratch for the linked timelines' rows.
     work: Vec<i32>,
+    lines: Vec<Line>,
 }
 
 impl Cache {
     const BITS: u32 = 13;
     const PAST_BITS: u32 = 11;
     /// Words per slot of `slots`.
-    const STRIDE: usize = 13;
+    const STRIDE: usize = 23;
     const USED: u64 = 1 << 32;
 
     pub fn new() -> Cache {
-        Cache { slots: Vec::new(), rows: Vec::new(), pools: Vec::new(), told: Vec::new(), tags: Vec::new(), accs: Vec::new(), rows_scratch: Box::new([Rows::NONE; 2]), work: Vec::new() }
+        Cache { slots: Vec::new(), rows: Vec::new(), pools: Vec::new(), told: Vec::new(), targets: Vec::new(), tags: Vec::new(), accs: Vec::new(), lines: Vec::new(), rows_scratch: Box::new([Rows::NONE; 2]), work: Vec::new() }
     }
 
     /// Forget every entry (another model, or a new one).
@@ -1140,9 +1388,16 @@ impl Cache {
         &self.rows[(2 * i + stm as usize) * EMB..][..EMB]
     }
 
-    /// The `pools` and `told` rows of timeline `l`'s past, and how many boards they hold. `links`: how
+    /// The moves of the board in slot `i`.
+    #[inline]
+    fn moves(&self, i: usize) -> Moves {
+        let e = &self.slots[i * Self::STRIDE + 13..][..10];
+        Moves { quiet: std::array::from_fn(|s| std::array::from_fn(|k| e[s * 4 + k])), foe: [e[8], e[9]] }
+    }
+
+    /// The `pools` and `told` rows of timeline `l`'s past, and the boards they hold. `links`: how
     /// many of the rows for linked boards (0, 1, 2 or more timelines away) are needed.
-    fn history(&mut self, m: &Model, s: &State, l: i32, h: i32, stm: bool, links: usize) -> ((&[i16], &[i32]), usize) {
+    fn history(&mut self, m: &Model, s: &State, l: i32, h: i32, stm: bool, links: usize) -> ((&[i16], &[i32]), &[Targets]) {
         let keys = s.multiverse().keys_before_end(l, PAST_BACK as usize);
         let n = keys.len();
         let kind = (h as u64) << 3 | (stm as u64) << 2 | links as u64;
@@ -1156,6 +1411,7 @@ impl Cache {
             for back in 1..=n {
                 (t, c) = if c { (t, false) } else { (t - 1, true) };
                 let j = self.board(m, s, s.board(l, t, c), (l, t, c), h, stm);
+                self.targets[i][back - 1] = Targets::of(s.board(l, t, c));
                 pool(&mut pools[(back > 2) as usize * e..][..e], self.row(j, stm));
                 for d in 0..links {
                     m.tell(self.row(j, stm), d * 5 + back, &mut told[d * e..(d + 1) * e]);
@@ -1167,7 +1423,7 @@ impl Cache {
             self.told[i * 3 * e..(i + 1) * 3 * e].copy_from_slice(&told[..3 * e]);
             self.tags[i] = tag;
         }
-        ((&self.pools[i * 2 * e..(i + 1) * 2 * e], &self.told[i * 3 * e..(i + 1) * 3 * e]), n)
+        ((&self.pools[i * 2 * e..(i + 1) * 2 * e], &self.told[i * 3 * e..(i + 1) * 3 * e]), &self.targets[i][..n])
     }
 
     /// The slot holding board `b` of `s`, at (`l`, `t`, `c`) (boards of height `h`), its row for side to move
@@ -1179,6 +1435,7 @@ impl Cache {
             self.rows = vec![0; n * 2 * EMB];
             self.pools = vec![0; (2 * EMB) << Self::PAST_BITS];
             self.told = vec![0; (3 * EMB) << Self::PAST_BITS];
+            self.targets = vec![[Targets::NONE; PAST_BACK as usize]; 1 << Self::PAST_BITS];
             self.tags = vec![0; 1 << Self::PAST_BITS];
             self.accs = vec![0; n * 2 * ACC];
         }
@@ -1202,17 +1459,19 @@ impl Cache {
                         break;
                     }
                 }
-                match from {
+                let moves = match from {
                     Some((p, j)) => {
                         acc.copy_from_slice(&self.accs[j * 2 * ACC..(j + 1) * 2 * ACC]);
-                        m.update_board(p, b, h, acc, &mut self.rows_scratch);
+                        m.update_board(p, b, h, acc, &mut self.rows_scratch)
                     }
                     None => m.refresh_board(b, h, acc),
-                }
+                };
                 self.accs[i * 2 * ACC..(i + 1) * 2 * ACC].copy_from_slice(acc);
                 let e = &mut self.slots[i * Self::STRIDE..(i + 1) * Self::STRIDE];
                 e[0] = Self::USED | h as u32 as u64;
                 e[1..13].copy_from_slice(&b.raw_bbs());
+                e[13..21].copy_from_slice(moves.quiet.as_flattened());
+                e[21..23].copy_from_slice(&moves.foe);
             }
         }
         let bit = 1u64 << (33 + stm as u32);
