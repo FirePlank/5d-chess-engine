@@ -427,14 +427,6 @@ impl Multiverse {
         tl.keys[(tc_to_v(t, c) - tl.start) as usize]
     }
 
-    /// `board_key`s of the up to `n` boards before the last one of timeline `l`, oldest first.
-    #[inline(always)]
-    pub fn keys_before_end(&self, l: i32, n: usize) -> &[u64] {
-        let keys = &self.timeline(l).keys;
-        let e = keys.len() - 1;
-        &keys[e.saturating_sub(n)..e]
-    }
-
     fn insert_board_impl(&mut self, l: i32, t: i32, c: bool, b: Board) {
         let u = l_to_u(l) as usize;
         let v = tc_to_v(t, c);
