@@ -47,10 +47,9 @@ const PAST_BACK: i32 = 4;
 pub const ND: usize = 2 * hce::si::COUNT + 2 * hce::ex::COUNT + 4;
 /// Most features of one board from one view (64 squares, each a piece and an unmoved flag).
 pub const MAX_BOARD_FEATURES: usize = 128;
-/// Layer widths: accumulator (per view), board embedding, board message, head.
+/// Layer widths: accumulator (per view), board embedding, head.
 pub const ACC: usize = 128;
 pub const EMB: usize = 32;
-pub const MSG: usize = 32;
 pub const HIDDEN: usize = 32;
 /// Head inputs: pooled embeddings per role, role counts, dense inputs.
 const INPUTS: usize = ROLES * EMB + ROLES + ND;
@@ -290,7 +289,7 @@ pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
 
 const MAGIC: &[u8; 8] = b"KNNUE012";
 /// The file's header after `MAGIC` (as u32), which has to match.
-const LAYOUT: [usize; 11] = [NB, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, MSG];
+const LAYOUT: [usize; 11] = [NB, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
 pub const BUCKETS: usize = 4;
 
 /// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
@@ -320,11 +319,8 @@ pub struct Model {
     /// [2 * acc][emb] (input-major) at scale 64; bias at `ONE` * 64.
     l2_w: Vec<i8>,
     l2_b: Vec<i32>,
-    /// The same for a board's message ([2 * acc][msg]), which the boards linked to it read.
-    msg_w: Vec<i8>,
-    msg_b: Vec<i32>,
-    /// What a message adds to the embedding of a latest board, before the clamp, by link type:
-    /// [NL][msg][emb] and [NL][emb], scaled as `l2_w` and `l2_b`.
+    /// What a board's embedding adds to that of a latest board linked to it, before the clamp, by
+    /// link type: [NL][emb][emb] and [NL][emb], scaled as `l2_w` and `l2_b`.
     link_w: Vec<i8>,
     link_b: Vec<i32>,
     /// `link_w` as `l2_c`.
@@ -341,7 +337,6 @@ pub struct Model {
     out_q: i32,
     /// `l2_w` by groups of 4 inputs: [input / 4][emb][4] (one `maddubs` group per output).
     l2_c: Vec<i8>,
-    msg_c: Vec<i8>,
     /// `head_w` by pairs of inputs: [input / 2][hidden][2] (one `madd` pair per output).
     head_p: Vec<i16>,
 }
@@ -427,9 +422,7 @@ impl Model {
         let ft_b = i16s(take(2 * ACC)?);
         let l2_w = i8s(take(2 * ACC * EMB)?);
         let l2_b = i32s(take(4 * EMB)?);
-        let msg_w = i8s(take(2 * ACC * MSG)?);
-        let msg_b = i32s(take(4 * MSG)?);
-        let link_w = i8s(take(NL * MSG * EMB)?);
+        let link_w = i8s(take(NL * EMB * EMB)?);
         let link_b = i32s(take(4 * NL * EMB)?);
         let dense_m = i32s(take(4 * ND)?);
         let head_w = i16s(take(2 * BUCKETS * INPUTS * HIDDEN)?);
@@ -457,7 +450,7 @@ impl Model {
                 return Err(format!("accumulator {} can reach {}, past i16", j, bound));
             }
         }
-        Ok(Model { ft_w, ft_b, l2_w, l2_b, msg_w, msg_b, link_w, link_b, link_c: Vec::new(), dense_m, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), msg_c: Vec::new(), head_p: Vec::new() }.with_layouts())
+        Ok(Model { ft_w, ft_b, l2_w, l2_b, link_w, link_b, link_c: Vec::new(), dense_m, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -468,8 +461,6 @@ impl Model {
         self.ft_w.iter().chain(&self.ft_b).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.l2_w.iter().for_each(|x| b.push(*x as u8));
         self.l2_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
-        self.msg_w.iter().for_each(|x| b.push(*x as u8));
-        self.msg_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.link_w.iter().for_each(|x| b.push(*x as u8));
         self.link_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.dense_m.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
@@ -493,9 +484,7 @@ impl Model {
             ft_b: (0..ACC).map(|_| r(-40, 80) as i16).collect(),
             l2_w: (0..2 * ACC * EMB).map(|_| r(-40, 40) as i8).collect(),
             l2_b: (0..EMB).map(|_| r(-2000, 4000)).collect(),
-            msg_w: (0..2 * ACC * MSG).map(|_| r(-40, 40) as i8).collect(),
-            msg_b: (0..MSG).map(|_| r(-2000, 4000)).collect(),
-            link_w: (0..NL * MSG * EMB).map(|_| r(-12, 12) as i8).collect(),
+            link_w: (0..NL * EMB * EMB).map(|_| r(-12, 12) as i8).collect(),
             link_b: (0..NL * EMB).map(|_| r(-900, 900)).collect(),
             link_c: Vec::new(),
             dense_m: (0..ND).map(|_| r(1000, 300000)).collect(),
@@ -505,7 +494,6 @@ impl Model {
             out_b: vec![0; BUCKETS],
             out_q: 1 << 14,
             l2_c: Vec::new(),
-            msg_c: Vec::new(),
             head_p: Vec::new(),
         }
         .with_layouts()
@@ -515,8 +503,7 @@ impl Model {
     fn with_layouts(mut self) -> Model {
         let hd = HIDDEN;
         self.l2_c = by_4_inputs(&self.l2_w, 2 * ACC, EMB);
-        self.msg_c = by_4_inputs(&self.msg_w, 2 * ACC, MSG);
-        self.link_c = by_4_inputs(&self.link_w, MSG, EMB);
+        self.link_c = by_4_inputs(&self.link_w, EMB, EMB);
         self.head_p = vec![0; self.head_w.len()];
         let size = INPUTS * hd;
         for k in 0..BUCKETS {
@@ -583,45 +570,36 @@ impl Model {
         }
     }
 
-    /// One of a board's two outputs (weights `w` as `l2_c`, bias `b`) for side to move `stm`,
-    /// before the clamp, from its accumulators `acc` (both views, white's first).
-    fn board_layer(&self, acc: &[i16], stm: bool, w: &[i8], b: &[i32]) -> [i32; EMB] {
+    /// The embedding of a board for side to move `stm`, before the clamp, from its accumulators
+    /// `acc` (both views, white's first).
+    fn embed(&self, acc: &[i16], stm: bool, out: &mut [i16]) {
         let (own, other) = if stm { (&acc[ACC..2 * ACC], &acc[..ACC]) } else { (&acc[..ACC], &acc[ACC..2 * ACC]) };
         let mut a = [0u8; 2 * ACC];
         for (x, &v) in a[..ACC].iter_mut().zip(own) {
             *x = v.clamp(0, ONE as i16) as u8;
         }
-        for (x, &v) in a[ACC..2 * ACC].iter_mut().zip(other) {
+        for (x, &v) in a[ACC..].iter_mut().zip(other) {
             *x = v.clamp(0, ONE as i16) as u8;
         }
         let mut sum = [0i32; EMB];
-        sum[..b.len()].copy_from_slice(b);
-        kernels::chunks4(&a[..2 * ACC], w, &mut sum[..b.len()]);
-        sum.iter_mut().for_each(|x| *x >>= SHIFT);
-        sum
-    }
-
-    /// The board's embedding, before the clamp.
-    fn embed(&self, acc: &[i16], stm: bool, out: &mut [i16]) {
-        for (o, x) in out.iter_mut().zip(self.board_layer(acc, stm, &self.l2_c, &self.l2_b)) {
-            *o = x.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        sum.copy_from_slice(&self.l2_b);
+        kernels::chunks4(&a, &self.l2_c, &mut sum);
+        for (o, x) in out.iter_mut().zip(sum) {
+            *o = (x >> SHIFT).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         }
     }
 
-    /// The board's message.
-    fn message(&self, acc: &[i16], stm: bool, out: &mut [u8]) {
-        for (o, x) in out.iter_mut().zip(self.board_layer(acc, stm, &self.msg_c, &self.msg_b)) {
-            *o = x.clamp(0, ONE) as u8;
-        }
-    }
-
-    /// Adds what message `msg` tells a latest board linked to its board by `kind` (at the
-    /// embedding's scale << `SHIFT`).
+    /// Adds what the board with embedding `row` tells a latest board linked to it by `kind` (at
+    /// the embedding's scale << `SHIFT`).
     #[inline]
-    fn tell(&self, msg: &[u8], kind: usize, sum: &mut [i32]) {
-        let size = MSG * EMB;
+    fn tell(&self, row: &[i16], kind: usize, sum: &mut [i32]) {
+        let mut a = [0u8; EMB];
+        for (o, &x) in a.iter_mut().zip(row) {
+            *o = x.clamp(0, ONE as i16) as u8;
+        }
+        let size = EMB * EMB;
         add(sum, &self.link_b[kind * EMB..(kind + 1) * EMB]);
-        kernels::chunks4(msg, &self.link_c[kind * size..(kind + 1) * size], sum);
+        kernels::chunks4(&a, &self.link_c[kind * size..(kind + 1) * size], sum);
     }
 
     /// The score from the pooled embeddings `pooled` (per role), the role counts and the dense
@@ -691,7 +669,7 @@ impl Model {
                 // (Copied now: a later board may take the slot over.)
                 add_row(&mut work[k * 3 * e..][..e], cache.row(i, stm));
                 for d in 1..lines.min(3) {
-                    self.tell(cache.message(self, i, stm), d * 5, &mut work[(k * 3 + d) * e..][..e]);
+                    self.tell(cache.row(i, stm), d * 5, &mut work[(k * 3 + d) * e..][..e]);
                 }
             }
             for k in 0..active {
@@ -746,18 +724,16 @@ impl Model {
         let mut acc = vec![0i16; 2 * ACC];
         let mut row = vec![0i16; EMB];
         let mut told = vec![vec![0i32; EMB]; boards.len()];
-        let mut msg = vec![0u8; MSG];
         for (i, &(_, own, other)) in boards.iter().enumerate() {
             // As stored for a white side to move: its view first.
             self.refresh(own, &mut acc[..ACC]);
             self.refresh(other, &mut acc[ACC..]);
             self.embed(&acc, false, &mut row);
             add_row(&mut told[i], &row);
-            self.message(&acc, false, &mut msg);
             let Some((k, back)) = at[i] else { continue };
             for (j, to) in at.iter().enumerate() {
                 if let Some((q, 0)) = *to && j != i {
-                    self.tell(&msg, q.abs_diff(k).min(2) * 5 + back, &mut told[j]);
+                    self.tell(&row, q.abs_diff(k).min(2) * 5 + back, &mut told[j]);
                 }
             }
         }
@@ -775,13 +751,10 @@ impl Model {
 pub struct Cache {
     /// Per slot, together so a hit reads one stretch of memory: a word with the board height
     /// (low half) and flags (bit 32: in use; bits 33, 34: embedding for white, black to move
-    /// computed; bits 35, 36: message), and the board's `raw_bbs`.
+    /// computed), and the board's `raw_bbs`.
     slots: Vec<u64>,
     /// Per slot, the embedding (before the clamp) for white and for black to move.
     rows: Vec<i16>,
-    /// The same for the message, computed when a linked board first reads it (a leaf's own
-    /// board, alone on its timeline, never needs one).
-    msgs: Vec<u8>,
     /// The up to `PAST_BACK` boards before a timeline's last one, taken together (positions of a
     /// branch share them). `pools`: 2 rows of `emb` per entry, the pooled embeddings of the near
     /// and of the far ones. `told`: 3 rows, what they tell linked boards 0, 1 and 2 or more
@@ -803,7 +776,7 @@ impl Cache {
     const USED: u64 = 1 << 32;
 
     pub fn new() -> Cache {
-        Cache { slots: Vec::new(), rows: Vec::new(), msgs: Vec::new(), pools: Vec::new(), told: Vec::new(), tags: Vec::new(), accs: Vec::new(), work: Vec::new() }
+        Cache { slots: Vec::new(), rows: Vec::new(), pools: Vec::new(), told: Vec::new(), tags: Vec::new(), accs: Vec::new(), work: Vec::new() }
     }
 
     /// Forget every entry (another model, or a new one).
@@ -837,18 +810,6 @@ impl Cache {
         &self.rows[(2 * i + stm as usize) * EMB..][..EMB]
     }
 
-    /// The message of the board in slot `i` for side to move `stm`.
-    #[inline]
-    fn message(&mut self, m: &Model, i: usize, stm: bool) -> &[u8] {
-        let msg = &mut self.msgs[(2 * i + stm as usize) * MSG..][..MSG];
-        let bit = 1u64 << (35 + stm as u32);
-        if self.slots[i * Self::STRIDE] & bit == 0 {
-            m.message(&self.accs[i * 2 * ACC..(i + 1) * 2 * ACC], stm, msg);
-            self.slots[i * Self::STRIDE] |= bit;
-        }
-        msg
-    }
-
     /// The `pools` and `told` rows of timeline `l`'s past, and how many boards they hold. `links`: how
     /// many of the rows for linked boards (0, 1, 2 or more timelines away) are needed.
     fn history(&mut self, m: &Model, s: &State, l: i32, h: i32, stm: bool, links: usize) -> ((&[i16], &[i32]), usize) {
@@ -867,7 +828,7 @@ impl Cache {
                 let j = self.board(m, s, s.board(l, t, c), (l, t, c), h, stm);
                 pool(&mut pools[(back > 2) as usize * e..][..e], self.row(j, stm));
                 for d in 0..links {
-                    m.tell(self.message(m, j, stm), d * 5 + back, &mut told[d * e..(d + 1) * e]);
+                    m.tell(self.row(j, stm), d * 5 + back, &mut told[d * e..(d + 1) * e]);
                 }
             }
             for (o, &x) in self.pools[i * 2 * e..(i + 1) * 2 * e].iter_mut().zip(&pools) {
@@ -886,7 +847,6 @@ impl Cache {
         if self.slots.is_empty() {
             self.slots = vec![0; n * Self::STRIDE];
             self.rows = vec![0; n * 2 * EMB];
-            self.msgs = vec![0; n * 2 * MSG];
             self.pools = vec![0; (2 * EMB) << Self::PAST_BITS];
             self.told = vec![0; (3 * EMB) << Self::PAST_BITS];
             self.tags = vec![0; 1 << Self::PAST_BITS];
