@@ -33,7 +33,7 @@
 #   again), and the shard download retries until the artifacts come.
 set -euo pipefail
 NAME=$1 BASE_SHA=$2 PATCH=$3 GAMES=$4 TC=${5:-tc 10+0.1} E0=${6:-0} E1=${7:-5}
-R=$(git rev-parse --show-toplevel); W="$R/../5d-sprt-branch"
+R=${ROOT:-$(git rev-parse --show-toplevel)}; W="$R/../5d-sprt-branch"
 [ "$PATCH" = "-" ] || PATCH=$(realpath "$PATCH")
 mkdir -p "$R/games/sprt"
 # A gh call retried (60 s timeout each, a hung TLS handshake included) for up to GH_RETRY_S.
