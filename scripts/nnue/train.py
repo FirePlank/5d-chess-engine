@@ -26,7 +26,7 @@ ROLES = int(__import__('os').environ.get('NNUE_ROLES', 6))
 # Dense inputs (nnue::ND); NNUE_ND for exports made with more of the handcrafted terms.
 ND = int(__import__('os').environ.get('NNUE_ND', 2 * 54 + 2 * 30 + 4))
 NR = 2 * 12 * 9 * 5 * 2 * 2 + 2 * 12 * 12 * 5 * 2  # relation features (nnue::NR)
-MAGIC = b'KNNUE013'
+MAGIC = b'KNNUE014'
 # One head per bucket of the active timeline count (nnue::bucket): 1, 2, 3-4, 5 or more.
 BUCKETS, LINES = 4, ND - 4
 REC = np.dtype([('h', '<f4', 4), ('d', '<i2', ND)])
@@ -87,8 +87,104 @@ _RAYS = [(1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)]
 _JUMPS = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)]
 
 
+_ORTH, _DIAG = [(0, 1), (0, -1), (1, 0), (-1, 0)], [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+# Cross checks (nnue::NX): per role of an active timeline's latest board and side, the landings that
+# check a royal of another board where the piece can be captured, those where it cannot, and the pieces
+# that attack one already.
+NX = 3 * 2 * 3
+
+
+def shifted(x, dy, dx):
+    """Bitboards (int64) with every square moved by (dy, dx)."""
+    if dx:
+        keep = sum(1 << f for f in range(max(dx, 0), 8 + min(dx, 0)))
+        keep = sum(keep << 8 * r for r in range(8))
+        x = (x << dx if dx > 0 else x >> -dx) & (keep - (1 << 64) if keep >> 63 else keep)
+    return x << 8 * dy if dy > 0 else (x >> -8 * dy) & ((1 << 64 + 8 * dy) - 1) if dy < 0 else x
+
+
+def cross_checks(b, maps):
+    """Per record, over the active timelines' latest boards: the squares where a queen, bishop, knight or
+    rook can land and check a royal of another board (at most 3 steps away through time and timelines),
+    not checking one on its own board, and the pieces standing on such squares already (NX counts).
+    `maps`: what `attack_features` returns."""
+    cover, line, grid, royal = maps
+    dev, n = grid.device, b['dense'].shape[0]
+    role, lnk, rec, nb = b['role'].long(), b['lnk'].long(), b['board_rec'].long(), len(grid)
+    bit = 1 << torch.arange(64, device=dev)
+    pack = lambda m: (m * bit).sum(-1)
+    used = lnk < 255
+    tab = torch.full((n * 256 + 1,), nb, dtype=torch.long, device=dev)
+    tab[(rec * 256 + lnk)[used]] = used.nonzero()[:, 0]
+    lat = ((role < 3) & used).nonzero()[:, 0]
+    r, ln = rec[lat], lnk[lat] >> 3
+    end = torch.tensor([0, 2, 1], device=dev)[role[lat]]          # half-turns after the present
+    ends = torch.full((n * 32,), -99, dtype=torch.long, device=dev)
+    ends[r * 32 + ln] = end
+    side = grid & 1
+    royal = torch.cat([pack(royal), torch.zeros(2, 1, dtype=torch.long, device=dev)], 1)
+    occ = torch.cat([pack(grid != -1), torch.full((1,), -1, dtype=torch.long, device=dev)])
+
+    def at(s, dl, dw):
+        v = end + 2 + (end % 2 != s).long()
+        w, m = v + dw, ln + dl
+        good = (m >= 0) & (m < 31)
+        e = torch.where(good, ends[(r * 32 + m).clamp(0, n * 32 - 1)], -99)
+        back = (e - w).clamp(min=0)
+        good &= (e > -99) & (w <= e + 2 + (e % 2 != s).long()) & (back <= 4)
+        return torch.where(good, tab[torch.where(good, (r * 32 + m) * 8 + back, n * 256)], nb)
+
+    out = []
+    for s in (0, 1):
+        rook = torch.zeros(len(lat), dtype=torch.long, device=dev)
+        bishop, queen, knight = rook, rook, rook
+        for dl in (-1, 0, 1):
+            for dt in (-1, 0, 1):
+                if (dl, dt) in ((0, 0), (0, 1)):
+                    continue
+                ids = [at(s, dl * q, 2 * dt * q) for q in (1, 2, 3)]
+                k, o = [royal[1 - s][x] for x in ids], [occ[x] for x in ids]
+
+                def seen(dirs):
+                    hit = torch.zeros_like(rook)
+                    for dy, dx in dirs:
+                        shut = torch.zeros_like(rook)
+                        for q in (1, 2, 3):
+                            hit = hit | shifted(k[q - 1], -dy * q, -dx * q) & ~shut
+                            shut = shut | shifted(o[q - 1], -dy * q, -dx * q)
+                    return hit
+                still, orth = seen([(0, 0)]), seen(_ORTH)
+                queen = queen | still | orth | seen(_DIAG)
+                if dl and dt:
+                    bishop = bishop | still
+                else:
+                    rook, bishop = rook | still, bishop | orth
+                    for dy, dx in _ORTH:
+                        knight = knight | shifted(k[0], 2 * dy, 2 * dx) | shifted(k[1], dy, dx)
+        for dl, dt in ((1, 2), (1, -2), (-1, 2), (-1, -2), (2, 1), (2, -1), (-2, 1), (-2, -1)):
+            knight = knight | royal[1 - s][at(s, dl, 2 * dt)]
+        own = pack((grid[lat] != -1) & (side[lat] == s))
+        foe = pack(cover[1 - s::2, lat].any(0))
+        diag, orth, jump = (pack(line[i, 1 - s, lat]) for i in range(3))
+        parts = [0, 0, 0]
+        for i, (z, same) in enumerate(((queen, diag | orth), (bishop, diag), (knight, jump), (rook, orth))):
+            go = pack(cover[(i + 1) * 2 + s, lat]) & z & ~own & ~same
+            for j, x in enumerate((go & foe, go & ~foe, pack(grid[lat] == (i + 1) * 2 + s) & z)):
+                parts[j] = parts[j] + ((x[:, None] >> torch.arange(64, device=dev)) & 1).sum(1)
+        out += parts
+    x = torch.zeros(n * 3, 6, dtype=torch.long, device=dev).index_add_(0, r * 3 + role[lat], torch.stack(out, 1))
+    return x.view(n, NX)
+
+
+def cross_inputs(c):
+    """Head inputs (at scale ONE) of the counts `c`: the count, then whether there is any."""
+    return torch.cat([c.clamp(max=15) * 32, (c > 0) * ONE], 1)
+
+
 def attack_features(own, offsets, heights):
-    """(own view's features, other view's, offsets) of boards given their own-view features."""
+    """(own view's features, other view's, offsets) of boards given their own-view features, and the maps
+    for `cross_checks`: per board and square, what each kind and side attacks, from where each side's
+    royals can be checked, what stands there and which are royals."""
     dev, nb = own.device, len(offsets)
     board = torch.repeat_interleave(torch.arange(nb, device=dev), torch.diff(offsets, append=offsets.new_tensor([len(own)])))
     piece = own < NK * 128
@@ -165,6 +261,8 @@ def attack_features(own, offsets, heights):
     lines = torch.zeros(3, 2, nb * 144, dtype=torch.bool, device=dev)
     royal = torch.isin(own[piece] >> 7, torch.tensor(ROYAL_KINDS, device=dev))
     side, start = (own[piece] >> 6 & 1)[royal], at[royal]
+    royals = torch.zeros(2, nb * 144, dtype=torch.bool, device=dev)
+    royals[side, start] = True
     for k, (dy, dx) in enumerate(_RAYS + _JUMPS):
         who, to = side, start
         for _ in range(7 if k < 8 else 1):
@@ -186,7 +284,8 @@ def attack_features(own, offsets, heights):
             other = torch.cat([other, NA + NM + NS + (row ^ 2) * 64 + (heights[on] - 1 - y) * 8 + x])
     b, order = torch.sort(b)
     n = torch.bincount(b, minlength=nb)
-    return f[order], other[order], torch.cumsum(n, 0) - n
+    maps = (cover.view(12, nb, 144)[:, :, inside], lines.view(3, 2, nb, 144)[:, :, :, inside], grid.view(nb, 144)[:, inside], royals.view(2, nb, 144)[:, :, inside])
+    return f[order], other[order], torch.cumsum(n, 0) - n, maps
 
 
 TIX = np.dtype([('off', '<u8'), ('na', '<u2'), ('nb', '<u2')])
@@ -275,7 +374,7 @@ class Records:
             extra.update({'zown': torch.from_numpy(zo), 'zown_off': torch.from_numpy(zoo),
                           'zother': torch.from_numpy(zt), 'zother_off': torch.from_numpy(zto)})
         i, j, t = links(self.lnk[board_rows], local, brd['role'] & 0xff)
-        extra.update({'lto': torch.from_numpy(i), 'lfrom': torch.from_numpy(j), 'lt': torch.from_numpy(t)})
+        extra.update({'lnk': torch.from_numpy(self.lnk[board_rows]), 'lto': torch.from_numpy(i), 'lfrom': torch.from_numpy(j), 'lt': torch.from_numpy(t)})
         return {**extra,
             'head': torch.from_numpy(np.ascontiguousarray(rec['h'])),
             'dense': torch.from_numpy(rec['d'].astype(np.float32)),
@@ -375,7 +474,7 @@ class Net(torch.nn.Module):
         self.att = torch.nn.EmbeddingBag(NROWS, acc, mode='sum')
         self.l2 = torch.nn.Linear(2 * acc, emb)
         self.link = torch.nn.Linear(emb, NL * emb)
-        self.lh = torch.nn.Linear(ROLES * emb * (2 if pool_max else 1) + ROLES + racc + ND, hidden)
+        self.lh = torch.nn.Linear(ROLES * emb * (2 if pool_max else 1) + ROLES + racc + ND + 2 * NX, hidden)
         self.lo = torch.nn.Linear(hidden, 1)
         self.register_buffer('dense_mul', torch.as_tensor(dense_mul, dtype=torch.float32))
         self.out_scale = out_scale
@@ -428,7 +527,7 @@ class Net(torch.nn.Module):
 
     def forward(self, b):
         s_own, s_other = self.ft(b['own'], b['offsets']), self.ft(b['other'], b['offsets'])
-        fo, ft, off = attack_features(b['own'], b['offsets'], b['height'])
+        fo, ft, off, maps = attack_features(b['own'], b['offsets'], b['height'])
         s_own, s_other = s_own + self.att(fo, off), s_other + self.att(ft, off)
         if hasattr(self, 'thr'):
             s_own = s_own + self.thr(b['town'], b['town_off'])
@@ -453,6 +552,7 @@ class Net(torch.nn.Module):
             mx = torch.zeros(n * ROLES, self.emb, device=e.device).scatter_reduce(0, slot.unsqueeze(1).expand(-1, self.emb), e, reduce='amax', include_self=True)
             parts.append(mx.view(n, ROLES * self.emb))
         x = torch.cat(parts + [counts.view(n, ROLES), r, d], 1)
+        x = torch.cat([x, cross_inputs(cross_checks(b, maps)).to(x.dtype) / ONE], 1)
         h = torch.clamp(self.lh(x), 0, 1)
         if self.heads > 1:
             k = bucket(b['dense'][:, LINES])
@@ -475,7 +575,7 @@ class Net(torch.nn.Module):
                 w.clamp_(-127 / 64, 127 / 64)
 
     def quantize(self):
-        """The engine's integer model (src/engine/nnue.rs, KNNUE013), as numpy arrays."""
+        """The engine's integer model (src/engine/nnue.rs, KNNUE014), as numpy arrays."""
         g = lambda t: t.detach().cpu().double().numpy()
         r = lambda a: np.floor(a + 0.5).astype(np.int64)
         q = {
@@ -531,7 +631,8 @@ def qforward(q, b):
     own, other, offsets = b['own'].numpy(), b['other'].numpy(), b['offsets'].numpy()
     nb = len(offsets)
     bounds = np.append(offsets, len(own))
-    fo, ft, fb = (x.numpy() for x in attack_features(b['own'], b['offsets'], b['height']))
+    fo, ft, fb, *maps = attack_features(b['own'], b['offsets'], b['height'])
+    fo, ft, fb = fo.numpy(), ft.numpy(), fb.numpy()
     fb, attw = np.append(fb, len(fo)), q['att_w'].reshape(NROWS, acc).astype(np.int64)
     out_e = np.zeros((nb, emb), dtype=np.int64)
     for k in range(nb):
@@ -565,7 +666,7 @@ def qforward(q, b):
     if not q['use_dense']:
         d = np.zeros_like(d)
     dq = np.where(d != 0, np.clip(shr_round(d * q['dense_m'].astype(np.int64), FIX), -32767, 32767), 0)
-    x = np.concatenate(parts + [np.minimum(counts * ONE, 32767), ract, dq], 1)
+    x = np.concatenate(parts + [np.minimum(counts * ONE, 32767), ract, dq, cross_inputs(cross_checks(b, *maps)).numpy()], 1)
     k = bucket(b['dense'][:, LINES]).numpy() if q['heads'] > 1 else np.zeros(n, dtype=np.int64)
     s = q['head_b'].reshape(-1, hid)[k].astype(np.int64) + np.einsum('ni,nih->nh', x, q['head_w'].reshape(q['heads'], -1, hid).astype(np.int64)[k])
     h = np.clip(s >> HEAD_SHIFT, 0, ONE)
