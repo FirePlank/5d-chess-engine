@@ -4673,7 +4673,7 @@ impl AlphaBeta {
                 }
             }
             if alpha >= beta {
-                self.on_cutoff(s, &act, depth + self.unforeseen(ply, best), ply);
+                self.on_cutoff(s, &act, depth, ply);
                 if best >= MATE - 1000 && ply <= MAX_PLY {
                     self.mate_killers[ply] = Some(act.clone());
                 }
@@ -4767,7 +4767,7 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.bufs.push(nb);
-                self.on_cutoff(s, &act, depth + self.unforeseen(ply, best), ply);
+                self.on_cutoff(s, &act, depth, ply);
                 if best >= MATE - 1000 && ply <= MAX_PLY {
                     self.mate_killers[ply] = Some(act.clone());
                 }
@@ -5165,7 +5165,7 @@ impl AlphaBeta {
                         }
                     }
                     if alpha >= beta {
-                        self.on_cutoff(s, &act, depth + self.unforeseen(ply, best), ply);
+                        self.on_cutoff(s, &act, depth, ply);
                         if best >= MATE - 1000 && ply <= MAX_PLY {
                             self.mate_killers[ply] = Some(act.clone());
                         }
@@ -5213,7 +5213,7 @@ impl AlphaBeta {
                     }
                 }
                 if alpha >= beta {
-                    self.on_cutoff(s, &act, depth + self.unforeseen(ply, best), ply);
+                    self.on_cutoff(s, &act, depth, ply);
                     if best >= MATE - 1000 && ply <= MAX_PLY {
                         self.mate_killers[ply] = Some(act.clone());
                     }
@@ -5337,7 +5337,7 @@ impl AlphaBeta {
                             }
                         }
                         if alpha >= beta {
-                            self.on_cutoff(s, &act, depth + self.unforeseen(ply, best), ply);
+                            self.on_cutoff(s, &act, depth, ply);
                             if best >= MATE - 1000 && ply <= MAX_PLY {
                                 self.mate_killers[ply] = Some(act.clone());
                             }
@@ -5459,13 +5459,6 @@ impl AlphaBeta {
             return;
         }
         self.qkillers2[ply] = self.qkillers[ply].replace(act.clone());
-    }
-
-    /// A ply more for the history updates when the static evaluation did not foresee `score`, the
-    /// node's best (Stockfish, from Stormphrax): the action that reached it is news.
-    #[inline]
-    fn unforeseen(&self, ply: usize, score: i32) -> i32 {
-        (ply <= MAX_PLY && self.node_eval[ply] != i32::MIN && self.node_eval[ply] <= score) as i32
     }
 
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
