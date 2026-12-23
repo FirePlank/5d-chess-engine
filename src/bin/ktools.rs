@@ -5533,7 +5533,7 @@ fn leafprobe(args: &[String], out: &mut impl Write) {
 /// The records' game number is the root's. Mates are labelled +-20000.
 /// The net's cross checks (`nnue::NX`) by a plain reference: `real`, each timeline's own distance from the
 /// present instead of the one its role tells; `inactive`, royals on inactive timelines too; `depth`, boards back.
-fn cross_counts(s: &State, real: bool, inactive: bool, depth: i32) -> [f32; 18] {
+fn cross_counts(s: &State, real: bool, inactive: bool, own: i32, depth: i32, far: usize) -> [f32; 18] {
     use kairos::core::bitboard::*;
     let mut out = [0f32; 18];
     let (pt, stm) = s.get_present();
@@ -5543,7 +5543,7 @@ fn cross_counts(s: &State, real: bool, inactive: bool, depth: i32) -> [f32; 18] 
     let end = |l: i32| { let (t, c) = s.get_timeline_end(l); if real { 2 * (t - pt) + c as i32 - stm as i32 } else { [0, 2, 1][role(l)] } };
     let turn = |l: i32, a: i32| { let e = end(l); e + 2 + (e.rem_euclid(2) != a) as i32 };
     // The boards as (enemy royals, occupied).
-    let at = |a: i32, l: i32, w: i32| -> (Bitboard, Bitboard) {
+    let at = |a: i32, l: i32, w: i32, depth: i32| -> (Bitboard, Bitboard) {
         if l < lo || l > hi || w > turn(l, a) { return (0, !0); }
         let back = (end(l) - w).max(0);
         if back > depth { return (0, !0); }
@@ -5567,9 +5567,8 @@ fn cross_counts(s: &State, real: bool, inactive: bool, depth: i32) -> [f32; 18] 
                     if dl == 0 && dt >= 0 { continue; }
                     for (i, f) in dirs.iter().enumerate() {
                         let (mut hit, mut open) = (0, [(0, 0); 8]);
-                        for q in 1..=7 { open[q as usize] = at(a, l + dl * q, v + 2 * dt * q); }
-                        let far = if depth > 4 { 7 } else { 3 };
-                        for q in (1..=far).rev() {
+                        for q in 1..=7 { open[q as usize] = at(a, l + dl * q, v + 2 * dt * q, if dl == 0 { own } else { depth }); }
+                        for q in (1..=if dl == 0 { 7 } else { far }).rev() {
                             hit = f(hit | open[q].0);
                             if q > 1 { hit &= !open[q - 1].1; }
                         }
@@ -5579,11 +5578,11 @@ fn cross_counts(s: &State, real: bool, inactive: bool, depth: i32) -> [f32; 18] 
                         if axes == 1 { z[3] |= hit; }
                     }
                     if dl == 0 || dt == 0 {
-                        for f in &dirs[1..5] { z[2] |= f(f(at(a, l + dl, v + 2 * dt).0)) | f(at(a, l + 2 * dl, v + 4 * dt).0); }
+                        for f in &dirs[1..5] { z[2] |= f(f(at(a, l + dl, v + 2 * dt, 40).0)) | f(at(a, l + 2 * dl, v + 4 * dt, 40).0); }
                     }
                 }
             }
-            for (dl, dt) in [(1, 2), (1, -2), (-1, 2), (-1, -2), (2, 1), (2, -1), (-2, 1), (-2, -1)] { z[2] |= at(a, l + dl, v + 2 * dt).0; }
+            for (dl, dt) in [(1, 2), (1, -2), (-1, 2), (-1, -2), (2, 1), (2, -1), (-2, 1), (-2, -1)] { z[2] |= at(a, l + dl, v + 2 * dt, 40).0; }
             let (occ, on) = (b.occupied(), !b.wall());
             let kinds = |side: bool| { let f = b.friendly(side) & on; let (r, d) = (b.lrook() & f, b.lbishop() & f); [r & d, d & !r, b.lknight() & f, r & !d, b.lking() & f, b.lpawn() & f] };
             let reach = |k: usize, sq: i32, side: bool| match k { 0 => queen_attack(sq, occ), 1 => bishop_attack(sq, occ), 2 => knight_attack(sq), 3 => rook_attack(sq, occ), 4 => king_attack(sq), _ => if side { black_pawn_attack(sq) } else { white_pawn_attack(sq) } };
@@ -5748,7 +5747,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
                     let (rec, idx, brd, ftr, rel, c, res, lnk) = &mut *o;
                     // The residual net's record (evalnet inputs, base), then label, gain, game.
-                    let _ = (&evin, base); let more = [cross_counts(&s, false, false, 4), cross_counts(&s, true, false, 4), cross_counts(&s, true, true, 4), cross_counts(&s, true, false, 40), cross_counts(&s, true, true, 40)]; for x in ext.iter().chain(more.as_flattened()).chain(&[score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
+                    let _ = (&evin, base); let cc = |own, nb, far| cross_counts(&s, false, false, own, nb, far); let more = [cc(14, 4, 3), cc(40, 4, 3), cc(4, 40, 7), cc(8, 4, 3), cc(4, 4, 7)]; for x in ext.iter().chain(more.as_flattened()).chain(&[score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     idx.write_all(&c[1].to_le_bytes()).unwrap();
