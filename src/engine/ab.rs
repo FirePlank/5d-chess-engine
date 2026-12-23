@@ -1686,7 +1686,7 @@ impl AlphaBeta {
         // The network's share of the evaluation (`EvalBlend`), at full strength with one loaded.
         let blend = if self.skill_level == 8 && self.nnue.is_some() { self.nnue_blend } else { 0 };
         // The handcrafted counts, which both evaluations read.
-        let sd = if blend == 100 { hce::sides_light(s) } else { hce::sides_with(s, &mut *self.terms, true) };
+        let sd = hce::sides_with(s, &mut *self.terms, blend < 100);
         let nn = match &self.nnue {
             Some(m) if blend > 0 => Some(m.evaluate(s, &sd, &mut self.nnue_cache).clamp(-EVAL_MAX, EVAL_MAX)),
             _ => None,
