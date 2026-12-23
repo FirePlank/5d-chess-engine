@@ -632,6 +632,40 @@ fn main() {
         "nnuerecs" => nnuerecs(&args[2..], &mut out),
         "nnuerel" => nnuerel(&args[2..], &mut out),
         "labelpick" => labelpick(&args[2..], &mut out),
+        "travelcount" => {
+            // travelcount <games> <n>: exact travels that check (landing board, lander elsewhere, another piece) and `travel_checks`, a line per position and side at 3+ active timelines.
+            for g in std::fs::read_to_string(&args[2]).unwrap().lines().take(args[3].parse().unwrap()) {
+                let mut i = 0;
+                let _ = replay_game(g, |s, _, _| {
+                    let (a, z) = s.get_active_range();
+                    i += 1;
+                    if z - a < 2 || i % 4 != 0 { return; }
+                    let (_, m) = check_moves(s);
+                    let f = travel_checks(s);
+                    for k in 0..2 { println!("{} {} {} {}", m[k * 12] + m[k * 12 + 1], m[k * 12 + 2] + m[k * 12 + 3], m[k * 12 + 4] + m[k * 12 + 5], f[k].map(|x| x.to_string()).join(" ")); }
+                });
+            }
+        }
+        "flagtime" => {
+            // flagtime <games> <n>: ns per call by active timelines: evaluation, check test, the two passes' check tests.
+            let net = kairos::engine::nnue::embedded().expect("net");
+            let mut cache = kairos::engine::nnue::Cache::new();
+            let mut t = vec![[0f64; 6]; 8];
+            for g in std::fs::read_to_string(&args[2]).unwrap().lines().take(args[3].parse().unwrap()) {
+                let _ = replay_game(g, |s, _, _| {
+                    let (a, z) = s.get_active_range();
+                    let k = ((z - a + 1) as usize).min(7);
+                    let mut s = s.clone();
+                    let sd = kairos::engine::hce::sides(&s);
+                    let t0 = Instant::now(); std::hint::black_box(net.evaluate(&s, &sd, &mut cache)); let a = t0.elapsed();
+                    let t0 = Instant::now(); std::hint::black_box(s.has_phantom_check()); let b = t0.elapsed();
+                    let t0 = Instant::now(); let m = s.make_null(); let x = s.has_phantom_check(); let c = t0.elapsed();
+                    let t0 = Instant::now(); let m2 = s.make_null(); let y = s.has_phantom_check(); let d = t0.elapsed(); s.unmake(m2); s.unmake(m); let t0 = Instant::now(); if k > 2 { std::hint::black_box(travel_checks(&s)); } t[0][k.min(5)] += t0.elapsed().as_nanos() as f64;
+                    let e = &mut t[k]; e[0] += 1.0; for (i, v) in [a, b, c, d].iter().enumerate() { e[i + 1] += v.as_nanos() as f64; } e[5] += (x || y) as i32 as f64;
+                });
+            }
+            println!("travel_checks total ns {:?}", t[0]); for (k, e) in t.iter().enumerate().skip(1).filter(|(_, e)| e[0] > 0.0) { println!("timelines {k}: n {} eval {:.0} check {:.0} pass+check {:.0} second {:.0} ns, a flag set {:.3}", e[0], e[1] / e[0], e[2] / e[0], e[3] / e[0], e[4] / e[0], e[5] / e[0]); }
+        }
         "leafgen" => leafgen(&args[2..], &mut out),
         "labelrun" => labelrun(&args[2..], &mut out),
         "netcheck" => {
@@ -5477,6 +5511,58 @@ mod sampler {
 /// new check to a royal on the same board, on another line's latest board or on a past board, by
 /// whether the mover can be captured where it lands; then the travels that give a new check, and
 /// the checks that stand already.
+/// Per side (mover, opponent): travels to a latest board and to a past one whose piece then checks a royal of
+/// another board, travels to past boards whose other pieces check from the new timeline, those boards.
+fn travel_checks(s: &State) -> [[i32; 4]; 2] {
+    use kairos::core::{bitboard::marked_pos, check_position::{CheckPosition, SpReach}, multiverse::MoveList, vec4::Vec4};
+    let me = s.get_present().1;
+    let mut out = [[0; 4]; 2];
+    for (k, base) in [(0usize, s.clone()), (1, { let mut n = s.clone(); n.make_null(); n })] {
+        let c = me ^ (k == 1);
+        let on = { let mut n = base.clone(); n.make_null(); n.phantom() };
+        let (lo, hi) = base.get_lines_range();
+        let new = base.new_line();
+        let mut view = CheckPosition::with_range(&on, lo.min(new), hi.max(new));
+        let mut here = CheckPosition::with_range(&base, lo.min(new), hi.max(new));
+        let active = new.abs() <= (if new > 0 { -lo } else { hi }) + 1;
+        let now = 2 * base.get_present().0 + c as i32;
+        let already = here.first_check(c, true).is_some();
+        // By landing board: the reach from what it becomes, whether its other pieces check from there.
+        let mut seen: Vec<((i32, i32), SpReach, bool)> = Vec::new();
+        let mut ml = MoveList::new();
+        for l in lo..=hi {
+            let (t, color) = base.get_timeline_end(l);
+            if color != c { continue; }
+            let b = base.board(l, t, c);
+            for src in marked_pos(b.friendly(c) & !b.wall()) {
+                ml.clear();
+                base.multiverse().gen_moves(Vec4::from_xy(src, Vec4::new(0, 0, t, l)), c, &mut ml);
+                for &(q, bb) in &ml {
+                    if bb == 0 || (q.l(), q.t()) == (l, t) { continue; }
+                    let latest = base.get_timeline_end(q.l()) == (q.t(), c);
+                    if !latest && !active { continue; }
+                    let back = 2 * q.t() + (c as i32) < now;
+                    let i = match seen.iter().position(|x| x.0 == (q.l(), q.t())) {
+                        Some(i) => i,
+                        None => {
+                            let r = view.sp_reach(if latest { q.l() } else { new }, 2 * q.t() + c as i32 + 2);
+                            let there = base.board(q.l(), q.t(), c);
+                            let more = !latest && (back && already || (if back { &mut here } else { &mut view }).new_line_check(new, (q.t() + 1, c), there));
+                            seen.push(((q.l(), q.t()), r, more));
+                            seen.len() - 1
+                        }
+                    };
+                    let (_, r, more) = &seen[i];
+                    out[k][!latest as usize] += marked_pos(bb).filter(|&d| r.attacks_moved(b, src, d)).count() as i32;
+                    if *more { out[k][2] += bb.count_ones() as i32; }
+                }
+            }
+        }
+        out[k][3] = seen.iter().filter(|x| x.2).count() as i32;
+    }
+    out
+}
+
 fn check_moves(s: &State) -> ([f32; 16], [f32; 24]) {
     use kairos::core::{action::FullMove, bitboard::marked_pos, multiverse::MoveList, vec4::Vec4};
     // Per side: travels by who checks (the piece where it lands, from there elsewhere, another) x safe there;
@@ -5514,6 +5600,12 @@ fn check_moves(s: &State) -> ([f32; 16], [f32; 24]) {
                         let kind = if same { 0 } else if new.iter().any(|x| x.to.l() < lo || x.to.l() > hi || x.to.t() >= base.get_timeline_end(x.to.l()).0) { 1 } else { 2 };
                         let lands = |x: &FullMove| x.from.l() == land && x.from.xy() == dst;
                         let who = if new.iter().any(|x| lands(x) && x.from.tl() == x.to.tl()) { 0 } else if new.iter().any(lands) { 1 } else { 2 };
+                        if travel && who == 2 && std::env::var("WHY").is_ok() {
+                            // Of another piece's checks: where from and to (landing line, the one left, another), whether onto a past board.
+                            let x = new.iter().min_by_key(|x| (x.from.tl() != x.to.tl()) as u8 * 2 + (x.to.t() < n.get_timeline_end(x.to.l()).0) as u8).unwrap();
+                            let w = |z: i32| if z == land { "land" } else if z == l { "left" } else { "third" };
+                            println!("WHY {} from {} to {} {} {}", if land == q.l() { "latest" } else { "branch" }, w(x.from.l()), w(x.to.l()), if x.from.tl() == x.to.tl() { "same-board" } else if x.from.l() == x.to.l() { "own-past" } else { "cross" }, if n.get_present() != base.get_present() { "present-back" } else { "" });
+                        }
                         n.make_null();
                         let mut at = m.new_position(&base);
                         at = Vec4::new(at.x(), at.y(), q.t() + c as i32, at.l());
@@ -5701,12 +5793,14 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let dense = nnue::dense(&sd, &s);
                     let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
                     let boards: Vec<(u8, u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, nnue::linked(&s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec()) }).collect();
-                    let (ext, more) = check_moves(&s);
-                    let wide = cross_counts(&s, true, true, 40, 40, 7);
+                    // Checks after a pass and the travels that check, by side.
+                    let after = |n: &State| { let c = n.get_present().1; let mut n = n.clone(); n.make_null(); n.phantom().find_checks(c).len() as f32 };
+                    let tc = travel_checks(&s);
+                    let ext: Vec<f32> = [after(&s), after(&{ let mut n = s.clone(); n.make_null(); n })].into_iter().chain(tc.iter().flatten().map(|&x| x as f32)).collect();
                     let cross = nnue::embedded().expect("net").cross_of(&s, &sd, &mut cache);
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
                     let (rec, idx, brd, ftr, rel, c, xc, lnk, res) = &mut *o;
-                    for x in ext.iter().chain(&more).chain(&wide) { res.write_all(&x.to_le_bytes()).unwrap(); }
+                    for x in &ext { res.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &cross { xc.write_all(&(*x as i16).to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
