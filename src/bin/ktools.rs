@@ -5531,6 +5531,79 @@ fn leafprobe(args: &[String], out: &mut impl Write) {
 /// `leafgen out-prefix roots leaves nodes label_nodes games.jsonl...`: `nnuedata` records of quiet
 /// positions quiescence evaluated in searches from game positions, each labelled by its own search.
 /// The records' game number is the root's. Mates are labelled +-20000.
+/// The net's cross checks (`nnue::NX`) by a plain reference: `real`, each timeline's own distance from the
+/// present instead of the one its role tells; `inactive`, royals on inactive timelines too; `depth`, boards back.
+fn cross_counts(s: &State, real: bool, inactive: bool, depth: i32) -> [f32; 18] {
+    use kairos::core::bitboard::*;
+    let mut out = [0f32; 18];
+    let (pt, stm) = s.get_present();
+    let (amin, amax) = s.get_active_range();
+    let (lo, hi) = if inactive { s.get_lines_range() } else { (amin, amax) };
+    let role = |l: i32| { let (t, c) = s.get_timeline_end(l); if c != stm { 2 } else if t == pt { 0 } else { 1 } };
+    let end = |l: i32| { let (t, c) = s.get_timeline_end(l); if real { 2 * (t - pt) + c as i32 - stm as i32 } else { [0, 2, 1][role(l)] } };
+    let turn = |l: i32, a: i32| { let e = end(l); e + 2 + (e.rem_euclid(2) != a) as i32 };
+    // The boards as (enemy royals, occupied).
+    let at = |a: i32, l: i32, w: i32| -> (Bitboard, Bitboard) {
+        if l < lo || l > hi || w > turn(l, a) { return (0, !0); }
+        let back = (end(l) - w).max(0);
+        if back > depth { return (0, !0); }
+        let (t, c) = s.get_timeline_end(l);
+        let v = 2 * t + c as i32 - back;
+        match if v < 0 { None } else { s.get_board_ptr(l, v >> 1, v & 1 != 0) } {
+            Some(b) => (b.royal() & !b.wall() & b.hostile((a == 1) != stm), b.occupied()),
+            None => (0, !0),
+        }
+    };
+    let dirs: [fn(Bitboard) -> Bitboard; 9] = [|x| x, shift_north, shift_south, shift_east, shift_west, shift_northeast, shift_northwest, shift_southeast, shift_southwest];
+    for l in amin..=amax.min(amin + 30) {
+        let (t, c) = s.get_timeline_end(l);
+        let b = s.board(l, t, c);
+        for a in 0..2 {
+            let side = (a == 1) != stm;
+            let v = turn(l, a);
+            let mut z = [0u64; 4]; // queen, bishop, knight, rook
+            for dl in -1..=1 {
+                for dt in -1..=1 {
+                    if dl == 0 && dt >= 0 { continue; }
+                    for (i, f) in dirs.iter().enumerate() {
+                        let (mut hit, mut open) = (0, [(0, 0); 8]);
+                        for q in 1..=7 { open[q as usize] = at(a, l + dl * q, v + 2 * dt * q); }
+                        let far = if depth > 4 { 7 } else { 3 };
+                        for q in (1..=far).rev() {
+                            hit = f(hit | open[q].0);
+                            if q > 1 { hit &= !open[q - 1].1; }
+                        }
+                        let axes = (dl != 0) as i32 + (dt != 0) as i32 + if i == 0 { 0 } else if i < 5 { 1 } else { 2 };
+                        z[0] |= hit;
+                        if axes == 2 { z[1] |= hit; }
+                        if axes == 1 { z[3] |= hit; }
+                    }
+                    if dl == 0 || dt == 0 {
+                        for f in &dirs[1..5] { z[2] |= f(f(at(a, l + dl, v + 2 * dt).0)) | f(at(a, l + 2 * dl, v + 4 * dt).0); }
+                    }
+                }
+            }
+            for (dl, dt) in [(1, 2), (1, -2), (-1, 2), (-1, -2), (2, 1), (2, -1), (-2, 1), (-2, -1)] { z[2] |= at(a, l + dl, v + 2 * dt).0; }
+            let (occ, on) = (b.occupied(), !b.wall());
+            let kinds = |side: bool| { let f = b.friendly(side) & on; let (r, d) = (b.lrook() & f, b.lbishop() & f); [r & d, d & !r, b.lknight() & f, r & !d, b.lking() & f, b.lpawn() & f] };
+            let reach = |k: usize, sq: i32, side: bool| match k { 0 => queen_attack(sq, occ), 1 => bishop_attack(sq, occ), 2 => knight_attack(sq), 3 => rook_attack(sq, occ), 4 => king_attack(sq), _ => if side { black_pawn_attack(sq) } else { white_pawn_attack(sq) } };
+            let cover = |k: usize, side: bool| marked_pos(kinds(side)[k]).fold(0, |m, sq| m | reach(k, sq, side));
+            let foe = (0..6).fold(0, |m, k| m | cover(k, !side));
+            let (mut diag, mut orth, mut jump) = (0, 0, 0);
+            for k in marked_pos(b.royal() & on & b.hostile(side)) { diag |= bishop_attack(k, occ); orth |= rook_attack(k, occ); jump |= knight_attack(k); }
+            let same = [diag | orth, diag, jump, orth];
+            for k in 0..4 {
+                let go = cover(k, side) & z[k] & !(b.friendly(side) & on) & !same[k];
+                let o = role(l) * 6 + a as usize * 3;
+                out[o] += (go & foe).count_ones() as f32;
+                out[o + 1] += (go & !foe).count_ones() as f32;
+                out[o + 2] += (kinds(side)[k] & z[k]).count_ones() as f32;
+            }
+        }
+    }
+    out
+}
+
 /// For each side (side to move first, the other as after a pass): the moves on one board that give a
 /// new check to a royal on the same board, on another line's latest board or on a past board, by
 /// whether the mover can be captured where it lands; then the travels that give a new check, and
@@ -5565,7 +5638,8 @@ fn check_moves(s: &State) -> [f32; 16] {
                         let same = new.iter().any(|x| x.from.tl() == x.to.tl());
                         let kind = if same { 0 } else if new.iter().any(|x| x.to.t() >= base.get_timeline_end(x.to.l()).0) { 1 } else { 2 };
                         n.make_null();
-                        let at = m.new_position(&base);
+                        let mut at = m.new_position(&base);
+                        at = Vec4::new(at.x(), at.y(), q.t() + c as i32, at.l());
                         // Captured there by a piece on any board where the other side is to move.
                         let mut taken = false;
                         let (a, z) = n.get_lines_range();
@@ -5674,7 +5748,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
                     let (rec, idx, brd, ftr, rel, c, res, lnk) = &mut *o;
                     // The residual net's record (evalnet inputs, base), then label, gain, game.
-                    let _ = (&evin, base); for x in ext.iter().chain(&[score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
+                    let _ = (&evin, base); let more = [cross_counts(&s, false, false, 4), cross_counts(&s, true, false, 4), cross_counts(&s, true, true, 4), cross_counts(&s, true, false, 40), cross_counts(&s, true, true, 40)]; for x in ext.iter().chain(more.as_flattened()).chain(&[score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     idx.write_all(&c[1].to_le_bytes()).unwrap();
