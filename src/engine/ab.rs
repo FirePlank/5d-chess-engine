@@ -240,12 +240,11 @@ const NO_MATERIAL_DIV: i32 = 16;
 /// The search watches for the draw by repetition (`docs/repetition_rule.md`) only when the
 /// game's own last positions already go this many times round a loop.
 const REP_WATCH: usize = 3;
-/// `present_behind`: per turn the present is behind, the turns at which holding it costs nothing
-/// (times BEHIND_TURN), and the bounds (100 = 4800).
-const BEHIND_TURN: i32 = 312;
-const BEHIND_COST: i32 = 3360;
-const BEHIND_MIN: i32 = -2160;
-const BEHIND_MAX: i32 = 2640;
+/// `present_behind`: what holding the present costs, how much less per turn it is behind, and the
+/// most it gains (100 = 4800).
+const BEHIND_COST: i32 = 2160;
+const BEHIND_TURN: i32 = 192;
+const BEHIND_MAX: i32 = 1776;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -1719,8 +1718,8 @@ impl AlphaBeta {
     /// What the evaluation misses while the present is behind the newest boards, for the side to
     /// move: the side whose timeline holds the present (it travelled back) does worse than
     /// scored, the less so the further back it went. By game results against the engine's own
-    /// scores (100 = 75% of the points): -43 at 1-2 turns, -50 at 3-5, -27 at 6-9, +10 at
-    /// 10-14, +38 at 15-20, +55 past 20.
+    /// scores, in games where it was also made to travel more often (100 = 75% of the points):
+    /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9, +15 at 10-14, +20 at 15-20, +37 past 20.
     fn present_behind(s: &State) -> i32 {
         let (present, c) = s.get_present();
         let (amin, amax) = s.get_active_range();
@@ -1733,7 +1732,7 @@ impl AlphaBeta {
             }
         }
         let own = if c { -holds.signum() } else { holds.signum() };
-        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).clamp(BEHIND_MIN, BEHIND_MAX)
+        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(BEHIND_MAX)
     }
 
     /// Whether a piece other than a king can still move: one on a timeline's latest board,
