@@ -26,7 +26,7 @@ ROLES = int(__import__('os').environ.get('NNUE_ROLES', 6))
 # Dense inputs (nnue::ND); NNUE_ND for exports made with more of the handcrafted terms.
 ND = int(__import__('os').environ.get('NNUE_ND', 2 * 54 + 2 * 30 + 4))
 NR = 2 * 12 * 9 * 5 * 2 * 2 + 2 * 12 * 12 * 5 * 2  # relation features (nnue::NR)
-MAGIC = b'KNNUE011'
+MAGIC = b'KNNUE012'
 # One head per bucket of the active timeline count (nnue::bucket): 1, 2, 3-4, 5 or more.
 BUCKETS, LINES = 4, ND - 4
 REC = np.dtype([('h', '<f4', 4), ('d', '<i2', ND)])
@@ -45,6 +45,25 @@ ZONE = os.environ.get('NNUE_ZONE') == '1'
 # (or --threats) reads them into every batch.
 THREATS = os.environ.get('NNUE_THREATS') == '1'
 NT = 12 * 9 * 2 * 3
+# Linked boards (`ktools nnuedata`: prefix.lnk, per board line * 8 + half-turns back, 255 none):
+# every board makes a message of MSG values, and each active timeline's latest board adds the
+# messages of the position's other boards to its embedding, through one small matrix per link
+# type (timelines apart 0, 1, 2+; half-turns back 0-4; nnue::NL).
+NL, MSG = 3 * 5, 32
+
+
+def links(lnk, local, role):
+    """(reader, sender, link type) of every linked pair of a batch's boards."""
+    send, recv = np.nonzero(lnk != 255)[0], np.nonzero((lnk != 255) & (role < 3))[0]
+    cnt = np.bincount(local[send], minlength=local[-1] + 1 if len(local) else 0)
+    start = np.cumsum(cnt) - cnt
+    i = np.repeat(recv, cnt[local[recv]])
+    j = send[ranges(start[local[recv]], cnt[local[recv]])]
+    i, j = i[i != j], j[i != j]
+    li, lj = lnk[i].astype(np.int64), lnk[j].astype(np.int64)
+    return i, j, np.minimum(np.abs((li >> 3) - (lj >> 3)), 2) * 5 + (lj & 7)
+
+
 TIX = np.dtype([('off', '<u8'), ('na', '<u2'), ('nb', '<u2')])
 NK = 12                      # nnue::KINDS
 ROYAL_KINDS = (0, 10)        # king, royal queen
@@ -130,6 +149,8 @@ class Records:
             zt, zto = zone_features(other, n, hb)
             extra.update({'zown': torch.from_numpy(zo), 'zown_off': torch.from_numpy(zoo),
                           'zother': torch.from_numpy(zt), 'zother_off': torch.from_numpy(zto)})
+        i, j, t = links(self.lnk[board_rows], local, brd['role'] & 0xff)
+        extra.update({'lto': torch.from_numpy(i), 'lfrom': torch.from_numpy(j), 'lt': torch.from_numpy(t)})
         return {**extra,
             'head': torch.from_numpy(np.ascontiguousarray(rec['h'])),
             'dense': torch.from_numpy(rec['d'].astype(np.float32)),
@@ -155,6 +176,7 @@ class Data(Records):
         self.one_view = os.path.exists(prefix + '.ft1')
         self.ftr = np.memmap(prefix + ('.ft1' if self.one_view else '.ftr'), dtype='<u2', mode='r')
         self.n = len(self.rec)
+        self.lnk = np.memmap(prefix + '.lnk', dtype=np.uint8, mode='r')
         if THREATS:
             self.tix = np.memmap(prefix + '.tix', dtype=TIX, mode='r')
             self.thr = np.memmap(prefix + '.thr', dtype='<u2', mode='r') if os.path.getsize(prefix + '.thr') else np.zeros(0, dtype='<u2')
@@ -179,6 +201,7 @@ class Block(Records):
         f1 = int(self.brd[-1]['off']) + (1 if d.one_view else 2) * int(self.brd[-1]['n']) if len(self.brd) else 0
         self.ftr = np.array(d.ftr[f0:f1])
         self.rel = np.array(d.rel[r0:r1])
+        self.lnk = np.array(d.lnk[b0:b1])
         self.brd['off'] -= f0
         if THREATS:
             self.tix = np.array(d.tix[b0:b1])
@@ -224,6 +247,8 @@ class Net(torch.nn.Module):
         self.ft = torch.nn.EmbeddingBag(NB, acc, mode='sum')
         self.b1 = torch.nn.Parameter(torch.zeros(acc))
         self.l2 = torch.nn.Linear(2 * acc, emb)
+        self.linkg = torch.nn.Linear(2 * acc, MSG)
+        self.link = torch.nn.Linear(MSG, NL * emb)
         self.lh = torch.nn.Linear(ROLES * emb * (2 if pool_max else 1) + ROLES + racc + ND, hidden)
         self.lo = torch.nn.Linear(hidden, 1)
         self.register_buffer('dense_mul', torch.as_tensor(dense_mul, dtype=torch.float32))
@@ -232,6 +257,10 @@ class Net(torch.nn.Module):
             self.ft.weight.normal_(0, 0.02)
             self.rel.weight.normal_(0, 0.05)
             self.b1.fill_(0.1)
+            # Link weights start at zero: the boards are read alone until they train.
+            self.linkg.bias.fill_(0.25)
+            self.link.weight.zero_()
+            self.link.bias.zero_()
 
     def add_zone(self):
         """King-zone rows, zero: the network's output is unchanged until they train."""
@@ -281,7 +310,9 @@ class Net(torch.nn.Module):
             s_other = s_other + self.zone(b['zother'], b['zother_off'])
         a_own = torch.clamp(s_own + self.b1, 0, 1)
         a_other = torch.clamp(s_other + self.b1, 0, 1)
-        e = torch.clamp(self.l2(torch.cat([a_own, a_other], 1)), 0, 1)
+        a = torch.cat([a_own, a_other], 1)
+        m = self.link(torch.clamp(self.linkg(a), 0, 1)).view(len(a), NL, self.emb)
+        e = torch.clamp(self.l2(a).index_add(0, b['lto'], m[b['lfrom'], b['lt']]), 0, 1)
         n = b['dense'].shape[0]
         slot = b['board_rec'] * ROLES + b['role']
         pooled = torch.zeros(n * ROLES, self.emb, device=e.device).index_add_(0, slot, e)
@@ -311,11 +342,11 @@ class Net(torch.nn.Module):
                     getattr(self, m).weight.clamp_(-FT_MAX, FT_MAX)
             self.b1.clamp_(-FT_MAX, FT_MAX)
             self.rel.weight.clamp_(-200, 200)
-            for w in (self.l2.weight, self.lh.weight):
+            for w in (self.l2.weight, self.lh.weight, self.linkg.weight, self.link.weight):
                 w.clamp_(-127 / 64, 127 / 64)
 
     def quantize(self):
-        """The engine's integer model (src/engine/nnue.rs, KNNUE011), as numpy arrays."""
+        """The engine's integer model (src/engine/nnue.rs, KNNUE012), as numpy arrays."""
         g = lambda t: t.detach().cpu().double().numpy()
         r = lambda a: np.floor(a + 0.5).astype(np.int64)
         q = {
@@ -323,6 +354,10 @@ class Net(torch.nn.Module):
             'ft_b': r(g(self.b1) * ONE).astype(np.int16),
             'l2_w': np.clip(r(g(self.l2.weight).T * 64), -128, 127).astype(np.int8),
             'l2_b': r(g(self.l2.bias) * ONE * 64).astype(np.int32),
+            'msg_w': np.clip(r(g(self.linkg.weight).T * 64), -128, 127).astype(np.int8),
+            'msg_b': r(g(self.linkg.bias) * ONE * 64).astype(np.int32),
+            'link_w': np.clip(r(np.stack(np.split(g(self.link.weight), NL)).transpose(0, 2, 1) * 64), -128, 127).astype(np.int8),
+            'link_b': r(g(self.link.bias) * ONE * 64).astype(np.int32),
             'rel_w': r(g(self.rel.weight)[:, :self.racc] * ONE).astype(np.int16),
             'rel_b': r(g(self.rb)[:self.racc] * ONE).astype(np.int32),
             'dense_m': r(g(self.dense_mul) * ONE * (1 << FIX)).astype(np.int32),
@@ -350,8 +385,8 @@ MAX_FEATURES = 128  # nnue::MAX_BOARD_FEATURES
 def qbytes(q):
     assert not q.get('pool_max'), 'max pooling has no engine format'
     out = bytearray(MAGIC)
-    out += struct.pack('<10I', NB, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'])
-    for k in ('ft_w', 'ft_b', 'l2_w', 'l2_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
+    out += struct.pack('<11I', NB, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], MSG)
+    for k in ('ft_w', 'ft_b', 'l2_w', 'l2_b', 'msg_w', 'msg_b', 'link_w', 'link_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
         out += np.ascontiguousarray(q[k]).astype(q[k].dtype.newbyteorder('<')).tobytes()
     out += struct.pack('<i', q['out_q'])
     return bytes(out)
@@ -368,7 +403,7 @@ def qforward(q, b):
     own, other, offsets = b['own'].numpy(), b['other'].numpy(), b['offsets'].numpy()
     nb = len(offsets)
     bounds = np.append(offsets, len(own))
-    out_e = np.zeros((nb, emb), dtype=np.int64)
+    out_e, msg = np.zeros((nb, emb), dtype=np.int64), np.zeros((nb, MSG), dtype=np.int64)
     for k in range(nb):
         a = []
         for feats in (own[bounds[k]:bounds[k + 1]], other[bounds[k]:bounds[k + 1]]):
@@ -376,8 +411,12 @@ def qforward(q, b):
             assert np.all(np.abs(s) <= 32767), 'accumulator past i16'
             a.append(np.clip(s, 0, ONE))
         a = np.concatenate(a)
-        s = q['l2_b'].astype(np.int64) + a @ q['l2_w'].reshape(2 * acc, emb).astype(np.int64)
-        out_e[k] = np.clip(s >> SHIFT, 0, ONE)
+        out_e[k] = (q['l2_b'].astype(np.int64) + a @ q['l2_w'].reshape(2 * acc, emb).astype(np.int64)) >> SHIFT
+        msg[k] = np.clip((q['msg_b'].astype(np.int64) + a @ q['msg_w'].reshape(2 * acc, MSG).astype(np.int64)) >> SHIFT, 0, ONE)
+    tell = q['link_b'].reshape(1, NL, emb) + np.einsum('bi,tie->bte', msg, q['link_w'].reshape(NL, MSG, emb).astype(np.int64))
+    told = np.zeros((nb, emb), dtype=np.int64)
+    np.add.at(told, b['lto'].numpy(), tell[b['lfrom'].numpy(), b['lt'].numpy()])
+    out_e = np.clip(out_e + (told >> SHIFT), 0, ONE)
     n = b['dense'].shape[0]
     rec, role = b['board_rec'].numpy(), b['role'].numpy()
     pooled = np.zeros((n, ROLES, emb), dtype=np.int64)
