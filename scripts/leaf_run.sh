@@ -4,7 +4,8 @@
 # own searches), pushed as `relabel: <name>` on the `relabel` branch; the shards' nnuedata records
 # land in games/leaf/<name>/leaf_<k>.*
 #   scripts/leaf_run.sh <name> <games.jsonl> <shards> <leaves> <nodes> <label nodes> [max_seconds]
-#   Env: ALL=1 (positions with captures pending too), LEAF_PATCH (the leafgen tool patch)
+#   Env: ALL=1 (positions with captures pending too), LEAF_PATCH (the leafgen tool patch),
+#   BASE (the engine: a commit, to visit the positions of an earlier run again)
 set -euo pipefail
 NAME=$1 GAMES=$(realpath "$2") SHARDS=$3 ARGS="$4 $5 $6" MAXS=${7:-2400}
 R=${ROOT:-$(git rev-parse --show-toplevel)}; W="$R/../5d-relabel-branch"; P=$(realpath "${LEAF_PATCH:-$R/scripts/nnue/leafgen.patch}")
@@ -13,7 +14,8 @@ git -C "$R" fetch -q origin
 cd "$W"
 git reset -q --hard origin/relabel
 git merge -q --no-edit -X theirs -m "merge main into relabel" origin/main
-git checkout -q origin/main -- src Cargo.toml Cargo.lock data .github/workflows/relabel.yml
+git checkout -q "${BASE:-origin/main}" -- src Cargo.toml Cargo.lock data
+git checkout -q origin/main -- .github/workflows/relabel.yml
 git apply --whitespace=nowarn "$P"
 mkdir -p "relabel/$NAME"
 python - "$GAMES" "relabel/$NAME" "$SHARDS" <<'EOF'
