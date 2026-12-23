@@ -1384,6 +1384,17 @@ mod tests {
     }
 
     #[test]
+    fn light_counts_match_the_full_ones() {
+        const KEEP: [usize; 12] = [28, 52, 82, 106, 130, 131, 160, 161, 168, 169, 170, 171];
+        let games = include_str!("../../data/bench_timeline.g").lines();
+        for line in games.filter(|l| l.starts_with("G ")) {
+            let s = crate::core::perft::parse_g_line(line).unwrap();
+            let (a, b) = (dense(&hce::sides(&s), &s), dense(&hce::sides_light(&s), &s));
+            assert_eq!(KEEP.map(|i| a[i]), KEEP.map(|i| b[i]), "{}", line);
+        }
+    }
+
+    #[test]
     fn kernels_match_scalar() {
         let m = Model::random(11);
         let mut z = 5u32;
