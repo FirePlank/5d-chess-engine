@@ -78,7 +78,10 @@ _MOBILITY = [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6] + [7] * 14
 # and side, attacker * 3 + defence, square).
 NS = 12 * 18 * 64
 _PRICE = [5, 4, 2, 2, 3, 1]
-NROWS = NA + NM + NS
+# Check features (nnue::NC), after those: every square a queen, bishop, knight or rook can go to and
+# check an enemy royal from, on its own board, as (kind, side, safe from capture, square).
+NC = 4 * 2 * 2 * 64
+NROWS = NA + NM + NS + NC
 _MERGED = [0, 1, 2, 3, 4, 5, -9, -9, 5, 1, 1, 0]
 _RAYS = [(1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)]
 _JUMPS = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)]
@@ -105,10 +108,12 @@ def attack_features(own, offsets, heights):
     reach = torch.zeros_like(code)
     here = torch.zeros(nb * 144, dtype=torch.int64, device=dev)
     here[at] = torch.arange(len(at), device=dev)
-    hits = []
+    hits, moves = [], []
 
     def add(src, to, hit):
         reach.index_add_(0, src, ((hit == -1) | (hit != -2) & (hit & 1 != enemy[src])).long())
+        on = hit != -2
+        moves.append(code[src[on]] * nb * 144 + to[on])
         ok = hit >= 0
         src, to, hit = src[ok], to[ok], hit[ok].long()
         hits.append((src, here[to]))
@@ -152,6 +157,33 @@ def attack_features(own, offsets, heights):
     b = torch.cat([b, board[m]])
     f = torch.cat([f, NA + own_m * 64 + y[m] * 8 + x[m]])
     other = torch.cat([other, NA + other_m * 64 + (heights[board[m]] - 1 - y[m]) * 8 + x[m]])
+    # Checks: what each kind and side attacks, and from where each side's royals can be checked
+    # (by a diagonal, a line and a knight).
+    cover = torch.zeros(12 * nb * 144, dtype=torch.bool, device=dev)
+    cover[torch.cat(moves)] = True
+    cover = cover.view(12, -1)
+    lines = torch.zeros(3, 2, nb * 144, dtype=torch.bool, device=dev)
+    royal = torch.isin(own[piece] >> 7, torch.tensor(ROYAL_KINDS, device=dev))
+    side, start = (own[piece] >> 6 & 1)[royal], at[royal]
+    for k, (dy, dx) in enumerate(_RAYS + _JUMPS):
+        who, to = side, start
+        for _ in range(7 if k < 8 else 1):
+            to = to + dy * 12 + dx
+            hit = grid[to]
+            on = hit != -2
+            lines[k >> 2 if k < 8 else 2, who[on], to[on]] = True
+            who, to = who[hit == -1], to[hit == -1]
+    for e in (0, 1):
+        land = (grid == -1) | (grid != -2) & (grid & 1 != e)
+        safe = ~cover[1 - e::2].any(0)
+        diag, orth, jump = lines[:, 1 - e]
+        for k, z in enumerate((diag | orth, diag, jump, orth)):
+            to = (cover[(k + 1) * 2 + e] & z & land).nonzero()[:, 0]
+            c, on = to % 144 - 26, torch.div(to, 144, rounding_mode='floor')
+            row, y, x = (k * 2 + e) * 2 + safe[to].long(), torch.div(c, 12, rounding_mode='floor'), c % 12
+            b = torch.cat([b, on])
+            f = torch.cat([f, NA + NM + NS + row * 64 + y * 8 + x])
+            other = torch.cat([other, NA + NM + NS + (row ^ 2) * 64 + (heights[on] - 1 - y) * 8 + x])
     b, order = torch.sort(b)
     n = torch.bincount(b, minlength=nb)
     return f[order], other[order], torch.cumsum(n, 0) - n
