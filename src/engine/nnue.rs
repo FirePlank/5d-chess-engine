@@ -43,11 +43,11 @@ const MOBILITY: [u8; 28] = [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7
 /// knight, rook, queen, king) and its defence (none, by a piece, by a pawn) on its own board, as
 /// (kind, own/enemy, attacker * 3 + defence, square).
 pub const NS: usize = 6 * 2 * 18 * 64;
-/// What an attacker of each kind costs, the first index of `Cover`: 0 pawn, 1 bishop or knight,
-/// 2 rook, 3 queen, 4 king.
-const PRICE: [usize; 6] = [4, 3, 1, 1, 2, 0];
+/// Check features, stored after those: every square a queen, bishop, knight or rook can go to and
+/// check an enemy royal from, on its own board, as (kind, own/enemy, safe from capture, square).
+pub const NC: usize = 4 * 2 * 2 * 64;
 /// All rows of the attack table.
-const NROWS: usize = NA + NM + NS;
+const NROWS: usize = NA + NM + NS + NC;
 /// Board roles, the order of the pooled sums: the side to move's boards on the present (it
 /// must play them), its other playable boards, the opponent's latest boards, inactive lines;
 /// then the active lines' past boards, one or two half-turns back and three or four (where
@@ -324,6 +324,7 @@ struct Attacks {
     /// The bits of `code`.
     planes: [Bitboard; 4],
     white: Bitboard,
+    royal: Bitboard,
     /// By attack kind: common kings as kings, princesses and royal queens as queens, brawns as pawns.
     kinds: [Bitboard; 6],
 }
@@ -337,6 +338,7 @@ impl Attacks {
             all: b.occupied(),
             pieces: kinds.iter().fold(0, |m, k| m | k) & !b.wall(),
             white: b.white(),
+            royal: b.royal() & !b.wall(),
             planes: [b.black(), kinds[1] | kinds[3] | kinds[5], kinds[2] | kinds[3], kinds[4] | kinds[5]],
             kinds,
         }
@@ -390,8 +392,8 @@ impl Attacks {
     #[inline]
     fn cover(&self) -> Cover {
         let (w, b) = (self.kinds[5] & self.pieces & self.white, self.kinds[5] & self.pieces & self.planes[0]);
-        let mut c = [[0; 2]; 5];
-        c[0] = [(w & !A_FILE) << 7 | (w & !H_FILE) << 9, (b & !A_FILE) >> 9 | (b & !H_FILE) >> 7];
+        let mut c = [[0; 2]; 6];
+        c[5] = [(w & !A_FILE) << 7 | (w & !H_FILE) << 9, (b & !A_FILE) >> 9 | (b & !H_FILE) >> 7];
         c
     }
 
@@ -400,17 +402,18 @@ impl Attacks {
     fn safety(&self, c: &Cover) -> [Bitboard; 5] {
         let (w, b) = (self.white, self.planes[0]);
         // Attacked by the other side, defended by its own.
-        let foe = |p: usize| c[p][1] & w | c[p][0] & b;
-        let own = |p: usize| c[p][0] & w | c[p][1] & b;
+        let foe = |k: usize| c[k][1] & w | c[k][0] & b;
+        let own = |k: usize| c[k][0] & w | c[k][1] & b;
         let mut left = !0;
-        let mut first = |p: usize| {
-            let x = foe(p) & left;
+        let mut first = |x: Bitboard| {
+            let x = x & left;
             left &= !x;
             x
         };
-        let (pawn, minor, rook, queen, king) = (first(0), first(1), first(2), first(3), first(4));
-        let by_pawn = own(0);
-        let by_piece = own(1) | own(2) | own(3) | own(4);
+        let (pawn, minor, rook) = (first(foe(5)), first(foe(2) | foe(3)), first(foe(4)));
+        let (queen, king) = (first(foe(1)), first(foe(0)));
+        let by_pawn = own(5);
+        let by_piece = own(0) | own(1) | own(2) | own(3) | own(4);
         [pawn | rook | king, minor | rook, queen | king, by_piece & !by_pawn, by_pawn]
     }
 
@@ -431,12 +434,50 @@ impl Attacks {
         }
     }
 
+    /// The squares of the check features.
+    #[inline]
+    fn checks(&self, c: &Cover) -> Checks {
+        let side = [self.white, self.planes[0]];
+        let mut out = [0; 16];
+        for s in 0..2 {
+            let (mut diag, mut orth, mut jump) = (0, 0, 0);
+            for k in marked_pos(self.royal & side[1 - s]) {
+                diag |= bishop_attack(k, self.all);
+                orth |= rook_attack(k, self.all);
+                jump |= knight_attack(k);
+            }
+            let foe = c.iter().fold(0, |m, x| m | x[1 - s]);
+            for (k, z) in [diag | orth, diag, jump, orth].into_iter().enumerate() {
+                let x = c[k + 1][s] & z & !side[s];
+                out[(k * 2 + s) * 2] = x & foe;
+                out[(k * 2 + s) * 2 + 1] = x & !foe;
+            }
+        }
+        out
+    }
+
+    /// Appends to `out` the check features on the squares `now` has and `was` has not.
+    #[inline]
+    fn push_checks(m: &Model, now: &Checks, was: &Checks, h: i32, out: &mut Rows) {
+        for (i, (x, y)) in now.iter().zip(was).enumerate() {
+            for sq in marked_pos(x & !y) {
+                let at = [sq, (sq & 7) + 8 * (h - 1 - (sq >> 3))];
+                for v in 0..2 {
+                    let f = NA + NM + NS + (i ^ v * 2) * 64 + at[v] as usize;
+                    m.fetch(f);
+                    out.f[v][out.n] = f as u16;
+                }
+                out.n += 1;
+            }
+        }
+    }
+
     /// Adds `reach`, that of the piece on `sq` (not a pawn), to `c`.
     #[inline]
     fn covers(&self, sq: i32, reach: Bitboard, c: &mut Cover) {
         let a = self.code(sq);
         if a < 10 {
-            c[PRICE[a >> 1]][a & 1] |= reach;
+            c[a >> 1][a & 1] |= reach;
         }
     }
 
@@ -460,18 +501,20 @@ impl Attacks {
     }
 }
 
-/// The squares attacked by price of the attacker (`PRICE`) and side (white, black).
-type Cover = [[Bitboard; 2]; 5];
+/// The squares attacked by kind of the attacker (as `Attacks::kinds`) and side (white, black).
+type Cover = [[Bitboard; 2]; 6];
+/// The squares of the check features by (kind, own/enemy, safe).
+type Checks = [Bitboard; 16];
 
-/// Attack, mobility and safety features by view: a board has at most 64 attackers with 8 targets
-/// each.
+/// The features of `Attacks` by view: a board has at most 64 attackers with 8 targets each, and
+/// each piece one mobility and one safety feature; the checks (at most 8 * 64) are far fewer.
 struct Rows {
     n: usize,
-    f: [[u16; 640]; 2],
+    f: [[u16; 1152]; 2],
 }
 
 impl Rows {
-    const NONE: Rows = Rows { n: 0, f: [[0; 640]; 2] };
+    const NONE: Rows = Rows { n: 0, f: [[0; 1152]; 2] };
 }
 
 const MAGIC: &[u8; 8] = b"KNNUE013";
@@ -752,6 +795,7 @@ impl Model {
             on.push_mobility(self, sq, on.mobility(sq, reach), h, &mut rows);
         }
         on.push_safety(self, !0, &on.safety(&cover), h, &mut rows);
+        Attacks::push_checks(self, &on.checks(&cover), &[0; 16], h, &mut rows);
         self.attack_rows(&rows, &rows, 0, acc);
     }
 
@@ -847,6 +891,9 @@ impl Model {
         let moved = a.iter().zip(&b).fold(changed, |m, (x, y)| m | (x ^ y));
         was.push_safety(self, moved, &a, h, old);
         now.push_safety(self, moved, &b, h, new);
+        let (a, b) = (was.checks(&was_cover), now.checks(&now_cover));
+        Attacks::push_checks(self, &a, &b, h, old);
+        Attacks::push_checks(self, &b, &a, h, new);
         self.attack_rows(new, old, old.n, acc);
     }
 
