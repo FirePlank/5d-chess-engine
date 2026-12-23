@@ -5511,7 +5511,7 @@ fn check_moves(s: &State) -> ([f32; 16], [f32; 24]) {
                         let travel = (q.l(), q.t()) != (l, t);
                         let land = if travel { let b = n.board(q.l(), q.t(), c); let nl = if base.get_timeline_end(q.l()) == (q.t(), c) { q.l() } else { base.new_line() }; let _ = b; nl } else { l };
                         let same = new.iter().any(|x| x.from.tl() == x.to.tl());
-                        let kind = if same { 0 } else if new.iter().any(|x| x.to.t() >= base.get_timeline_end(x.to.l()).0) { 1 } else { 2 };
+                        let kind = if same { 0 } else if new.iter().any(|x| x.to.l() < lo || x.to.l() > hi || x.to.t() >= base.get_timeline_end(x.to.l()).0) { 1 } else { 2 };
                         let lands = |x: &FullMove| x.from.l() == land && x.from.xy() == dst;
                         let who = if new.iter().any(|x| lands(x) && x.from.tl() == x.to.tl()) { 0 } else if new.iter().any(lands) { 1 } else { 2 };
                         n.make_null();
