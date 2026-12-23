@@ -61,6 +61,9 @@ pub const ROLE_PAST_NEAR: u8 = 4;
 pub const ROLE_PAST_FAR: u8 = 5;
 /// Half-turns back the past boards go.
 const PAST_BACK: i32 = 4;
+/// The boards before a timeline's last one from which the last one's pieces check (`Walk`): 7 steps
+/// back, the first of them from the last board.
+const WALK_BACK: usize = 12;
 /// Dense bridge inputs: both sides' `hce::Sides` counts (side to move first), then active and
 /// inactive timelines, heavy pieces and mandatory boards.
 pub const ND: usize = 2 * hce::si::COUNT + 2 * hce::ex::COUNT + 4;
@@ -553,6 +556,8 @@ struct Line {
     at: [[Bitboard; 4]; 2],
     /// Its boards by half-turns back.
     boards: [Targets; 1 + PAST_BACK as usize],
+    /// `Walk::back` of its past.
+    past: [Walk; 2],
 }
 
 impl Line {
@@ -564,7 +569,7 @@ impl Line {
         let (r, bi, on) = (b.lrook(), b.lbishop(), !b.wall());
         let kinds = [r & bi, bi & !r, b.lknight(), r & !bi];
         let at = [b.white() & on, b.black() & on].map(|side| kinds.map(|k| k & side));
-        Line { role: role as usize, end: [0, 2, 1][role as usize], moves: *moves, at, boards }
+        Line { role: role as usize, end: [0, 2, 1][role as usize], moves: *moves, at, boards, past: [Walk::none(); 2] }
     }
 
     /// The half-turn a piece of side `s` (0 the side to move) that moves now attacks from, both
@@ -643,46 +648,82 @@ impl Four {
     }
 }
 
-/// Where pieces attack the royals on the 3 boards `t` in one direction through time and timelines
-/// (the nearest first), over the empty squares of those between: `still` without moving on the
-/// board, `straight` and `diagonal` moving, `jump` as a knight.
-struct Sources {
+/// Where pieces attack the royals on the boards in one direction through time and timelines, over
+/// the empty squares of those between: `still` without moving on the board, `straight` and
+/// `diagonal` moving.
+#[derive(Clone, Copy)]
+struct Walk {
     still: Bitboard,
     straight: Four,
     diagonal: Four,
-    jump: Four,
 }
 
-impl Sources {
-    /// The royals of colour `c` (0 white).
+impl Walk {
     #[inline(always)]
-    fn of(t: [&Targets; 3], c: usize) -> Sources {
-        let k = t.map(|t| Four::all(t.royals[c]));
-        let (o1, o2) = (Four::all(t[0].all), Four::all(t[1].all));
-        let slide = |by| k[2].step(by).less(o2).or(k[1]).step(by).less(o1).or(k[0]).step(by);
-        Sources {
-            still: ((t[2].royals[c] & !t[1].all | t[1].royals[c]) & !t[0].all) | t[0].royals[c],
-            straight: slide(&STRAIGHT),
-            diagonal: slide(&DIAGONAL),
-            jump: k[0].step(&STRAIGHT).or(k[1]).step(&STRAIGHT),
+    fn none() -> Walk {
+        Walk { still: 0, straight: Four::all(0), diagonal: Four::all(0) }
+    }
+
+    /// The walk with the board `t` in front of its boards, for the royals of colour `c` (0 white).
+    #[inline(always)]
+    fn over(self, t: &Targets, c: usize) -> Walk {
+        let (k, o) = (Four::all(t.royals[c]), Four::all(t.all));
+        Walk {
+            still: t.royals[c] | self.still & !t.all,
+            straight: self.straight.less(o).or(k).step(&STRAIGHT),
+            diagonal: self.diagonal.less(o).or(k).step(&DIAGONAL),
         }
+    }
+
+    /// Along the boards `t`, the nearest first.
+    #[inline(always)]
+    fn of(t: [&Targets; 3], c: usize) -> Walk {
+        Walk::none().over(t[2], c).over(t[1], c).over(t[0], c)
+    }
+
+    /// Back in time from a timeline's last board, that one still missing: for the side to move on it
+    /// (`c`), then for the other. `past`: the boards before it, the last one first.
+    fn back(past: &[Targets], c: usize) -> [Walk; 2] {
+        [(1, 1 - c), (0, c)].map(|(from, royals)| {
+            let (mut w, n) = (Walk::none(), past.len());
+            (from..n).step_by(2).rev().for_each(|i| w = w.over(&past[i], royals));
+            w
+        })
     }
 }
 
+/// The up to `WALK_BACK` boards of timeline `l` before its last one, the last one first.
+fn past_of(s: &State, l: i32) -> [Targets; WALK_BACK] {
+    let mut past = [Targets::NONE; WALK_BACK];
+    let (t, c) = s.get_timeline_end(l);
+    let v = 2 * t + c as i32;
+    let n = s.multiverse().keys_before_end(l, WALK_BACK).len() as i32;
+    for (back, b) in (1..=n).zip(&mut past) {
+        *b = Targets::of(s.board(l, (v - back) >> 1, (v - back) & 1 != 0));
+    }
+    past
+}
+
+/// The squares a knight attacks the royals of colour `c` from, on the nearest two boards in one direction.
+#[inline(always)]
+fn jumps(t: [&Targets; 2], c: usize) -> Four {
+    Four::all(t[0].royals[c]).step(&STRAIGHT).or(Four::all(t[1].royals[c])).step(&STRAIGHT)
+}
+
 /// The cross checks (see `NX`) of `lines`, the active timelines in order, for side to move `stm`:
-/// how the pieces on their latest boards attack royals of other boards, at most 3 steps away
-/// through time and timelines.
+/// how the pieces on their latest boards attack royals of other boards, at most 7 steps back
+/// on their own timeline and 3 through others.
 fn cross_checks(lines: &[Line], stm: bool) -> [i32; NX] {
     let mut out = [0; NX];
     for (i, line) in lines.iter().enumerate() {
         for s in 0..2 {
             let c = s ^ stm as usize;
             // Back along its own timeline, where the side has just been or is to move.
-            let past = if line.end as usize % 2 == s { [0, 2, 4] } else { [0, 1, 3] };
-            let own = Sources::of(past.map(|back| &line.boards[back]), 1 - c);
+            let other = (line.end as usize % 2 != s) as usize;
+            let own = line.past[other].over(&line.boards[0], 1 - c);
             // (`turned`: `straight` where a bishop cannot go.)
             let (mut rook, mut bishop, mut knight) = (own.still, 0, 0);
-            let (mut straight, mut turned, mut diagonal, mut jump) = (own.straight, Four::all(0), own.diagonal, own.jump);
+            let (mut straight, mut turned, mut diagonal, mut jump) = (own.straight, Four::all(0), own.diagonal, jumps([&line.boards[0], &line.boards[2 - other]], 1 - c));
             if lines.len() > 1 {
                 let v = line.turn(s);
                 // The timelines 1 to 3 below and above: their boards, and how many half-turns the
@@ -702,7 +743,7 @@ fn cross_checks(lines: &[Line], stm: bool) -> [i32; NX] {
                     if t[0].royals[1 - c] | t[1].royals[1 - c] | t[2].royals[1 - c] == 0 {
                         continue;
                     }
-                    let x = Sources::of(t, 1 - c);
+                    let x = Walk::of(t, 1 - c);
                     diagonal = diagonal.or(x.diagonal);
                     if dt != 0 {
                         bishop |= x.still;
@@ -710,7 +751,7 @@ fn cross_checks(lines: &[Line], stm: bool) -> [i32; NX] {
                     } else {
                         rook |= x.still;
                         straight = straight.or(x.straight);
-                        jump = jump.or(x.jump);
+                        jump = jump.or(jumps([t[0], t[1]], 1 - c));
                     }
                 }
                 for (dl, dt) in [(1, 2), (1, -2), (-1, 2), (-1, -2), (2, 1), (2, -1), (-2, 1), (-2, -1)] {
@@ -1236,7 +1277,7 @@ impl Model {
                 }
             }
             for k in 0..active {
-                let ((pools, told), past) = cache.history(self, s, lo + k as i32, h, stm, if k < lines { lines.min(3) } else { 0 });
+                let ((pools, told), past, walks) = cache.history(self, s, lo + k as i32, h, stm, if k < lines { lines.min(3) } else { 0 });
                 let n = past.len();
                 let near = n.min(2);
                 counts[ROLE_PAST_NEAR as usize] += near as i32;
@@ -1246,6 +1287,7 @@ impl Model {
                 }
                 if k < lines {
                     seen[k].boards[1..][..past.len()].copy_from_slice(past);
+                    seen[k].past = *walks;
                     let n = lines.min(3) * e;
                     add(&mut work[k * 3 * e..][..n], &told[..n]);
                 }
@@ -1284,8 +1326,10 @@ impl Model {
 
     /// The evaluation from exported features (`ktools nnuedata`): each latest board's role and
     /// features from the side to move's view and the other's, and the dense inputs. `at`: each
-    /// board as `linked` gives it.
-    pub fn evaluate_features(&self, h: i32, boards: &[(u8, &[u16], &[u16])], at: &[Option<(usize, usize)>], d: &[i16; ND]) -> i32 {
+    /// board as `linked` gives it. `past`: every board before the last one of each active
+    /// timeline, the last one first, seen by the side to move, for the checks from boards further
+    /// back than the exported ones (left out without it).
+    pub fn evaluate_features(&self, h: i32, boards: &[(u8, &[u16], &[u16])], at: &[Option<(usize, usize)>], d: &[i16; ND], past: Option<&[Vec<Board>]>) -> i32 {
         let mut pooled = vec![0i32; ROLES * EMB];
         let mut counts = [0i32; ROLES];
         let mut acc = vec![0i16; 2 * ACC];
@@ -1311,6 +1355,10 @@ impl Model {
                 }
             }
         }
+        for (k, line) in lines.iter_mut().enumerate() {
+            let past = past.map_or(line.boards[1..].to_vec(), |p| p[k].iter().take(WALK_BACK).map(Targets::of).collect());
+            line.past = Walk::back(&past, line.end as usize % 2);
+        }
         for (&(role, ..), told) in boards.iter().zip(&told) {
             let r = role as usize;
             pool_told(&mut pooled[r * EMB..(r + 1) * EMB], told);
@@ -1332,11 +1380,13 @@ pub struct Cache {
     /// The up to `PAST_BACK` boards before a timeline's last one, taken together (positions of a
     /// branch share them). `pools`: 2 rows of `emb` per entry, the pooled embeddings of the near
     /// and of the far ones. `told`: 3 rows, what they tell linked boards 0, 1 and 2 or more
-    /// timelines away. `targets`: the boards, the last one first. `tags`: a hash of their keys, the side to move and which of the 3 rows
+    /// timelines away. `targets`: the boards, the last one first.
+    /// `walks`: `Walk::back` of the up to `WALK_BACK` boards before the last one. `tags`: a hash of their keys, the side to move and which of the 3 rows
     /// are computed; 0 for none.
     pools: Vec<i16>,
     told: Vec<i32>,
     targets: Vec<[Targets; PAST_BACK as usize]>,
+    walks: Vec<[Walk; 2]>,
     tags: Vec<u64>,
     accs: Vec<i16>,
     /// Scratch for `Model::update_board`.
@@ -1354,7 +1404,7 @@ impl Cache {
     const USED: u64 = 1 << 32;
 
     pub fn new() -> Cache {
-        Cache { slots: Vec::new(), rows: Vec::new(), pools: Vec::new(), told: Vec::new(), targets: Vec::new(), tags: Vec::new(), accs: Vec::new(), lines: Vec::new(), rows_scratch: Box::new([Rows::NONE; 2]), work: Vec::new() }
+        Cache { slots: Vec::new(), rows: Vec::new(), pools: Vec::new(), told: Vec::new(), targets: Vec::new(), walks: Vec::new(), tags: Vec::new(), accs: Vec::new(), lines: Vec::new(), rows_scratch: Box::new([Rows::NONE; 2]), work: Vec::new() }
     }
 
     /// Forget every entry (another model, or a new one).
@@ -1397,21 +1447,24 @@ impl Cache {
 
     /// The `pools` and `told` rows of timeline `l`'s past, and the boards they hold. `links`: how
     /// many of the rows for linked boards (0, 1, 2 or more timelines away) are needed.
-    fn history(&mut self, m: &Model, s: &State, l: i32, h: i32, stm: bool, links: usize) -> ((&[i16], &[i32]), &[Targets]) {
-        let keys = s.multiverse().keys_before_end(l, PAST_BACK as usize);
-        let n = keys.len();
-        let kind = (h as u64) << 3 | (stm as u64) << 2 | links as u64;
+    fn history(&mut self, m: &Model, s: &State, l: i32, h: i32, stm: bool, links: usize) -> ((&[i16], &[i32]), &[Targets], &[Walk; 2]) {
+        let keys = s.multiverse().keys_before_end(l, WALK_BACK);
+        let n = keys.len().min(PAST_BACK as usize);
+        let (t, c) = s.get_timeline_end(l);
+        let kind = (h as u64) << 4 | (c as u64) << 3 | (stm as u64) << 2 | links as u64;
         let tag = keys.iter().fold(kind + 1, |a, k| (a ^ k).wrapping_mul(0x9e3779b97f4a7c15).rotate_left(29)) | 1;
         let i = (tag >> (64 - Self::PAST_BITS)) as usize;
         let e = EMB;
         if self.tags[i] != tag {
             let mut pools = [0i32; 2 * EMB];
             let mut told = [0i32; 3 * EMB];
-            let (mut t, mut c) = s.get_timeline_end(l);
+            let past = past_of(s, l);
+            self.targets[i].copy_from_slice(&past[..PAST_BACK as usize]);
+            self.walks[i] = Walk::back(&past, c as usize);
+            let (mut t, mut c) = (t, c);
             for back in 1..=n {
                 (t, c) = if c { (t, false) } else { (t - 1, true) };
                 let j = self.board(m, s, s.board(l, t, c), (l, t, c), h, stm);
-                self.targets[i][back - 1] = Targets::of(s.board(l, t, c));
                 pool(&mut pools[(back > 2) as usize * e..][..e], self.row(j, stm));
                 for d in 0..links {
                     m.tell(self.row(j, stm), d * 5 + back, &mut told[d * e..(d + 1) * e]);
@@ -1423,7 +1476,7 @@ impl Cache {
             self.told[i * 3 * e..(i + 1) * 3 * e].copy_from_slice(&told[..3 * e]);
             self.tags[i] = tag;
         }
-        ((&self.pools[i * 2 * e..(i + 1) * 2 * e], &self.told[i * 3 * e..(i + 1) * 3 * e]), &self.targets[i][..n])
+        ((&self.pools[i * 2 * e..(i + 1) * 2 * e], &self.told[i * 3 * e..(i + 1) * 3 * e]), &self.targets[i][..n], &self.walks[i])
     }
 
     /// The slot holding board `b` of `s`, at (`l`, `t`, `c`) (boards of height `h`), its row for side to move
@@ -1436,6 +1489,7 @@ impl Cache {
             self.pools = vec![0; (2 * EMB) << Self::PAST_BITS];
             self.told = vec![0; (3 * EMB) << Self::PAST_BITS];
             self.targets = vec![[Targets::NONE; PAST_BACK as usize]; 1 << Self::PAST_BITS];
+            self.walks = vec![[Walk::none(); 2]; 1 << Self::PAST_BITS];
             self.tags = vec![0; 1 << Self::PAST_BITS];
             self.accs = vec![0; n * 2 * ACC];
         }
@@ -1808,7 +1862,16 @@ mod tests {
             .collect();
         let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
         let at: Vec<_> = boards(s).map(|bi| linked(s, &bi)).collect();
-        m.evaluate_features(h, &refs, &at, &dense(sd, s))
+        let (a, z) = s.get_active_range();
+        let past: Vec<Vec<Board>> = (a..=z)
+            .map(|l| {
+                let (t, c) = s.get_timeline_end(l);
+                let v = 2 * t + c as i32;
+                let boards = (1..).map_while(|back| s.get_board_ptr(l, (v - back) >> 1, (v - back) & 1 != 0));
+                boards.map(|b| { let mut f = [0u16; MAX_BOARD_FEATURES]; let n = board_features(b, h, stm, &mut f); board_of(&f[..n]) }).collect()
+            })
+            .collect();
+        m.evaluate_features(h, &refs, &at, &dense(sd, s), Some(&past))
     }
 
     #[test]
