@@ -73,10 +73,12 @@ NA = 12 * 12 * 64
 # go to on its own board, as (kind and side, class of that count, square).
 NM = 10 * 8 * 64
 _MOBILITY = [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6] + [7] * 14
-# Mobility features (nnue::NM), after them: every piece but pawns by how many squares it can go to on
-# its own board, as (kind and side, class of that count, square).
-NM = 10 * 8 * 64
-_MOBILITY = [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6] + [7] * 14
+# Safety features (nnue::NS), after those: every piece by its cheapest attacker (none, pawn, bishop or
+# knight, rook, queen, king) and its defence (none, by a piece, by a pawn) on its own board, as (kind
+# and side, attacker * 3 + defence, square).
+NS = 12 * 18 * 64
+_PRICE = [5, 4, 2, 2, 3, 1]
+NROWS = NA + NM + NS
 _MERGED = [0, 1, 2, 3, 4, 5, -9, -9, 5, 1, 1, 0]
 _RAYS = [(1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)]
 _JUMPS = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)]
@@ -101,11 +103,15 @@ def attack_features(own, offsets, heights):
     diag, orth, king, pawn = (kind == 1) | (kind == 2), (kind == 1) | (kind == 4), kind == 0, kind == 5
     boards, feats = [], []
     reach = torch.zeros_like(code)
+    here = torch.zeros(nb * 144, dtype=torch.int64, device=dev)
+    here[at] = torch.arange(len(at), device=dev)
+    hits = []
 
     def add(src, to, hit):
         reach.index_add_(0, src, ((hit == -1) | (hit != -2) & (hit & 1 != enemy[src])).long())
         ok = hit >= 0
         src, to, hit = src[ok], to[ok], hit[ok].long()
+        hits.append((src, here[to]))
         c = to - board[src] * 144 - 26
         boards.append(board[src])
         feats.append((code[src] * 12 + hit) * 64 + torch.div(c, 12, rounding_mode='floor') * 8 + c % 12)
@@ -130,6 +136,16 @@ def attack_features(own, offsets, heights):
     b, f = torch.cat(boards), torch.cat(feats)
     sq, pair = f & 63, f >> 6
     other = ((torch.div(pair, 12, rounding_mode='floor') ^ 1) * 12 + (pair % 12 ^ 1)) * 64 + (heights[b] - 1 - (sq >> 3)) * 8 + (sq & 7)
+    # Safety: the cheapest attacker and the best defender of every piece.
+    src, to = (torch.cat(v) for v in zip(*hits))
+    price, foe = torch.tensor(_PRICE, device=dev)[kind[src]], enemy[src] != enemy[to]
+    low = torch.full_like(code, 6).scatter_reduce_(0, to[foe], price[foe], 'amin') % 6
+    held = torch.zeros_like(code).scatter_reduce_(0, to[~foe], 1 + (price[~foe] == 1).long(), 'amax')
+    m = code >= 0
+    own_s, other_s = (NA + NM + ((code[m] ^ e) * 18 + (low * 3 + held)[m]) * 64 for e in (0, 1))
+    b = torch.cat([b, board[m]])
+    f = torch.cat([f, own_s + y[m] * 8 + x[m]])
+    other = torch.cat([other, other_s + (heights[board[m]] - 1 - y[m]) * 8 + x[m]])
     m = (code >= 0) & (code < 10)
     code, level = code[m], torch.tensor(_MOBILITY, device=dev)[reach[m]]
     own_m, other_m = ((code ^ e) * 8 + level for e in (0, 1))
@@ -324,7 +340,7 @@ class Net(torch.nn.Module):
         self.rb = torch.nn.Parameter(torch.full((max(racc, 1),), 0.1))
         self.ft = torch.nn.EmbeddingBag(NB, acc, mode='sum')
         self.b1 = torch.nn.Parameter(torch.zeros(acc))
-        self.att = torch.nn.EmbeddingBag(NA + NM, acc, mode='sum')
+        self.att = torch.nn.EmbeddingBag(NROWS, acc, mode='sum')
         self.l2 = torch.nn.Linear(2 * acc, emb)
         self.link = torch.nn.Linear(emb, NL * emb)
         self.lh = torch.nn.Linear(ROLES * emb * (2 if pool_max else 1) + ROLES + racc + ND, hidden)
@@ -465,7 +481,7 @@ MAX_FEATURES = 128  # nnue::MAX_BOARD_FEATURES
 def qbytes(q):
     assert not q.get('pool_max'), 'max pooling has no engine format'
     out = bytearray(MAGIC)
-    out += struct.pack('<12I', NB, NA + NM, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], NL)
+    out += struct.pack('<12I', NB, NROWS, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], NL)
     for k in ('ft_w', 'ft_b', 'att_w', 'l2_w', 'l2_b', 'link_w', 'link_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
         out += np.ascontiguousarray(q[k]).astype(q[k].dtype.newbyteorder('<')).tobytes()
     out += struct.pack('<i', q['out_q'])
@@ -484,7 +500,7 @@ def qforward(q, b):
     nb = len(offsets)
     bounds = np.append(offsets, len(own))
     fo, ft, fb = (x.numpy() for x in attack_features(b['own'], b['offsets'], b['height']))
-    fb, attw = np.append(fb, len(fo)), q['att_w'].reshape(NA + NM, acc).astype(np.int64)
+    fb, attw = np.append(fb, len(fo)), q['att_w'].reshape(NROWS, acc).astype(np.int64)
     out_e = np.zeros((nb, emb), dtype=np.int64)
     for k in range(nb):
         a = []
