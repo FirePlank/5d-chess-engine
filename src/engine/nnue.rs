@@ -58,9 +58,9 @@ pub const ND: usize = 2 * hce::si::COUNT + 2 * hce::ex::COUNT + 4;
 /// Most features of one board from one view (64 squares, each a piece and an unmoved flag).
 pub const MAX_BOARD_FEATURES: usize = 128;
 /// Layer widths: accumulator (per view), board embedding, head.
-pub const ACC: usize = 128;
+pub const ACC: usize = 192;
 pub const EMB: usize = 32;
-pub const HIDDEN: usize = 32;
+pub const HIDDEN: usize = 64;
 /// Head inputs: pooled embeddings per role, role counts, dense inputs.
 const INPUTS: usize = ROLES * EMB + ROLES + ND;
 /// Activation of 1.0, and the weight scale after the first layer (a shift of `SHIFT`).
