@@ -5553,8 +5553,20 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     let cap: f64 = std::env::var("LEAF_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
     let t0 = Instant::now();
     let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
-    std::thread::scope(|sc| for _ in 0..threads.min(13) {
-        let (all, next, sink) = (&all, &next, &sink);
+    // A minute past the time limit whatever is written is kept and the rest given up (one search
+    // of a huge position can go on for hours).
+    let working = std::sync::atomic::AtomicUsize::new(threads.min(13));
+    std::thread::scope(|sc| { sc.spawn(|| while working.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if t0.elapsed().as_secs_f64() > cap + 60.0 {
+            let mut o = sink.lock().unwrap();
+            let o = &mut *o;
+            for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7] { w.flush().unwrap(); }
+            eprintln!("{} records -> {}.* (gave up on stuck searches)", o.5[0], args[0]);
+            std::process::exit(0);
+        }
+    }); for _ in 0..threads.min(13) {
+        let (all, next, sink, working) = (&all, &next, &sink, &working);
         std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
             let stop = std::sync::atomic::AtomicBool::new(false);
             let vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
@@ -5621,8 +5633,9 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     c[0] += 1;
                 }
             }
+            working.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }).unwrap();
-    });
+    } });
     let mut o = sink.into_inner().unwrap();
     for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7] { w.flush().unwrap(); }
     writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
