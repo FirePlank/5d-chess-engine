@@ -5473,6 +5473,146 @@ mod sampler {
     }
 }
 
+/// For each side (side to move first, the other as after a pass): the moves on one board that give a
+/// new check to a royal on the same board, on another line's latest board or on a past board, by
+/// whether the mover can be captured where it lands; then the travels that give a new check, and
+/// the checks that stand already.
+fn check_moves(s: &State) -> [f32; 16] {
+    use kairos::core::{action::FullMove, bitboard::marked_pos, multiverse::MoveList, vec4::Vec4};
+    let mut out = [0f32; 16];
+    let me = s.get_present().1;
+    for (k, base) in [(0usize, s.clone()), (1, { let mut n = s.clone(); n.make_null(); n })] {
+        let c = me ^ (k == 1);
+        let after = |n: &State| { let mut n = n.clone(); n.make_null(); n.phantom().find_checks(c) };
+        let standing = after(&base);
+        out[k * 8 + 7] = standing.len() as f32;
+        let (lo, hi) = base.get_lines_range();
+        let mut ml = MoveList::new();
+        for l in lo..=hi {
+            let (t, color) = base.get_timeline_end(l);
+            if color != c { continue; }
+            let b = base.board(l, t, c);
+            for src in marked_pos(b.friendly(c) & !b.wall()) {
+                let p = Vec4::from_xy(src, Vec4::new(0, 0, t, l));
+                ml.clear();
+                base.multiverse().gen_moves(p, c, &mut ml);
+                for &(q, bb) in &ml {
+                    for dst in marked_pos(bb) {
+                        let m = FullMove::new(p, Vec4::from_xy(dst, q));
+                        let mut n = base.clone();
+                        if !n.apply_move::<false>(m) { continue; }
+                        let new: Vec<_> = after(&n).into_iter().filter(|x| !standing.contains(x)).collect();
+                        if new.is_empty() { continue; }
+                        if (q.l(), q.t()) != (l, t) { out[k * 8 + 6] += 1.0; continue; }
+                        let same = new.iter().any(|x| x.from.tl() == x.to.tl());
+                        let kind = if same { 0 } else if new.iter().any(|x| x.to.t() >= base.get_timeline_end(x.to.l()).0) { 1 } else { 2 };
+                        n.make_null();
+                        let mut at = m.new_position(&base);
+                        at = Vec4::new(at.x(), at.y(), q.t() + c as i32, at.l());
+                        // Captured there by a piece on any board where the other side is to move.
+                        let mut taken = false;
+                        let (a, z) = n.get_lines_range();
+                        let mut o = MoveList::new();
+                        for l in a..=z {
+                            let (t, color) = n.get_timeline_end(l);
+                            if color == c { continue; }
+                            let b = n.board(l, t, !c);
+                            for src in marked_pos(b.friendly(!c) & !b.wall()) {
+                                o.clear();
+                                n.multiverse().gen_moves(Vec4::from_xy(src, Vec4::new(0, 0, t, l)), !c, &mut o);
+                                taken |= o.iter().any(|&(q, bb)| (q.l(), q.t()) == (at.l(), at.t()) && bb >> at.xy() & 1 != 0);
+                            }
+                        }
+                        out[k * 8 + kind * 2 + !taken as usize] += 1.0;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The travels that check a royal on the board they land on, counted from the latest boards of the
+/// active timelines by role times (as `cross_checks`): out[g][role * 4 + side * 2 + safe], g = 0 the
+/// timeline's own past, 1 the past of others, 2 the latest boards of others (where the side is to move
+/// or has its turn next). `safe`: no enemy piece on that board attacks the square.
+fn travel_counts(s: &State) -> [[f32; 12]; 3] {
+    use kairos::core::bitboard::*;
+    let mut out = [[0f32; 12]; 3];
+    let (pt, stm) = s.get_present();
+    let (lo, hi) = s.get_active_range();
+    let role = |l: i32| { let (t, c) = s.get_timeline_end(l); if c != stm { 2 } else if t == pt { 0 } else { 1 } };
+    let end = |l: i32| [0, 2, 1][role(l)];
+    let turn = |l: i32, a: i32| { let e: i32 = end(l); e + (e.rem_euclid(2) != a) as i32 };
+    let dirs: [fn(Bitboard) -> Bitboard; 9] = [|x| x, shift_north, shift_south, shift_east, shift_west, shift_northeast, shift_northwest, shift_southeast, shift_southwest];
+    // Board at half-turn w of line l for side a to move on: the latest one as after a pass, or a past one.
+    let at = |l: i32, w: i32, a: i32| -> Option<(&kairos::core::board::Board, bool)> {
+        if l < lo || l > hi || w > turn(l, a) { return None; }
+        let back = (end(l) - w).max(0);
+        let (t, c) = s.get_timeline_end(l);
+        let v = 2 * t + c as i32 - back;
+        if v < 0 { return None; }
+        s.get_board_ptr(l, v >> 1, v & 1 != 0).map(|b| (b, w >= end(l)))
+    };
+    for l in lo..=hi.min(lo + 30) {
+        let (t, c) = s.get_timeline_end(l);
+        let b = s.board(l, t, c);
+        for a in 0..2 {
+            let side = (a == 1) != stm;
+            let v = turn(l, a);
+            let kinds = |b: &kairos::core::board::Board, side: bool| { let f = b.friendly(side) & !b.wall(); let (r, d) = (b.lrook() & f, b.lbishop() & f); [r & d, d & !r, b.lknight() & f, r & !d, b.lking() & f, b.lpawn() & f] };
+            let mine = kinds(b, side);
+            // Per target board: (where each kind checks its royal, less own pieces; enemy cover; latest).
+            let goal = |x: Option<(&kairos::core::board::Board, bool)>| -> Option<([Bitboard; 4], Bitboard, bool)> {
+                let (b, last) = x?;
+                let (occ, on) = (b.occupied(), !b.wall());
+                let (mut diag, mut orth, mut jump) = (0, 0, 0);
+                for k in marked_pos(b.royal() & on & b.hostile(side)) { diag |= bishop_attack(k, occ); orth |= rook_attack(k, occ); jump |= knight_attack(k); }
+                if diag | orth | jump == 0 { return None; }
+                let k = kinds(b, !side);
+                let reach = |k: usize, sq: i32| match k { 0 => queen_attack(sq, occ), 1 => bishop_attack(sq, occ), 2 => knight_attack(sq), 3 => rook_attack(sq, occ), 4 => king_attack(sq), _ => if side { white_pawn_attack(sq) } else { black_pawn_attack(sq) } };
+                let foe = (0..6).fold(0, |m, i| m | marked_pos(k[i]).fold(0, |m, sq| m | reach(i, sq)));
+                let free = on & !b.friendly(side);
+                Some(([(diag | orth) & free, diag & free, jump & free, orth & free], foe, last))
+            };
+            let mut hit = |k: usize, m: Bitboard, g: &([Bitboard; 4], Bitboard, bool), dl: i32| {
+                let z = m & g.0[k];
+                let o = &mut out[if dl == 0 { 0 } else if g.2 { 2 } else { 1 }][role(l) * 4 + a as usize * 2..];
+                o[0] += (z & g.1).count_ones() as f32;
+                o[1] += (z & !g.1).count_ones() as f32;
+            };
+            for dl in -1..=1 {
+                for dt in -1..=1 {
+                    if dl == 0 && dt >= 0 { continue; }
+                    for (i, f) in dirs.iter().enumerate() {
+                        let axes = (dl != 0) as i32 + (dt != 0) as i32 + if i == 0 { 0 } else if i < 5 { 1 } else { 2 };
+                        // (Bit by bit is not needed: pieces going the same way never meet.)
+                        let mut m = [mine[0], if axes == 2 { mine[1] } else { 0 }, 0, if axes == 1 { mine[3] } else { 0 }];
+                        for q in 1..=7 {
+                            let Some((b, last)) = at(l + dl * q, v + 2 * dt * q, a) else { break };
+                            m = m.map(|x| f(x) & !b.wall());
+                            if let Some(g) = goal(Some((b, last))) { for k in [0, 1, 3] { hit(k, m[k], &g, dl); } }
+                            m = m.map(|x| x & !b.occupied());
+                            if m == [0; 4] { break; }
+                        }
+                    }
+                }
+            }
+            for dl in -2i32..=2 {
+                for dt in -2i32..=2 {
+                    if dl == 0 && dt >= 0 || dl.abs() + dt.abs() > 2 || dl.abs() == 1 && dt.abs() == 1 { continue; }
+                    let Some(g) = goal(at(l + dl, v + 2 * dt, a)) else { continue };
+                    if dl.abs() + dt.abs() == 1 { for f in &dirs[1..5] { hit(2, f(f(mine[2])), &g, dl); } } else { for f in &dirs[1..5] { hit(2, f(mine[2]), &g, dl); } }
+                }
+            }
+            for (dl, dt) in [(1, 2), (1, -2), (-1, 2), (-1, -2), (2, 1), (2, -1), (-2, 1), (-2, -1)] {
+                if let Some(g) = goal(at(l + dl, v + 2 * dt, a)) { hit(2, mine[2], &g, dl); }
+            }
+        }
+    }
+    out
+}
+
 /// `leafgen out-prefix roots leaves nodes label_nodes games.jsonl...`: `nnuedata` records of quiet
 /// positions quiescence evaluated in searches from game positions, each labelled by its own search.
 /// The records' game number is the root's. Mates are labelled +-20000. `.xc`: the cross checks.
@@ -5494,7 +5634,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     let active = |s: &State| { let (a, z) = s.get_active_range(); z - a + 1 };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
-    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("xc"), open("lnk")));
+    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("xc"), open("lnk"), open("res")));
     let cap: f64 = std::env::var("LEAF_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
     let t0 = Instant::now();
     let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
@@ -5506,7 +5646,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
         if t0.elapsed().as_secs_f64() > cap + 60.0 {
             let mut o = sink.lock().unwrap();
             let o = &mut *o;
-            for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7] { w.flush().unwrap(); }
+            for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7, &mut o.8] { w.flush().unwrap(); }
             eprintln!("{} records -> {}.* (gave up on stuck searches)", o.5[0], args[0]);
             std::process::exit(0);
         }
@@ -5556,9 +5696,12 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let dense = nnue::dense(&sd, &s);
                     let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
                     let boards: Vec<(u8, u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, nnue::linked(&s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec()) }).collect();
+                    let ext = check_moves(&s);
+                    let trav = travel_counts(&s);
                     let cross = nnue::embedded().expect("net").cross_of(&s, &sd, &mut cache);
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
-                    let (rec, idx, brd, ftr, rel, c, xc, lnk) = &mut *o;
+                    let (rec, idx, brd, ftr, rel, c, xc, lnk, res) = &mut *o;
+                    for x in ext.iter().chain(trav.as_flattened()) { res.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &cross { xc.write_all(&(*x as i16).to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
@@ -5581,6 +5724,6 @@ fn leafgen(args: &[String], out: &mut impl Write) {
         }).unwrap();
     } });
     let mut o = sink.into_inner().unwrap();
-    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7] { w.flush().unwrap(); }
+    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7, &mut o.8] { w.flush().unwrap(); }
     writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
 }
