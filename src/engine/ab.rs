@@ -204,7 +204,17 @@ const BOUND_INFO_MS: u128 = 1000;
 /// Late move reduction for the `index`-th action at `depth`: 1 + ln(depth) ln(index) / 3.
 #[inline]
 fn lmr(depth: i32, index: usize) -> i32 {
-    (1.0 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) as i32
+    lmr_plies(depth, index) as i32
+}
+#[inline]
+fn lmr_plies(depth: i32, index: usize) -> f32 {
+    1.0 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0
+}
+/// `lmr` in a line that strayed `far` from the best actions (`AlphaBeta::strayed`): a ply more
+/// per 5 of it beyond 1, where such lines are about average.
+#[inline]
+fn lmr_strayed(depth: i32, index: usize, far: i32) -> i32 {
+    (lmr_plies(depth, index) + (far - 1) as f32 / 5.0) as i32
 }
 /// Ordering bonus of a checking semimove (above every capture).
 const CHECK_BONUS: i32 = 30_000;
@@ -1003,6 +1013,9 @@ pub struct AlphaBeta {
     prior_quiet: Vec<Vec<usize>>,
     /// Per ply: the late-move reduction the node is being searched with (0: none).
     hind_r: Vec<i32>,
+    /// Per ply: how far the line to it strays from the best actions, the sum of log2(place) - 1
+    /// of its late ones (Reckless's laterality).
+    strayed: Vec<i32>,
     /// Per ply: the history score (`stat` of the main loop) of the quiet action that led to
     /// the node, 0 after anything else (Stockfish's `(ss - 1)->statScore`).
     parent_stat: Vec<i32>,
@@ -1617,6 +1630,7 @@ impl AlphaBeta {
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
             hind_r: vec![0; MAX_PLY + 3],
+            strayed: vec![0; MAX_PLY + 3],
             parent_stat: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
@@ -4442,6 +4456,7 @@ impl AlphaBeta {
         let mut null_threat: Vec<(i32, i32, i32)> = Vec::new();
         self.threat_ext[ply] = 0;
         self.cutoff_cnt[ply + 1] = 0;
+        self.strayed[ply + 1] = self.strayed[ply];
         // The killers two plies down are this subtree's own from here (Stockfish): a cousin
         // subtree's are rarely legal or good in it.
         if let Some(k) = self.killers.get_mut(ply + 2) {
@@ -5019,7 +5034,7 @@ impl AlphaBeta {
                                 r = if bad_capture { lmr(depth, index) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
                             }
                         } else if !ic || check_variant {
-                            r = lmr(depth, index) - tt_pv as i32;
+                            r = lmr_strayed(depth, index, self.strayed[ply]) - tt_pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
@@ -5097,6 +5112,7 @@ impl AlphaBeta {
                         v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
                     } else {
                         self.hind_r[ply + 1] = r;
+                        self.strayed[ply + 1] = self.strayed[ply] + (index as i32 + 1).ilog2().saturating_sub(1) as i32;
                         v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false);
                         self.hind_r[ply + 1] = 0;
                         if !self.aborted && v > alpha && r > 0 {
@@ -5107,6 +5123,7 @@ impl AlphaBeta {
                             self.known_check = child_check;
                             v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, true);
                         }
+                        self.strayed[ply + 1] = self.strayed[ply];
                     }
                     self.parent_stat[ply + 1] = 0;
                     if bkey != 0 {
@@ -6544,6 +6561,7 @@ impl AlphaBeta {
                         let child_depth = self.root_child_depth(&work, act, depth);
                         // A late action that beat the best at full depth with a null window.
                         let mut nw_high = false;
+                        self.strayed[1] = (k as i32 + 1).ilog2().saturating_sub(1) as i32;
                         if bkey != 0 {
                             self.tt.set_busy(bkey, true);
                         }
