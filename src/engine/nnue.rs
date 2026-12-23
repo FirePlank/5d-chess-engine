@@ -34,11 +34,6 @@ pub const NB: usize = KINDS.len() * 2 * 64 + UNMOVED.len() * 2 * 64;
 /// rook and pawn, with the rare ones as the closest of these; unicorns and dragons, which attack
 /// nothing on their own board, are left out (`Attacks`).
 pub const NA: usize = 6 * 2 * 6 * 2 * 64;
-/// Mobility features, stored after the attacks: every piece but pawns by how many squares it can go
-/// to on its own board, as (kind, own/enemy, class of that count, square).
-pub const NM: usize = 5 * 2 * 8 * 64;
-/// The class of a number of squares: 0, 1, 2, 3-4, 5-6, 7-9, 10-13, 14 or more.
-const MOBILITY: [u8; 28] = [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7];
 /// Board roles, the order of the pooled sums: the side to move's boards on the present (it
 /// must play them), its other playable boards, the opponent's latest boards, inactive lines;
 /// then the active lines' past boards, one or two half-turns back and three or four (where
@@ -314,7 +309,6 @@ struct Attacks {
     pieces: Bitboard,
     /// The bits of `code`.
     planes: [Bitboard; 4],
-    white: Bitboard,
     /// By attack kind: common kings as kings, princesses and royal queens as queens, brawns as pawns.
     kinds: [Bitboard; 6],
 }
@@ -327,7 +321,6 @@ impl Attacks {
         Attacks {
             all: b.occupied(),
             pieces: kinds.iter().fold(0, |m, k| m | k) & !b.wall(),
-            white: b.white(),
             planes: [b.black(), kinds[1] | kinds[3] | kinds[5], kinds[2] | kinds[3], kinds[4] | kinds[5]],
             kinds,
         }
@@ -354,29 +347,6 @@ impl Attacks {
         self.planes.iter().enumerate().map(|(i, p)| (p >> sq & 1) as usize * (1 << i)).sum()
     }
 
-    /// The mobility class of the piece on `sq`, which reaches `reach`.
-    #[inline]
-    fn mobility(&self, sq: i32, reach: Bitboard) -> usize {
-        let own = if self.planes[0] & pmask(sq) != 0 { self.planes[0] } else { self.white };
-        MOBILITY[(reach & !own).count_ones() as usize] as usize
-    }
-
-    /// Appends to `out` the feature of the piece on `sq` having mobility class `class`.
-    #[inline]
-    fn push_mobility(&self, m: &Model, sq: i32, class: usize, h: i32, out: &mut Rows) {
-        let a = self.code(sq);
-        if a >= 10 {
-            return;
-        }
-        let at = [sq, (sq & 7) + 8 * (h - 1 - (sq >> 3))];
-        for v in 0..2 {
-            let f = NA + ((a ^ v) * 8 + class) * 64 + at[v] as usize;
-            m.fetch(f);
-            out.f[v][out.n] = f as u16;
-        }
-        out.n += 1;
-    }
-
     /// Appends to `out` the features of the attacks from `from` on `hits`, by view.
     #[inline]
     fn push(&self, m: &Model, from: i32, hits: Bitboard, h: i32, out: &mut Rows) {
@@ -397,19 +367,19 @@ impl Attacks {
     }
 }
 
-/// Attack and mobility features by view: a board has at most 64 attackers with 8 targets each.
+/// Attack features by view: a board has at most 64 attackers with 8 targets each.
 struct Rows {
     n: usize,
-    f: [[u16; 576]; 2],
+    f: [[u16; 512]; 2],
 }
 
 impl Rows {
-    const NONE: Rows = Rows { n: 0, f: [[0; 576]; 2] };
+    const NONE: Rows = Rows { n: 0, f: [[0; 512]; 2] };
 }
 
 const MAGIC: &[u8; 8] = b"KNNUE013";
 /// The file's header after `MAGIC` (as u32), which has to match.
-const LAYOUT: [usize; 12] = [NB, NA + NM, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
+const LAYOUT: [usize; 12] = [NB, NA, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
 pub const BUCKETS: usize = 4;
 
 /// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
@@ -542,7 +512,7 @@ impl Model {
         let i8s = |b: &[u8]| b.iter().map(|&x| x as i8).collect::<Vec<_>>();
         let ft_w = i16s(take(2 * NB * ACC)?);
         let ft_b = i16s(take(2 * ACC)?);
-        let att_w = i8s(take((NA + NM) * ACC)?);
+        let att_w = i8s(take(NA * ACC)?);
         let l2_w = i8s(take(2 * ACC * EMB)?);
         let l2_b = i32s(take(4 * EMB)?);
         let link_w = i8s(take(NL * EMB * EMB)?);
@@ -605,7 +575,7 @@ impl Model {
         Model {
             ft_w: (0..NB * ACC).map(|_| r(-24, 24) as i16).collect(),
             ft_b: (0..ACC).map(|_| r(-40, 80) as i16).collect(),
-            att_w: (0..(NA + NM) * ACC).map(|_| r(-9, 9) as i8).collect(),
+            att_w: (0..NA * ACC).map(|_| r(-9, 9) as i8).collect(),
             l2_w: (0..2 * ACC * EMB).map(|_| r(-40, 40) as i8).collect(),
             l2_b: (0..EMB).map(|_| r(-2000, 4000)).collect(),
             link_w: (0..NL * EMB * EMB).map(|_| r(-12, 12) as i8).collect(),
@@ -678,9 +648,7 @@ impl Model {
     fn add_attacks(&self, b: &Board, h: i32, acc: &mut [i16]) {
         let (on, mut rows) = (Attacks::of(b), Rows::NONE);
         for sq in marked_pos(on.pieces) {
-            let reach = on.reach(sq);
-            on.push(self, sq, reach & on.pieces, h, &mut rows);
-            on.push_mobility(self, sq, on.mobility(sq, reach), h, &mut rows);
+            on.push(self, sq, on.reach(sq) & on.pieces, h, &mut rows);
         }
         self.attack_rows(&rows, &rows, 0, acc);
     }
@@ -737,14 +705,10 @@ impl Model {
         let (was, now) = (Attacks::of(prev), Attacks::of(b));
         (old.n, new.n) = (0, 0);
         for sq in marked_pos(was.pieces & changed) {
-            let reach = was.reach(sq);
-            was.push(self, sq, reach & was.pieces, h, old);
-            was.push_mobility(self, sq, was.mobility(sq, reach), h, old);
+            was.push(self, sq, was.reach(sq) & was.pieces, h, old);
         }
         for sq in marked_pos(now.pieces & changed) {
-            let reach = now.reach(sq);
-            now.push(self, sq, reach & now.pieces, h, new);
-            now.push_mobility(self, sq, now.mobility(sq, reach), h, new);
+            now.push(self, sq, now.reach(sq) & now.pieces, h, new);
         }
         // (Of the others, kings, knights and pawns by the changed squares they attack.)
         let mut near = 0;
@@ -755,16 +719,10 @@ impl Model {
         for sq in marked_pos(now.pieces & !changed & (sliders | near)) {
             let reach = now.reach(sq);
             if reach & changed != 0 {
-                let was_reach = was.reach(sq);
-                let (was_on, now_on) = (was_reach & was.pieces, reach & now.pieces);
+                let (was_on, now_on) = (was.reach(sq) & was.pieces, reach & now.pieces);
                 let kept = was_on & now_on & !changed;
                 was.push(self, sq, was_on & !kept, h, old);
                 now.push(self, sq, now_on & !kept, h, new);
-                let (a, b) = (was.mobility(sq, was_reach), now.mobility(sq, reach));
-                if a != b {
-                    was.push_mobility(self, sq, a, h, old);
-                    now.push_mobility(self, sq, b, h, new);
-                }
             }
         }
         self.attack_rows(new, old, old.n, acc);
