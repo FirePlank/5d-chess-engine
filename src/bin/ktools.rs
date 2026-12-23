@@ -5549,7 +5549,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     let active = |s: &State| { let (a, z) = s.get_active_range(); z - a + 1 };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
-    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("res")));
+    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("res"), open("lnk")));
     let cap: f64 = std::env::var("LEAF_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
     let t0 = Instant::now();
     let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
@@ -5597,18 +5597,19 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let sd = hce::sides(&s);
                     let dense = nnue::dense(&sd, &s);
                     let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
-                    let boards: Vec<(u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, fb[..n].to_vec()) }).collect();
+                    let boards: Vec<(u8, u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, nnue::linked(&s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec()) }).collect();
                     let base = hce::evaluate(&s, &hce::tuned_weights());
                     let evin = kairos::engine::evalnet::inputs(&s, base);
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
-                    let (rec, idx, brd, ftr, rel, c, res) = &mut *o;
+                    let (rec, idx, brd, ftr, rel, c, res, lnk) = &mut *o;
                     // The residual net's record (evalnet inputs, base), then label, gain, game.
                     for x in evin.iter().chain(&[base as f32, score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     idx.write_all(&c[1].to_le_bytes()).unwrap();
                     idx.write_all(&c[3].to_le_bytes()).unwrap(); for x in &rf { rel.write_all(&x.to_le_bytes()).unwrap(); } c[3] += rf.len() as u64;
-                    for (role, f) in &boards {
+                    for (role, place, f) in &boards {
+                        lnk.write_all(&[*place]).unwrap();
                         brd.write_all(&(c[0] as u32).to_le_bytes()).unwrap();
                         brd.write_all(&(*role as u16 | (h as u16) << 8).to_le_bytes()).unwrap();
                         brd.write_all(&(f.len() as u16).to_le_bytes()).unwrap();
@@ -5623,6 +5624,6 @@ fn leafgen(args: &[String], out: &mut impl Write) {
         }).unwrap();
     });
     let mut o = sink.into_inner().unwrap();
-    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6] { w.flush().unwrap(); }
+    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7] { w.flush().unwrap(); }
     writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
 }
