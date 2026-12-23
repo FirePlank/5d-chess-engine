@@ -206,6 +206,15 @@ const BOUND_INFO_MS: u128 = 1000;
 fn lmr(depth: i32, index: usize) -> i32 {
     (1.0 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) as i32
 }
+/// `lmr` in a line that strayed `far` from the best actions (`AlphaBeta::strayed`): a ply more
+/// per STRAY_DIV beyond the usual STRAY_MEAN, less below it.
+#[inline]
+fn lmr_far(depth: i32, index: usize, far: i32) -> i32 {
+    let more = (far as f32 - STRAY_MEAN) / STRAY_DIV;
+    (1.0 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0 + more).max(0.0) as i32
+}
+const STRAY_MEAN: f32 = 1.0;
+const STRAY_DIV: f32 = 5.0;
 /// Ordering bonus of a checking semimove (above every capture).
 const CHECK_BONUS: i32 = 30_000;
 /// A search whose chosen root action took more than this share of an iteration's nodes, with
@@ -1003,6 +1012,9 @@ pub struct AlphaBeta {
     prior_quiet: Vec<Vec<usize>>,
     /// Per ply: the late-move reduction the node is being searched with (0: none).
     hind_r: Vec<i32>,
+    /// Per ply: how far the line to it strays from the best actions, the sum of log2(place) - 1
+    /// of its late ones (Reckless's laterality).
+    strayed: Vec<i32>,
     /// Per ply: the history score (`stat` of the main loop) of the quiet action that led to
     /// the node, 0 after anything else (Stockfish's `(ss - 1)->statScore`).
     parent_stat: Vec<i32>,
@@ -1617,6 +1629,7 @@ impl AlphaBeta {
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
             prior_quiet: vec![Vec::new(); MAX_PLY + 2],
             hind_r: vec![0; MAX_PLY + 3],
+            strayed: vec![0; MAX_PLY + 3],
             parent_stat: vec![0; MAX_PLY + 3],
             pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
@@ -4442,6 +4455,7 @@ impl AlphaBeta {
         let mut null_threat: Vec<(i32, i32, i32)> = Vec::new();
         self.threat_ext[ply] = 0;
         self.cutoff_cnt[ply + 1] = 0;
+        self.strayed[ply + 1] = self.strayed[ply];
         // The killers two plies down are this subtree's own from here (Stockfish): a cousin
         // subtree's are rarely legal or good in it.
         if let Some(k) = self.killers.get_mut(ply + 2) {
@@ -5019,7 +5033,7 @@ impl AlphaBeta {
                                 r = if bad_capture { lmr(depth, index) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
                             }
                         } else if !ic || check_variant {
-                            r = lmr(depth, index) - tt_pv as i32;
+                            r = lmr_far(depth, index, self.strayed[ply]) - tt_pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
@@ -5097,6 +5111,7 @@ impl AlphaBeta {
                         v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
                     } else {
                         self.hind_r[ply + 1] = r;
+                        self.strayed[ply + 1] = self.strayed[ply] + (index as i32 + 1).ilog2().saturating_sub(1) as i32;
                         v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false);
                         self.hind_r[ply + 1] = 0;
                         if !self.aborted && v > alpha && r > 0 {
@@ -5107,6 +5122,7 @@ impl AlphaBeta {
                             self.known_check = child_check;
                             v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, true);
                         }
+                        self.strayed[ply + 1] = self.strayed[ply];
                     }
                     self.parent_stat[ply + 1] = 0;
                     if bkey != 0 {
@@ -6547,6 +6563,7 @@ impl AlphaBeta {
                         if bkey != 0 {
                             self.tt.set_busy(bkey, true);
                         }
+                        self.strayed[1] = (k as i32 + 1).ilog2().saturating_sub(1) as i32;
                         let v = if k == 0 {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {

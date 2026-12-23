@@ -1,8 +1,8 @@
 {
-  "name": "data_1211",
-  "old": "afc9e03",
-  "games": 1000000,
-  "shards": 39,
+  "name": "strayed_lmr_ext",
+  "old": "26fd0f2983e8876cd093b0078c4a7f1a86ddc05d",
+  "games": 12000,
+  "shards": 38,
   "tc": "tc 10+0.1",
   "elo0": 0,
   "elo1": 5,
@@ -10,11 +10,11 @@
   "old_args": "",
   "base": "self",
   "book": "data/books/mixed.g",
-  "max_seconds": 3240,
+  "max_seconds": 840,
   "threads": 1,
   "selfplay": false,
   "book_plies": 10,
   "book_margin": 1200,
-  "seed_base": 0,
+  "seed_base": 39,
   "tc_new": ""
 }
