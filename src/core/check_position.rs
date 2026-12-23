@@ -148,36 +148,6 @@ impl SpReach {
             || (b.lpawn() & z != 0 && self.pawn & z != 0)
             || (b.lrawn() & z != 0 && self.brawn & z != 0)
     }
-
-    /// `attacks` of the piece on `src` of `b` once it stands on `sq`.
-    pub fn attacks_moved(&self, b: &Board, src: i32, sq: i32) -> bool {
-        let (z, k) = (pmask(sq), pmask(src));
-        if b.lrook() & k != 0 && self.pure_orth & z != 0 {
-            return true;
-        }
-        if b.lbishop() & k != 0 && self.pure_diag & z != 0 {
-            return true;
-        }
-        let (bishop, unicorn, dragon) = (b.lbishop() & k != 0, b.lunicorn() & k != 0, b.ldragon() & k != 0);
-        if bishop || unicorn {
-            for ray in &self.rays[..3] {
-                if (bishop && ray.hits(sq, false)) || (unicorn && ray.hits(sq, true)) {
-                    return true;
-                }
-            }
-        }
-        if unicorn || dragon {
-            for ray in &self.rays[3..] {
-                if (unicorn && ray.hits(sq, false)) || (dragon && ray.hits(sq, true)) {
-                    return true;
-                }
-            }
-        }
-        (b.lking() & k != 0 && self.king & z != 0)
-            || (b.lknight() & k != 0 && self.knight & z != 0)
-            || (b.lpawn() & k != 0 && self.pawn & z != 0)
-            || (b.lrawn() & k != 0 && self.brawn & z != 0)
-    }
 }
 
 /// Squares with a king-step (or no step) to a square of `r`.

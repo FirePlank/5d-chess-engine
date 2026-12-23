@@ -529,17 +529,17 @@ struct Moves {
 /// What a board is to pieces of other boards: its royals by side (white, black) and its occupied
 /// squares.
 #[derive(Clone, Copy)]
-pub(super) struct Targets {
-    pub(super) royals: [Bitboard; 2],
+struct Targets {
+    royals: [Bitboard; 2],
     all: Bitboard,
 }
 
 impl Targets {
     /// A missing board: nothing to attack, nothing passes.
-    pub(super) const NONE: Targets = Targets { royals: [0; 2], all: !0 };
+    const NONE: Targets = Targets { royals: [0; 2], all: !0 };
 
     #[inline]
-    pub(super) fn of(b: &Board) -> Targets {
+    fn of(b: &Board) -> Targets {
         let royals = b.royal() & !b.wall();
         Targets { royals: [royals & b.white(), royals & b.black()], all: b.occupied() }
     }
@@ -583,10 +583,10 @@ impl Line {
 /// Four bitboards, one per direction of a shift left, then right, and what stays on the board:
 /// north, south, east, west, or the diagonals.
 #[derive(Clone, Copy)]
-pub(super) struct Four(#[cfg(target_feature = "avx2")] std::arch::x86_64::__m256i, #[cfg(not(target_feature = "avx2"))] [Bitboard; 4]);
+struct Four(#[cfg(target_feature = "avx2")] std::arch::x86_64::__m256i, #[cfg(not(target_feature = "avx2"))] [Bitboard; 4]);
 
-pub(super) const STRAIGHT: ([u64; 4], [u64; 4], [Bitboard; 4]) = ([8, 0, 1, 0], [0, 8, 0, 1], [!0, !0, !A_FILE, !H_FILE]);
-pub(super) const DIAGONAL: ([u64; 4], [u64; 4], [Bitboard; 4]) = ([9, 7, 0, 0], [0, 0, 9, 7], [!A_FILE, !H_FILE, !H_FILE, !A_FILE]);
+const STRAIGHT: ([u64; 4], [u64; 4], [Bitboard; 4]) = ([8, 0, 1, 0], [0, 8, 0, 1], [!0, !0, !A_FILE, !H_FILE]);
+const DIAGONAL: ([u64; 4], [u64; 4], [Bitboard; 4]) = ([9, 7, 0, 0], [0, 0, 9, 7], [!A_FILE, !H_FILE, !H_FILE, !A_FILE]);
 
 // (The compiler makes one direction after another of the portable code.)
 #[cfg(target_feature = "avx2")]
@@ -597,26 +597,26 @@ impl Four {
         Four(unsafe { std::arch::x86_64::_mm256_loadu_si256(x.as_ptr().cast()) })
     }
     #[inline(always)]
-    pub(super) fn all(x: Bitboard) -> Four {
+    fn all(x: Bitboard) -> Four {
         Four(unsafe { std::arch::x86_64::_mm256_set1_epi64x(x as i64) })
     }
     #[inline(always)]
-    pub(super) fn or(self, o: Four) -> Four {
+    fn or(self, o: Four) -> Four {
         Four(unsafe { std::arch::x86_64::_mm256_or_si256(self.0, o.0) })
     }
     /// `self` without `o`.
     #[inline(always)]
-    pub(super) fn less(self, o: Four) -> Four {
+    fn less(self, o: Four) -> Four {
         Four(unsafe { std::arch::x86_64::_mm256_andnot_si256(o.0, self.0) })
     }
     #[inline(always)]
-    pub(super) fn step(self, by: &([u64; 4], [u64; 4], [Bitboard; 4])) -> Four {
+    fn step(self, by: &([u64; 4], [u64; 4], [Bitboard; 4])) -> Four {
         use std::arch::x86_64::*;
         let (l, r, on) = (Four::load(&by.0), Four::load(&by.1), Four::load(&by.2));
         Four(unsafe { _mm256_and_si256(_mm256_srlv_epi64(_mm256_sllv_epi64(self.0, l.0), r.0), on.0) })
     }
     #[inline(always)]
-    pub(super) fn union(self) -> Bitboard {
+    fn union(self) -> Bitboard {
         // SAFETY: both are 32 plain bytes.
         let x: [u64; 4] = unsafe { std::mem::transmute(self.0) };
         x[0] | x[1] | x[2] | x[3]
@@ -626,24 +626,24 @@ impl Four {
 #[cfg(not(target_feature = "avx2"))]
 impl Four {
     #[inline(always)]
-    pub(super) fn all(x: Bitboard) -> Four {
+    fn all(x: Bitboard) -> Four {
         Four([x; 4])
     }
     #[inline(always)]
-    pub(super) fn or(self, o: Four) -> Four {
+    fn or(self, o: Four) -> Four {
         Four(std::array::from_fn(|i| self.0[i] | o.0[i]))
     }
     /// `self` without `o`.
     #[inline(always)]
-    pub(super) fn less(self, o: Four) -> Four {
+    fn less(self, o: Four) -> Four {
         Four(std::array::from_fn(|i| self.0[i] & !o.0[i]))
     }
     #[inline(always)]
-    pub(super) fn step(self, by: &([u64; 4], [u64; 4], [Bitboard; 4])) -> Four {
+    fn step(self, by: &([u64; 4], [u64; 4], [Bitboard; 4])) -> Four {
         Four(std::array::from_fn(|i| self.0[i] << by.0[i] >> by.1[i] & by.2[i]))
     }
     #[inline(always)]
-    pub(super) fn union(self) -> Bitboard {
+    fn union(self) -> Bitboard {
         self.0[0] | self.0[1] | self.0[2] | self.0[3]
     }
 }
@@ -652,21 +652,21 @@ impl Four {
 /// the empty squares of those between: `still` without moving on the board, `straight` and
 /// `diagonal` moving.
 #[derive(Clone, Copy)]
-pub(super) struct Walk {
-    pub(super) still: Bitboard,
-    pub(super) straight: Four,
-    pub(super) diagonal: Four,
+struct Walk {
+    still: Bitboard,
+    straight: Four,
+    diagonal: Four,
 }
 
 impl Walk {
     #[inline(always)]
-    pub(super) fn none() -> Walk {
+    fn none() -> Walk {
         Walk { still: 0, straight: Four::all(0), diagonal: Four::all(0) }
     }
 
     /// The walk with the board `t` in front of its boards, for the royals of colour `c` (0 white).
     #[inline(always)]
-    pub(super) fn over(self, t: &Targets, c: usize) -> Walk {
+    fn over(self, t: &Targets, c: usize) -> Walk {
         let (k, o) = (Four::all(t.royals[c]), Four::all(t.all));
         Walk {
             still: t.royals[c] | self.still & !t.all,
@@ -706,7 +706,7 @@ fn past_of(s: &State, l: i32) -> [Targets; WALK_BACK] {
 
 /// The squares a knight attacks the royals of colour `c` from, on the nearest two boards in one direction.
 #[inline(always)]
-pub(super) fn jumps(t: [&Targets; 2], c: usize) -> Four {
+fn jumps(t: [&Targets; 2], c: usize) -> Four {
     Four::all(t[0].royals[c]).step(&STRAIGHT).or(Four::all(t[1].royals[c])).step(&STRAIGHT)
 }
 
