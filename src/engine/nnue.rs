@@ -637,10 +637,10 @@ impl Model {
         for (r, &n) in counts.iter().enumerate() {
             x[base + r] = (n * ONE).min(i16::MAX as i32) as i16;
         }
-        for (i, &v) in d.iter().enumerate() {
-            if v != 0 {
-                x[base + ROLES + i] = shr_round(v as i64 * self.dense_m[i] as i64, FIX).clamp(-32767, 32767) as i16;
-            }
+        // (d * m + half) >> FIX in 32 bits: with m = hi << FIX | lo, d * hi leaves the shift whole.
+        for ((o, &v), &m) in x[base + ROLES..].iter_mut().zip(d).zip(&self.dense_m) {
+            let v = v as i32;
+            *o = (v * (m >> FIX) + ((v * (m & 0xffff) + (1 << (FIX - 1))) >> FIX)).clamp(-32767, 32767) as i16;
         }
         let k = if BUCKETS == 1 { 0 } else { bucket(d) };
         let (hd, size) = (HIDDEN, x.len() * HIDDEN);
@@ -1089,20 +1089,23 @@ mod kernels {
             use std::arch::x86_64::*;
             let h = sum.len();
             let mut acc = [_mm256_setzero_si256(); N];
-            // The non-zero pairs first, without branching on each, then only those in order.
-            let mut nz = [0u16; super::INPUTS / 2];
-            let mut n = 0;
-            for (p, v) in x.chunks_exact(2).enumerate() {
-                *nz.get_unchecked_mut(n) = p as u16;
-                n += (v[0] | v[1] != 0) as usize;
-            }
-            for &p in &nz[..n] {
-                let p = p as usize;
-                let both = (x.as_ptr().add(2 * p) as *const u32).read_unaligned();
-                let xv = _mm256_set1_epi32(both as i32);
-                let g = w.as_ptr().add(p * h * 2) as *const __m256i;
-                for k in 0..N {
-                    acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(xv, _mm256_loadu_si256(g.add(k))));
+            // The non-zero pairs, found 8 at a time.
+            let pairs = x.len() / 2;
+            for b in (0..pairs).step_by(8) {
+                let mut nz = if b + 8 <= pairs {
+                    let v = _mm256_loadu_si256(x.as_ptr().add(2 * b) as *const __m256i);
+                    !_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, _mm256_setzero_si256()))) as u32 & 0xff
+                } else {
+                    (1 << (pairs - b)) - 1
+                };
+                while nz != 0 {
+                    let p = b + nz.trailing_zeros() as usize;
+                    nz &= nz - 1;
+                    let xv = _mm256_set1_epi32((x.as_ptr().add(2 * p) as *const i32).read_unaligned());
+                    let g = w.as_ptr().add(p * h * 2) as *const __m256i;
+                    for k in 0..N {
+                        acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(xv, _mm256_loadu_si256(g.add(k))));
+                    }
                 }
             }
             for k in 0..N {
