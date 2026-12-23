@@ -229,9 +229,6 @@ const RFP_MARGIN: i32 = 200;
 const NMP_MIN_DEPTH: i32 = 2;
 const NMP_R: i32 = 2;
 const NMP_DIV: i32 = 4;
-/// A null move search that fails low by less than this: a real move likely holds beta, and the
-/// node is searched a ply shallower (Stockfish).
-const NMP_NEAR: i32 = 1000;
 const DEFAULT_HASH_MB: usize = 64;
 /// The evaluation's divisor when only kings can move. Kings alone can still mate across
 /// timelines (a travel onto a king left in check), but those mates are found by the search and
@@ -4438,7 +4435,6 @@ impl AlphaBeta {
         // rank anywhere. The node is also searched a ply deeper (at most `THREAT_EXT_MAX` times
         // along a line): the defence has to be found here, not an iteration later.
         let mut threat = false;
-        let mut near = false;
         let mut null_threat: Vec<(i32, i32, i32)> = Vec::new();
         self.threat_ext[ply] = 0;
         self.cutoff_cnt[ply + 1] = 0;
@@ -4519,7 +4515,6 @@ impl AlphaBeta {
                     return if v > MATE - 1000 { beta } else { v };
                 }
                 threat = v < -(MATE - 1000);
-                near = v < beta && v > beta - NMP_NEAR;
             }
             // ProbCut (Stockfish): the TT's capture, searched four plies shallower, beating beta
             // by a wide margin cuts here (unless a TT entry almost as deep already says it
@@ -4549,7 +4544,7 @@ impl AlphaBeta {
             self.threat_ext[ply] = 1;
             depth + 1
         } else {
-            depth - near as i32
+            depth
         };
 
         let mut best = -INF;
