@@ -5531,6 +5531,64 @@ fn leafprobe(args: &[String], out: &mut impl Write) {
 /// `leafgen out-prefix roots leaves nodes label_nodes games.jsonl...`: `nnuedata` records of quiet
 /// positions quiescence evaluated in searches from game positions, each labelled by its own search.
 /// The records' game number is the root's. Mates are labelled +-20000.
+/// For each side (side to move first, the other as after a pass): the moves on one board that give a
+/// new check to a royal on the same board, on another line's latest board or on a past board, by
+/// whether the mover can be captured where it lands; then the travels that give a new check, and
+/// the checks that stand already.
+fn check_moves(s: &State) -> [f32; 16] {
+    use kairos::core::{action::FullMove, bitboard::marked_pos, multiverse::MoveList, vec4::Vec4};
+    let mut out = [0f32; 16];
+    let me = s.get_present().1;
+    for (k, base) in [(0usize, s.clone()), (1, { let mut n = s.clone(); n.make_null(); n })] {
+        let c = me ^ (k == 1);
+        let after = |n: &State| { let mut n = n.clone(); n.make_null(); n.phantom().find_checks(c) };
+        let standing = after(&base);
+        out[k * 8 + 7] = standing.len() as f32;
+        let (lo, hi) = base.get_lines_range();
+        let mut ml = MoveList::new();
+        for l in lo..=hi {
+            let (t, color) = base.get_timeline_end(l);
+            if color != c { continue; }
+            let b = base.board(l, t, c);
+            for src in marked_pos(b.friendly(c) & !b.wall()) {
+                let p = Vec4::from_xy(src, Vec4::new(0, 0, t, l));
+                ml.clear();
+                base.multiverse().gen_moves(p, c, &mut ml);
+                for &(q, bb) in &ml {
+                    for dst in marked_pos(bb) {
+                        let m = FullMove::new(p, Vec4::from_xy(dst, q));
+                        let mut n = base.clone();
+                        if !n.apply_move::<false>(m) { continue; }
+                        let new: Vec<_> = after(&n).into_iter().filter(|x| !standing.contains(x)).collect();
+                        if new.is_empty() { continue; }
+                        if (q.l(), q.t()) != (l, t) { out[k * 8 + 6] += 1.0; continue; }
+                        let same = new.iter().any(|x| x.from.tl() == x.to.tl());
+                        let kind = if same { 0 } else if new.iter().any(|x| x.to.t() >= base.get_timeline_end(x.to.l()).0) { 1 } else { 2 };
+                        n.make_null();
+                        let at = m.new_position(&base);
+                        // Captured there by a piece on any board where the other side is to move.
+                        let mut taken = false;
+                        let (a, z) = n.get_lines_range();
+                        let mut o = MoveList::new();
+                        for l in a..=z {
+                            let (t, color) = n.get_timeline_end(l);
+                            if color == c { continue; }
+                            let b = n.board(l, t, !c);
+                            for src in marked_pos(b.friendly(!c) & !b.wall()) {
+                                o.clear();
+                                n.multiverse().gen_moves(Vec4::from_xy(src, Vec4::new(0, 0, t, l)), !c, &mut o);
+                                taken |= o.iter().any(|&(q, bb)| (q.l(), q.t()) == (at.l(), at.t()) && bb >> at.xy() & 1 != 0);
+                            }
+                        }
+                        out[k * 8 + kind * 2 + !taken as usize] += 1.0;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn leafgen(args: &[String], out: &mut impl Write) {
     use kairos::engine::ab::{AlphaBeta, LEAVES};
     use kairos::engine::{hce, nnue, Limits, OptionValue};
@@ -5610,12 +5668,13 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let dense = nnue::dense(&sd, &s);
                     let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
                     let boards: Vec<(u8, u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, nnue::linked(&s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec()) }).collect();
+                    let ext = check_moves(&s);
                     let base = hce::evaluate(&s, &hce::tuned_weights());
                     let evin = kairos::engine::evalnet::inputs(&s, base);
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
                     let (rec, idx, brd, ftr, rel, c, res, lnk) = &mut *o;
                     // The residual net's record (evalnet inputs, base), then label, gain, game.
-                    for x in evin.iter().chain(&[base as f32, score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
+                    let _ = (&evin, base); for x in ext.iter().chain(&[score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     idx.write_all(&c[1].to_le_bytes()).unwrap();
