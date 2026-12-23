@@ -2763,7 +2763,7 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 }
 
 /// `nnuedata out games.jsonl...`: NNUE training records (`engine::nnue`, read by
-/// scripts/nnue/train.py), in four files next to `out`:
+/// scripts/nnue/train.py), in files next to `out`:
 /// - `out.rec`: per record, f32 teacher score (internal units, side to move's view; NaN when
 ///   none or a mate), result for the side to move (NaN for an action-limit game), game number
 ///   and ply, then the `nnue::ND`
@@ -2773,6 +2773,8 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 /// - `out.brd`: per latest board, u32 record, u16 role (low byte) and board height (high byte),
 ///   u16 feature count n, u64 offset in `out.ft1` (u16 units) of its n features from the side to
 ///   move's view (the other view is `nnue::other_view` of each);
+/// - `out.lnk`: per row of `out.brd`, u8 active timeline (rank) * 8 + half-turns back, 255 for
+///   boards of inactive timelines and timelines past the 31st (`nnue::linked`);
 /// - `out.ft1`: u16 board features; `out.rel`: u16 relation features (`nnue::relation_features`).
 ///   (Older exports have `out.ftr` instead, with both views stored, and no height.)
 ///
@@ -2794,7 +2796,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     struct Sample {
         head: [f32; 4],
         dense: [i16; nnue::ND],
-        boards: Vec<(u8, i32, Vec<u16>)>,
+        /// Role, height, link place, features.
+        boards: Vec<(u8, i32, u8, Vec<u16>)>,
         rel: Vec<u16>,
         /// Per board: threat features from the side to move's view, then the other's (NNUE_THREATS).
         thr: Vec<(Vec<u16>, Vec<u16>)>,
@@ -2834,6 +2837,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     });
     let open = |ext: &str| BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{}.{}", base, ext)).expect("create output"));
     let (mut rec, mut idx, mut brd, mut ftr, mut relf) = (open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"));
+    let mut lnk = open("lnk");
     // Threat files (NNUE_THREATS): per board (in .brd order) u64 offset into .thr, u16 count from
     // the side to move's view, u16 from the other's; .thr holds the u16 features.
     let (mut tix, mut thrf) = if threats { (Some(open("tix")), Some(open("thr"))) } else { (None, None) };
@@ -2888,7 +2892,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                         let boards = nnue::boards(s)
                             .map(|bi| {
                                 let n = nnue::board_features(bi.board, h, stm, &mut fb);
-                                (bi.role, h, fb[..n].to_vec())
+                                (bi.role, h, nnue::linked(s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec())
                             })
                             .collect();
                         let mut rel = Vec::new();
@@ -2958,7 +2962,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                         n_thr += (a.len() + b.len()) as u64;
                     }
                 }
-                for (role, h, own) in &x.boards {
+                for (role, h, place, own) in &x.boards {
+                    lnk.write_all(&[*place]).unwrap();
                     brd.write_all(&(n_rec as u32).to_le_bytes()).unwrap();
                     brd.write_all(&(*role as u16 | (*h as u16) << 8).to_le_bytes()).unwrap();
                     brd.write_all(&(own.len() as u16).to_le_bytes()).unwrap();
@@ -2973,7 +2978,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
             }
         }
     });
-    for w in [&mut rec, &mut idx, &mut brd, &mut ftr, &mut relf].into_iter().chain(tix.as_mut()).chain(thrf.as_mut()) {
+    for w in [&mut rec, &mut idx, &mut brd, &mut ftr, &mut relf, &mut lnk].into_iter().chain(tix.as_mut()).chain(thrf.as_mut()) {
         w.flush().expect("write records");
     }
     writeln!(out, "{} records, {} boards, {} board features, {} relation features ({} dense inputs) from {} games -> {}.*", n_rec, n_brd, n_ftr, n_rel, nnue::ND, lines.len(), base).unwrap();
@@ -3111,7 +3116,7 @@ fn nnueeval(args: &[String], out: &mut impl Write) {
     let text = std::fs::read_to_string(&args[1]).expect("positions");
     for line in text.lines().filter(|l| l.starts_with("G ")) {
         let s = parse_g_line(line).unwrap();
-        writeln!(out, "{}", m.evaluate(&s, Some(&hce::sides(&s)), &mut cache)).unwrap();
+        writeln!(out, "{}", m.evaluate(&s, &hce::sides(&s), &mut cache)).unwrap();
     }
 }
 
@@ -3123,7 +3128,8 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
     let read = |ext: &str| std::fs::read(format!("{}.{}", args[1], ext)).expect("records");
     // One view stored (`.ft1`), or both (older exports, `.ftr`).
     let one_view = std::path::Path::new(&format!("{}.ft1", args[1])).exists();
-    let (rec, idx, brd, ftr, rel) = (read("rec"), read("idx"), read("brd"), read(if one_view { "ft1" } else { "ftr" }), read("rel"));
+    let (rec, idx, brd, ftr) = (read("rec"), read("idx"), read("brd"), read(if one_view { "ft1" } else { "ftr" }));
+    let lnk = std::fs::read(format!("{}.lnk", args[1])).unwrap_or_default();
     let u = |b: &[u8], at: usize, n: usize| b[at..at + n].iter().rev().fold(0u64, |a, &x| a << 8 | x as u64);
     let rec_len = 16 + 2 * ND;
     let total = rec.len() / rec_len;
@@ -3137,10 +3143,9 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
         }
         let first = u(&idx, 16 * r, 8) as usize;
         let end = if r + 1 < total { u(&idx, 16 * (r + 1), 8) as usize } else { boards_total };
-        let r0 = u(&idx, 16 * r + 8, 8) as usize;
-        let r1 = if r + 1 < total { u(&idx, 16 * (r + 1) + 8, 8) as usize } else { rel.len() / 2 };
-        let relations: Vec<u16> = (r0..r1).map(|i| u(&rel, 2 * i, 2) as u16).collect();
         let mut feats: Vec<(u8, Vec<u16>, Vec<u16>)> = Vec::new();
+        // (prefix.lnk: line * 8 + half-turns back, 255 none.)
+        let at: Vec<_> = (first..end).map(|b| lnk.get(b).filter(|&&x| x != 255).map(|&x| ((x >> 3) as usize, (x & 7) as usize))).collect();
         for b in first..end {
             let (rh, k, off) = (u(&brd, 16 * b + 4, 2), u(&brd, 16 * b + 6, 2), u(&brd, 16 * b + 8, 8));
             let own: Vec<u16> = (0..k).map(|j| feat(off + j)).collect();
@@ -3148,7 +3153,7 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
             feats.push(((rh & 0xff) as u8, own, other));
         }
         let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
-        writeln!(out, "{}", m.evaluate_features(&refs, &relations, &d)).unwrap();
+        writeln!(out, "{}", m.evaluate_features(&refs, &at, &d)).unwrap();
     }
 }
 
@@ -3360,13 +3365,11 @@ fn labelrun(args: &[String], out: &mut impl Write) {
     writeln!(out, "{} positions of {} games in {:.1}s ({:.2} s per position per thread, {} threads)", n, mine.len(), secs, secs * threads as f64 / n.max(1) as f64, threads).unwrap();
 }
 
-/// `nnuerandom out.nnue [acc emb hidden racc dense]`: a model with random weights, to measure
-/// the evaluation's cost before any training (dense 0: without the handcrafted counts).
+/// `nnuerandom out.nnue`: a model with random weights, to measure the evaluation's cost before
+/// any training.
 fn nnuerandom(args: &[String], out: &mut impl Write) {
-    let n = |i: usize, d: usize| args.get(i).and_then(|x| x.parse().ok()).unwrap_or(d);
-    let m = kairos::engine::nnue::Model::random(n(1, 128), n(2, 32), n(3, 32), n(4, 64), n(5, 1) != 0, 1);
-    std::fs::write(&args[0], m.to_bytes()).expect("write model");
-    writeln!(out, "random model {}x{}x{} relations {} dense {} -> {}", m.acc, m.emb, m.hidden, m.racc, m.use_dense, args[0]).unwrap();
+    std::fs::write(&args[0], kairos::engine::nnue::Model::random(1).to_bytes()).expect("write model");
+    writeln!(out, "random model -> {}", args[0]).unwrap();
 }
 
 /// `netdata out.bin games.jsonl...`: eval-net records (NI + 4 f32: inputs, base, teacher or NaN,
