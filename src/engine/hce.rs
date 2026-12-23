@@ -779,27 +779,6 @@ pub struct TermCache {
     /// Each slot's standard-chess terms, once asked for (`chess`).
     chess: Vec<Option<BoardChess>>,
     past: Vec<(u64, [i32; 2])>,
-    /// Material and mobility by board key.
-    light: Vec<(u64, LightTerms)>,
-}
-
-/// [white, black]: material counts (as `si::MAT_A`), then mobility (as `si::MOB`).
-type LightTerms = [[u8; 15]; 2];
-
-fn light_terms(b: &Board) -> LightTerms {
-    let colors = [b.white() & !b.black(), b.black() & !b.white()];
-    let kinds = [b.pawn(), b.brawn(), b.knight(), b.bishop(), b.rook(), b.queen(), b.princess(), b.unicorn(), b.dragon(), b.common_king()];
-    let mut t = [[0u8; 15]; 2];
-    for c in 0..2 {
-        for k in 0..10 {
-            t[c][k] = (kinds[k] & colors[c]).count_ones() as u8;
-        }
-        let mob = side_attacks(b, c == 1).mob;
-        for k in 0..5 {
-            t[c][10 + k] = mob[k].min(255) as u8;
-        }
-    }
-    t
 }
 
 impl Default for TermCache {
@@ -809,7 +788,6 @@ impl Default for TermCache {
             slots: vec![(Board::default(), false, BoardTerms::ZERO); 1 << 12],
             chess: vec![None; 1 << 12],
             past: vec![(0, [0; 2]); 1 << 14],
-            light: vec![(0, [[0; 15]; 2]); 1 << 12],
         }
     }
 }
@@ -864,59 +842,6 @@ impl TermSource for TermCache {
 
 pub fn sides(s: &State) -> Sides {
     sides_with(s, &mut Direct(BoardTerms::ZERO), true)
-}
-
-/// The few counts of `s` the network reads (`nnue::dense`), the rest zero: timelines, travel
-/// slots, boards to play, heavy pieces, exiled royals.
-pub fn sides_light(s: &State, cache: &mut TermCache) -> Sides {
-    let mut sd = Sides { side: [[0; si::COUNT]; 2], heavy: 0, active: 0, inactive: 0, mandatory: 0, extra: [[0; ex::COUNT]; 2], chess: [[0; chess::NG]; 2], chess_on: false };
-    let ((lo, hi), (amin, amax), present) = (s.get_lines_range(), s.get_active_range(), s.get_present());
-    let (l0, l1) = s.get_initial_lines_range();
-    // Royals by colour: on active timelines' latest boards, on any.
-    let (mut on, mut any) = ([0u64; 2], [0u64; 2]);
-    for l in lo..=hi {
-        let (t, c) = s.get_timeline_end(l);
-        let b = s.board(l, t, c);
-        let royals = [b.royal() & b.white(), b.royal() & b.black()];
-        any = [any[0] | royals[0], any[1] | royals[1]];
-        let key = s.multiverse().key_of(l, t, c);
-        let e = &mut cache.light[(key.wrapping_mul(0x9e3779b97f4a7c15) >> 52) as usize];
-        if e.0 != key || key == 0 {
-            *e = (key, light_terms(b));
-        }
-        let active = (amin..=amax).contains(&l);
-        for d in 0..2 {
-            let m = if active { si::MAT_A } else { si::MAT_I };
-            for k in 0..10 {
-                sd.side[d][m + k] += e.1[d][k] as i32;
-            }
-            if active {
-                for k in 0..5 {
-                    sd.side[d][si::MOB + k] += e.1[d][10 + k] as i32;
-                }
-            }
-        }
-        if active {
-            on = [on[0] | royals[0], on[1] | royals[1]];
-            sd.active += 1;
-            sd.heavy += (b.queen() | b.bishop() | b.princess()).count_ones() as i32;
-            sd.mandatory += ((t, c) == present) as i32;
-            sd.extra[c as usize][ex::TO_MOVE] += 1;
-        } else {
-            sd.inactive += 1;
-            if l > l1 {
-                sd.extra[0][ex::TL_LOST] += 1;
-            } else if l < l0 {
-                sd.extra[1][ex::TL_LOST] += 1;
-            }
-        }
-    }
-    let made = (hi - l1) - (l0 - lo);
-    for c in 0..2 {
-        sd.side[c][si::SLOTS] = (1 + if c == 0 { -made } else { made }).clamp(0, 4);
-        sd.side[c][si::EXILED] = (any[c] != 0 && on[c] == 0) as i32;
-    }
-    sd
 }
 
 /// The counts of `s`; the standard-chess terms (only the handcrafted score reads them) if `chess`.
