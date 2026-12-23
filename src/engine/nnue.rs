@@ -39,15 +39,6 @@ pub const NA: usize = 6 * 2 * 6 * 2 * 64;
 pub const NM: usize = 5 * 2 * 8 * 64;
 /// The class of a number of squares: 0, 1, 2, 3-4, 5-6, 7-9, 10-13, 14 or more.
 const MOBILITY: [u8; 28] = [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7];
-/// Safety features, stored after those: every piece by its cheapest attacker (none, pawn, bishop or
-/// knight, rook, queen, king) and its defence (none, by a piece, by a pawn) on its own board, as
-/// (kind, own/enemy, attacker * 3 + defence, square).
-pub const NS: usize = 6 * 2 * 18 * 64;
-/// What an attacker of each kind costs, the first index of `Cover`: 0 pawn, 1 bishop or knight,
-/// 2 rook, 3 queen, 4 king.
-const PRICE: [usize; 6] = [4, 3, 1, 1, 2, 0];
-/// All rows of the attack table.
-const NROWS: usize = NA + NM + NS;
 /// Board roles, the order of the pooled sums: the side to move's boards on the present (it
 /// must play them), its other playable boards, the opponent's latest boards, inactive lines;
 /// then the active lines' past boards, one or two half-turns back and three or four (where
@@ -386,60 +377,6 @@ impl Attacks {
         out.n += 1;
     }
 
-    /// The squares pawns attack, the rest empty.
-    #[inline]
-    fn cover(&self) -> Cover {
-        let (w, b) = (self.kinds[5] & self.pieces & self.white, self.kinds[5] & self.pieces & self.planes[0]);
-        let mut c = [[0; 2]; 5];
-        c[0] = [(w & !A_FILE) << 7 | (w & !H_FILE) << 9, (b & !A_FILE) >> 9 | (b & !H_FILE) >> 7];
-        c
-    }
-
-    /// The bits of each piece's safety class: 3 of its cheapest attacker, 2 of its defence.
-    #[inline]
-    fn safety(&self, c: &Cover) -> [Bitboard; 5] {
-        let (w, b) = (self.white, self.planes[0]);
-        // Attacked by the other side, defended by its own.
-        let foe = |p: usize| c[p][1] & w | c[p][0] & b;
-        let own = |p: usize| c[p][0] & w | c[p][1] & b;
-        let mut left = !0;
-        let mut first = |p: usize| {
-            let x = foe(p) & left;
-            left &= !x;
-            x
-        };
-        let (pawn, minor, rook, queen, king) = (first(0), first(1), first(2), first(3), first(4));
-        let by_pawn = own(0);
-        let by_piece = own(1) | own(2) | own(3) | own(4);
-        [pawn | rook | king, minor | rook, queen | king, by_piece & !by_pawn, by_pawn]
-    }
-
-    /// Appends to `out` the safety features (classes `s`) of the pieces on `at`.
-    #[inline]
-    fn push_safety(&self, m: &Model, at: Bitboard, s: &[Bitboard; 5], h: i32, out: &mut Rows) {
-        for sq in marked_pos(self.pieces & at) {
-            let bit = |i: usize| (s[i] >> sq & 1) as usize;
-            let class = (bit(0) + 2 * bit(1) + 4 * bit(2)) * 3 + bit(3) + 2 * bit(4);
-            let a = self.code(sq);
-            let at = [sq, (sq & 7) + 8 * (h - 1 - (sq >> 3))];
-            for v in 0..2 {
-                let f = NA + NM + ((a ^ v) * 18 + class) * 64 + at[v] as usize;
-                m.fetch(f);
-                out.f[v][out.n] = f as u16;
-            }
-            out.n += 1;
-        }
-    }
-
-    /// Adds `reach`, that of the piece on `sq` (not a pawn), to `c`.
-    #[inline]
-    fn covers(&self, sq: i32, reach: Bitboard, c: &mut Cover) {
-        let a = self.code(sq);
-        if a < 10 {
-            c[PRICE[a >> 1]][a & 1] |= reach;
-        }
-    }
-
     /// Appends to `out` the features of the attacks from `from` on `hits`, by view.
     #[inline]
     fn push(&self, m: &Model, from: i32, hits: Bitboard, h: i32, out: &mut Rows) {
@@ -460,23 +397,19 @@ impl Attacks {
     }
 }
 
-/// The squares attacked by price of the attacker (`PRICE`) and side (white, black).
-type Cover = [[Bitboard; 2]; 5];
-
-/// Attack, mobility and safety features by view: a board has at most 64 attackers with 8 targets
-/// each.
+/// Attack and mobility features by view: a board has at most 64 attackers with 8 targets each.
 struct Rows {
     n: usize,
-    f: [[u16; 640]; 2],
+    f: [[u16; 576]; 2],
 }
 
 impl Rows {
-    const NONE: Rows = Rows { n: 0, f: [[0; 640]; 2] };
+    const NONE: Rows = Rows { n: 0, f: [[0; 576]; 2] };
 }
 
 const MAGIC: &[u8; 8] = b"KNNUE013";
 /// The file's header after `MAGIC` (as u32), which has to match.
-const LAYOUT: [usize; 12] = [NB, NROWS, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
+const LAYOUT: [usize; 12] = [NB, NA + NM, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
 pub const BUCKETS: usize = 4;
 
 /// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
@@ -609,7 +542,7 @@ impl Model {
         let i8s = |b: &[u8]| b.iter().map(|&x| x as i8).collect::<Vec<_>>();
         let ft_w = i16s(take(2 * NB * ACC)?);
         let ft_b = i16s(take(2 * ACC)?);
-        let att_w = i8s(take(NROWS * ACC)?);
+        let att_w = i8s(take((NA + NM) * ACC)?);
         let l2_w = i8s(take(2 * ACC * EMB)?);
         let l2_b = i32s(take(4 * EMB)?);
         let link_w = i8s(take(NL * EMB * EMB)?);
@@ -672,7 +605,7 @@ impl Model {
         Model {
             ft_w: (0..NB * ACC).map(|_| r(-24, 24) as i16).collect(),
             ft_b: (0..ACC).map(|_| r(-40, 80) as i16).collect(),
-            att_w: (0..NROWS * ACC).map(|_| r(-9, 9) as i8).collect(),
+            att_w: (0..(NA + NM) * ACC).map(|_| r(-9, 9) as i8).collect(),
             l2_w: (0..2 * ACC * EMB).map(|_| r(-40, 40) as i8).collect(),
             l2_b: (0..EMB).map(|_| r(-2000, 4000)).collect(),
             link_w: (0..NL * EMB * EMB).map(|_| r(-12, 12) as i8).collect(),
@@ -744,14 +677,11 @@ impl Model {
     /// Adds every attack on `b` to both views' accumulators.
     fn add_attacks(&self, b: &Board, h: i32, acc: &mut [i16]) {
         let (on, mut rows) = (Attacks::of(b), Rows::NONE);
-        let mut cover = on.cover();
         for sq in marked_pos(on.pieces) {
             let reach = on.reach(sq);
-            on.covers(sq, reach, &mut cover);
             on.push(self, sq, reach & on.pieces, h, &mut rows);
             on.push_mobility(self, sq, on.mobility(sq, reach), h, &mut rows);
         }
-        on.push_safety(self, !0, &on.safety(&cover), h, &mut rows);
         self.attack_rows(&rows, &rows, 0, acc);
     }
 
@@ -806,32 +736,26 @@ impl Model {
         // pieces that changed, or that reach a changed square (a line opens or closes on one).
         let (was, now) = (Attacks::of(prev), Attacks::of(b));
         (old.n, new.n) = (0, 0);
-        let (mut was_cover, mut now_cover) = (was.cover(), now.cover());
         for sq in marked_pos(was.pieces & changed) {
             let reach = was.reach(sq);
-            was.covers(sq, reach, &mut was_cover);
             was.push(self, sq, reach & was.pieces, h, old);
             was.push_mobility(self, sq, was.mobility(sq, reach), h, old);
         }
         for sq in marked_pos(now.pieces & changed) {
             let reach = now.reach(sq);
-            now.covers(sq, reach, &mut now_cover);
             now.push(self, sq, reach & now.pieces, h, new);
             now.push_mobility(self, sq, now.mobility(sq, reach), h, new);
         }
-        // (Of the others, pawns by the changed squares they attack.)
+        // (Of the others, kings, knights and pawns by the changed squares they attack.)
         let mut near = 0;
         for sq in marked_pos(changed) {
-            near |= king_attack(sq);
+            near |= king_attack(sq) | knight_attack(sq);
         }
-        for sq in marked_pos(now.pieces & !changed & (!now.kinds[5] | near)) {
+        let sliders = now.kinds[1] | now.kinds[2] | now.kinds[4];
+        for sq in marked_pos(now.pieces & !changed & (sliders | near)) {
             let reach = now.reach(sq);
-            now.covers(sq, reach, &mut now_cover);
-            if reach & changed == 0 {
-                was.covers(sq, reach, &mut was_cover);
-            } else {
+            if reach & changed != 0 {
                 let was_reach = was.reach(sq);
-                was.covers(sq, was_reach, &mut was_cover);
                 let (was_on, now_on) = (was_reach & was.pieces, reach & now.pieces);
                 let kept = was_on & now_on & !changed;
                 was.push(self, sq, was_on & !kept, h, old);
@@ -843,10 +767,6 @@ impl Model {
                 }
             }
         }
-        let (a, b) = (was.safety(&was_cover), now.safety(&now_cover));
-        let moved = a.iter().zip(&b).fold(changed, |m, (x, y)| m | (x ^ y));
-        was.push_safety(self, moved, &a, h, old);
-        now.push_safety(self, moved, &b, h, new);
         self.attack_rows(new, old, old.n, acc);
     }
 
