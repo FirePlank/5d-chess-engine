@@ -111,6 +111,11 @@ pub struct HcInfo {
     /// `present_problem`'s branch coordinate sets of this context, by the witness's time
     /// (`i32::MIN`: every arrival).
     present_sets: std::cell::RefCell<Vec<(i32, IntegerSet)>>,
+    /// Generate actions with wasted moves too (see `wasted_problem`). Off after `rebuild`.
+    pub keep_wasted: bool,
+    /// An action was left out for a wasted move since `rebuild`: what was generated is then
+    /// not every legal action, so it proves no mate.
+    pub wasted_cut: std::cell::Cell<bool>,
 }
 
 /// See `HcInfo::moves_may_check`.
@@ -738,7 +743,11 @@ impl HcInfo {
             env_checks,
             phys_tags,
             present_sets,
+            keep_wasted,
+            wasted_cut,
         } = self;
+        *keep_wasted = false;
+        wasted_cut.set(false);
         present_sets.get_mut().clear();
         let BuildScratch {
             playable,
@@ -1236,8 +1245,13 @@ impl HcInfo {
         if jump.is_some() {
             return jump;
         }
-        let r = self.present_after(s, p).and_then(|pa| self.present_problem(s, p, &pa).or_else(|| self.wasted_problem(s, p, &pa)));
-        drop(());
+        let r = self.present_after(s, p).and_then(|pa| self.present_problem(s, p, &pa).or_else(|| {
+            let wasted = if self.keep_wasted { None } else { self.wasted_problem(s, p, &pa) };
+            if wasted.is_some() {
+                self.wasted_cut.set(true);
+            }
+            wasted
+        }));
         if r.is_some() {
             return r.map(Problem::Slice);
         }
@@ -1521,7 +1535,10 @@ impl HcInfo {
     }
 
     /// Slice of points that branch and also play a wasted move: one whose boards all stay out
-    /// of the present. Dropping it gives an equally legal action, so these are not generated.
+    /// of the present. Dropping it gives an equally legal action, and nearly always as good a
+    /// one, so these are not generated (unless `keep_wasted`). Not always: such a move can
+    /// capture, or leave the opponent without a move later, so before a position counts as
+    /// lost to a mate the search tries them too.
     /// The null semimove stays outside the slice, so the action without that move survives.
     fn wasted_problem(&self, st: &State, p: &Point, pa: &PresentAfter) -> Option<Slice> {
         if pa.k == 0 {
