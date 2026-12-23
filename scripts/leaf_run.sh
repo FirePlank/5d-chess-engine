@@ -7,7 +7,7 @@
 #   Env: ALL=1 (positions with captures pending too), LEAF_PATCH (the leafgen tool patch)
 set -euo pipefail
 NAME=$1 GAMES=$(realpath "$2") SHARDS=$3 ARGS="$4 $5 $6" MAXS=${7:-2400}
-R=$(git rev-parse --show-toplevel); W="$R/../5d-relabel-branch"; P=$(realpath "${LEAF_PATCH:-$R/scripts/nnue/leafgen.patch}")
+R=${ROOT:-$(git rev-parse --show-toplevel)}; W="$R/../5d-relabel-branch"; P=$(realpath "${LEAF_PATCH:-$R/scripts/nnue/leafgen.patch}")
 ghr() { local o end=$(( $(date +%s) + 1800 )); while :; do o=$(timeout 600 "$@") && { echo "$o"; return 0; }; [ "$(date +%s)" -ge "$end" ] && return 1; sleep 15; done; }
 git -C "$R" fetch -q origin
 cd "$W"
@@ -25,7 +25,7 @@ for i, line in enumerate(open(src, encoding='utf8')):
 for f in fs:
     f.close()
 EOF
-python - "$ARGS" "${ALL:+LEAF_ALL=1 }" <<'EOF'
+python - "$ARGS" "${ALL:+LEAF_ALL=1 }${LEAF_TL:+LEAF_TL=$LEAF_TL }" <<'EOF'
 import sys
 p = '.github/workflows/relabel.yml'
 s = open(p, encoding='utf8').read()

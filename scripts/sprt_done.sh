@@ -5,7 +5,7 @@
 #   scripts/sprt_done.sh <name> accept|reject [summary-file]
 set -euo pipefail
 NAME=$1 VERDICT=$2
-R=$(git rev-parse --show-toplevel); W="$R/../5d-sprt-branch"
+R=${ROOT:-$(git rev-parse --show-toplevel)}; W="$R/../5d-sprt-branch"
 SUMMARY=${3:-"$R/games/sprt/summary_${NAME}.txt"}
 cd "$W"
 git fetch -q origin && git reset -q --hard origin/sprt

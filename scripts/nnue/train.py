@@ -176,6 +176,11 @@ def cross_checks(b, maps):
     return x.view(n, NX)
 
 
+def cross_counts(b, maps):
+    """The cross checks of batch `b`, the engine's own where it has them."""
+    return b['xc'] if bool((b['xc'][:, 0] >= 0).all()) else cross_checks(b, maps)
+
+
 def cross_inputs(c):
     """Head inputs (at scale ONE) of the counts `c`: the count, then whether there is any."""
     return torch.cat([c.clamp(max=15) * 32, (c > 0) * ONE], 1)
@@ -375,6 +380,9 @@ class Records:
                           'zother': torch.from_numpy(zt), 'zother_off': torch.from_numpy(zto)})
         i, j, t = links(self.lnk[board_rows], local, brd['role'] & 0xff)
         extra.update({'lnk': torch.from_numpy(self.lnk[board_rows]), 'lto': torch.from_numpy(i), 'lfrom': torch.from_numpy(j), 'lt': torch.from_numpy(t)})
+        # The engine's cross checks (.xc), else -1: `cross_checks` counts them from the boards of the
+        # export, which end 4 half-turns back.
+        extra['xc'] = torch.from_numpy(np.array(self.xc[rows], dtype=np.int64) if self.xc is not None else np.full((len(rows), NX), -1))
         return {**extra,
             'head': torch.from_numpy(np.ascontiguousarray(rec['h'])),
             'dense': torch.from_numpy(rec['d'].astype(np.float32)),
@@ -402,6 +410,7 @@ class Data(Records):
         self.ftr = np.memmap(prefix + ('.ft1' if self.one_view else '.ftr'), dtype='<u2', mode='r')
         self.n = len(self.rec)
         self.lnk = np.memmap(prefix + '.lnk', dtype=np.uint8, mode='r')
+        self.xc = np.memmap(prefix + '.xc', dtype='<i2', mode='r').reshape(self.n, NX) if os.path.exists(prefix + '.xc') else None
         if THREATS:
             self.tix = np.memmap(prefix + '.tix', dtype=TIX, mode='r')
             self.thr = np.memmap(prefix + '.thr', dtype='<u2', mode='r') if os.path.getsize(prefix + '.thr') else np.zeros(0, dtype='<u2')
@@ -427,6 +436,7 @@ class Block(Records):
         self.ftr = np.array(d.ftr[f0:f1])
         self.rel = np.array(d.rel[r0:r1])
         self.lnk = np.array(d.lnk[b0:b1])
+        self.xc = None if d.xc is None else np.array(d.xc[a:b])
         self.brd['off'] -= f0
         if THREATS:
             self.tix = np.array(d.tix[b0:b1])
@@ -552,7 +562,7 @@ class Net(torch.nn.Module):
             mx = torch.zeros(n * ROLES, self.emb, device=e.device).scatter_reduce(0, slot.unsqueeze(1).expand(-1, self.emb), e, reduce='amax', include_self=True)
             parts.append(mx.view(n, ROLES * self.emb))
         x = torch.cat(parts + [counts.view(n, ROLES), r, d], 1)
-        x = torch.cat([x, cross_inputs(cross_checks(b, maps)).to(x.dtype) / ONE], 1)
+        x = torch.cat([x, cross_inputs(cross_counts(b, maps)).to(x.dtype) / ONE], 1)
         h = torch.clamp(self.lh(x), 0, 1)
         if self.heads > 1:
             k = bucket(b['dense'][:, LINES])
@@ -666,7 +676,7 @@ def qforward(q, b):
     if not q['use_dense']:
         d = np.zeros_like(d)
     dq = np.where(d != 0, np.clip(shr_round(d * q['dense_m'].astype(np.int64), FIX), -32767, 32767), 0)
-    x = np.concatenate(parts + [np.minimum(counts * ONE, 32767), ract, dq, cross_inputs(cross_checks(b, *maps)).numpy()], 1)
+    x = np.concatenate(parts + [np.minimum(counts * ONE, 32767), ract, dq, cross_inputs(cross_counts(b, *maps)).numpy()], 1)
     k = bucket(b['dense'][:, LINES]).numpy() if q['heads'] > 1 else np.zeros(n, dtype=np.int64)
     s = q['head_b'].reshape(-1, hid)[k].astype(np.int64) + np.einsum('ni,nih->nh', x, q['head_w'].reshape(q['heads'], -1, hid).astype(np.int64)[k])
     h = np.clip(s >> HEAD_SHIFT, 0, ONE)
