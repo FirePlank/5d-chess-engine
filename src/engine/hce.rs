@@ -959,7 +959,11 @@ pub fn sides_with(s: &State, src: &mut impl TermSource, chess: bool) -> Sides {
             }
         }
     }
-    royal_5d(s, &mut sd, src, &atts);
+    if chess {
+        royal_5d(s, &mut sd, src, &atts);
+    } else {
+        royal_places(s, &mut sd, src, &atts);
+    }
     let (l0_min, l0_max) = s.get_initial_lines_range();
     let white_created = l_max - l0_max;
     let black_created = l0_min - l_min;
@@ -1237,6 +1241,47 @@ fn rays_from(t: Bitboard) -> [[Bitboard; 9]; 3] {
         *o = s;
     }
     out
+}
+
+/// The counts of `royal_5d` the network reads (its weights for the others are zero): where the
+/// royals stand, and those under attack on inactive timelines.
+fn royal_places(s: &State, sd: &mut Sides, src: &mut impl TermSource, atts: &[[Bitboard; 4]; ATT_LINES]) {
+    let (lo, hi) = s.get_lines_range();
+    let (amin, amax) = s.get_active_range();
+    let (l0_min, l0_max) = s.get_initial_lines_range();
+    let (w, h) = s.get_board_size();
+    let mut royals_active = [false; 2];
+    let mut royals_any = [false; 2];
+    for l in lo..=hi {
+        let (t, c) = s.get_timeline_end(l);
+        let b = s.board(l, t, c);
+        let active = l >= amin && l <= amax;
+        for ci in 0..2 {
+            // The royals side `ci` attacks, the other side's.
+            let (r, d) = (b.royal() & b.hostile(ci == 1), 1 - ci);
+            if r == 0 {
+                continue;
+            }
+            royals_any[ci] = true;
+            royals_active[ci] |= active;
+            let f = &mut sd.side[d];
+            if active {
+                let home = if d == 0 { 0xff } else { 0xffu64 << (8 * (h - 1)) };
+                let off = (r & !home).count_ones() as i32;
+                f[si::KING_OFF] += off;
+                f[si::KING_OFF_NEW] += off * (l < l0_min || l > l0_max) as i32;
+            } else {
+                let att = match atts.get((l - lo) as usize) {
+                    Some(a) => a[ci],
+                    None => src.terms(b, s.multiverse().key_of(l, t, c), w, h).att[ci],
+                };
+                f[si::INACTIVE_ROYAL_ATT] += (r & att).count_ones() as i32;
+            }
+        }
+    }
+    for ci in 0..2 {
+        sd.side[1 - ci][si::EXILED] = (royals_any[ci] && !royals_active[ci]) as i32;
+    }
 }
 
 /// 5D danger terms of each side's royals (`si::TRAVEL_PAST` ..= `si::INACTIVE_ROYAL_ATT`).
