@@ -281,36 +281,77 @@ pub fn tuned_weights() -> Weights {
     ])
 }
 
-#[inline(always)]
-pub(crate) fn centrality(sq: i32, w: i32, h: i32) -> i32 {
-    let x = sq & 7;
-    let y = sq >> 3;
-    let dx = (2 * x - (w - 1)).abs();
-    let dy = (2 * y - (h - 1)).abs();
-    ((w + h - 2) - dx - dy).max(0) / 2
+/// The files and the ranks at least 1, 2 and 3 squares in from the edges of a `w` x `h` board: a
+/// square's centrality is how many of the six it is in.
+#[inline]
+fn inner(w: i32, h: i32) -> [Bitboard; 6] {
+    std::array::from_fn(|i| {
+        let (k, n) = ((i % 3) as i32 + 1, if i < 3 { w } else { h });
+        match n - 2 * k {
+            ..=0 => 0,
+            m if i < 3 => A_FILE * (0xff >> (8 - m) << k),
+            m => !0 >> (64 - 8 * m) << (8 * k),
+        }
+    })
 }
 
-pub(crate) const ORTH: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-pub(crate) const DIAG: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
+/// The sum of the centrality of the squares of `b`.
+#[inline]
+fn centrality(b: Bitboard, inner: &[Bitboard; 6]) -> i32 {
+    inner.iter().map(|m| (b & m).count_ones() as i32).sum()
+}
 
-/// Rays from `sq` that leave the board without meeting a piece of `own`.
-pub(crate) fn open_rays(sq: i32, own: Bitboard, dirs: &[(i32, i32)], w: i32, h: i32) -> i32 {
-    let (x0, y0) = (sq & 7, sq >> 3);
-    let mut n = 0;
-    for &(dx, dy) in dirs {
-        let (mut x, mut y) = (x0 + dx, y0 + dy);
-        let mut open = true;
-        while x >= 0 && y >= 0 && x < w && y < h {
-            if own & pmask(x + 8 * y) != 0 {
-                open = false;
-                break;
-            }
+
+/// Rays of `RAYS[dirs]` from `sq` that leave the board without meeting a piece of `own`.
+pub(crate) fn open_rays(sq: i32, own: Bitboard, dirs: std::ops::Range<usize>, board: Bitboard) -> i32 {
+    RAYS[dirs].iter().map(|r| (r[sq as usize] & board & own == 0) as i32).sum()
+}
+
+/// The squares beyond each square in the four orthogonal and the four diagonal directions.
+static RAYS: [[Bitboard; 64]; 8] = {
+    let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+    let mut t = [[0; 64]; 8];
+    let mut i = 0;
+    while i < 8 * 64 {
+        let (dx, dy) = dirs[i / 64];
+        let (mut x, mut y) = ((i % 8) as i32 + dx, (i % 64 / 8) as i32 + dy);
+        while x >= 0 && y >= 0 && x < 8 && y < 8 {
+            t[i / 64][i % 64] |= 1 << (x + 8 * y);
             x += dx;
             y += dy;
         }
-        n += open as i32;
+        i += 1;
     }
-    n
+    t
+};
+
+/// The squares of a `w` x `h` board.
+#[inline]
+fn board_squares(w: i32, h: i32) -> Bitboard {
+    (A_FILE * (0xff >> (8 - w))) & (!0 >> (64 - 8 * h))
+}
+
+/// The ranks after `sq`'s (down the board if `down`).
+#[inline]
+fn ahead_rank(sq: i32, down: bool) -> Bitboard {
+    let y = sq >> 3;
+    if down { (1 << (8 * y)) - 1 } else { (!0 << (8 * y)) << 8 }
+}
+
+/// Every square further along its file (up for white, down for black) than one of `b`.
+#[inline]
+fn ahead_of(b: Bitboard, black: bool) -> Bitboard {
+    if black {
+        let b = b >> 8;
+        let b = b | b >> 8;
+        let b = b | b >> 16;
+        b | b >> 32
+    } else {
+        let b = b << 8;
+        let b = b | b << 8;
+        let b = b | b << 16;
+        b | b << 32
+    }
 }
 
 pub fn kind_value10(b: &Board, sq: i32) -> i32 {
@@ -536,31 +577,18 @@ fn ring2(sq: i32) -> Bitboard {
 fn board_extra(b: &Board, extra: &mut [[i32; ex::COUNT]; 2], w: i32, h: i32, att_nr: [Bitboard; 2]) {
     let colors = [b.white() & !b.black(), b.black() & !b.white()];
     let occ = b.occupied();
+    let board = board_squares(w, h);
+    let free = board & !occ;
     for c in 0..2 {
         let (me, them) = (colors[c], colors[1 - c]);
         let (own_p, their_p) = (b.lpawn() & me, b.lpawn() & them);
         let f = &mut extra[c];
-        for sq in marked_pos(own_p) {
-            let (x, y) = (sq & 7, sq >> 3);
-            let file = A_FILE << x;
-            let adj = if x > 0 { A_FILE << (x - 1) } else { 0 } | if x < 7 { A_FILE << (x + 1) } else { 0 };
-            let ahead = if c == 0 {
-                if y >= 7 { 0 } else { u64::MAX << (8 * (y + 1)) }
-            } else if y == 0 {
-                0
-            } else {
-                (1u64 << (8 * y)) - 1
-            };
-            if their_p & (file | adj) & ahead == 0 {
-                f[ex::PASSED] += 1;
-            }
-            if own_p & file & ahead != 0 {
-                f[ex::DOUBLED] += 1;
-            }
-            if own_p & adj == 0 {
-                f[ex::ISOLATED] += 1;
-            }
-        }
+        let sides = |x: Bitboard| shift_west(x) | shift_east(x);
+        let front = ahead_of(their_p, c == 0);
+        f[ex::PASSED] += (own_p & !(front | sides(front))).count_ones() as i32;
+        f[ex::DOUBLED] += (own_p & ahead_of(own_p, c == 0)).count_ones() as i32;
+        let files = own_p | ahead_of(own_p, false) | ahead_of(own_p, true);
+        f[ex::ISOLATED] += (own_p & !sides(files)).count_ones() as i32;
         let pieces = me & !b.lpawn() & !b.royal();
         for k in marked_pos(b.royal() & them) {
             let r = ring2(k);
@@ -602,32 +630,19 @@ fn board_extra(b: &Board, extra: &mut [[i32; ex::COUNT]; 2], w: i32, h: i32, att
                 continue;
             }
             let weak = king_attack(k) & front_rank & !att_nr[1 - c] & !(occ & !(b.lpawn() & them));
+            f[ex::F7_WEAK] += weak.count_ones() as i32;
+            // Lines from it towards this side whose first two squares are empty.
+            let up = |x: Bitboard| (if c == 0 { shift_south(x) } else { shift_north(x) }) & free;
+            let (l, r) = (up(shift_west(weak)), up(shift_east(weak)));
+            f[ex::F7_OPEN] += (up(up(weak)).count_ones() + up(shift_west(l)).count_ones() + up(shift_east(r)).count_ones()) as i32;
             for sq in marked_pos(weak) {
-                f[ex::F7_WEAK] += 1;
-                let mut lines = 0u64;
-                let mut queen_on = false;
-                for dx in -1..=1 {
-                    let (mut x, mut y) = ((sq & 7) + dx, (sq >> 3) + dy);
-                    let mut n = 0;
-                    while x >= 0 && y >= 0 && x < w && y < h {
-                        let z = pmask(x + 8 * y);
-                        if occ & z != 0 {
-                            queen_on |= queens & z != 0;
-                            break;
-                        }
-                        lines |= z;
-                        n += 1;
-                        x += dx;
-                        y += dy;
-                    }
-                    f[ex::F7_OPEN] += (n >= 2) as i32;
-                }
-                f[ex::F7_QREACH] += (queen_on || qreach & lines != 0) as i32;
-                // The bishop's route back in time up the file is open once the pawn in front
-                // of it has moved (the past boards' squares are what matter, not this one's).
-                let file = sq & 7;
-                f[ex::F7_BROUTE] += (bishops & pmask(file + 8 * my_back) != 0 && b.lpawn() & me & pmask(file + 8 * (my_back - dy)) == 0) as i32;
+                let lines = (rook_attack(sq, occ) | bishop_attack(sq, occ)) & ahead_rank(sq, c == 0) & board;
+                f[ex::F7_QREACH] += (lines & queens != 0 || lines & qreach & !occ != 0) as i32;
             }
+            // The bishop's route back in time up the file is open once the pawn in front
+            // of it has moved (the past boards' squares are what matter, not this one's).
+            let routes = bishops >> (8 * my_back) & !((b.lpawn() & me) >> (8 * (my_back - dy)));
+            f[ex::F7_BROUTE] += (weak >> (8 * (home + dy)) & routes & 0xff).count_ones() as i32;
         }
     }
 }
@@ -654,32 +669,29 @@ fn board_sides(b: &Board, side: &mut [[i32; si::COUNT]; 2], w: i32, h: i32) -> [
     }
     let groups = [b.knight(), b.bishop(), b.rook(), b.queen() | b.princess(), b.unicorn() | b.dragon() | b.common_king()];
     let att = [side_attacks(b, false), side_attacks(b, true)];
+    let (inner, board) = (inner(w, h), board_squares(w, h));
     for c in 0..2 {
         let (me, them) = (colors[c], colors[1 - c]);
         let f = &mut side[c];
         for (g, bb) in groups.iter().enumerate() {
-            for sq in marked_pos(bb & me) {
-                f[si::CENT + g] += centrality(sq, w, h);
-            }
+            f[si::CENT + g] += centrality(bb & me, &inner);
         }
-        for sq in marked_pos(b.lpawn() & me) {
-            let rank = sq >> 3;
-            let adv = if c == 1 { h - 1 - rank } else { rank };
-            f[si::PAWN_ADV] += (adv - 1).max(0);
-            f[si::PAWN_NEAR] += (adv >= h - 3) as i32;
-        }
+        // Pawns at least `k` ranks from their own side.
+        let past = |k: i32| (b.lpawn() & me & if c == 1 { !0 >> (64 - 8 * (h - k)) } else { !0 << (8 * k) }).count_ones() as i32;
+        f[si::PAWN_ADV] += (2..h).map(past).sum::<i32>();
+        f[si::PAWN_NEAR] += past(h - 3);
         for k in 0..5 {
             f[si::MOB + k] += att[c].mob[k];
         }
         let (my_att, their_att) = (att[c].attacks, att[1 - c].attacks);
         let own = b.friendly(c == 1);
         for k in marked_pos(b.royal() & me) {
-            f[si::KING_CENT] += centrality(k, w, h);
+            f[si::KING_CENT] += centrality(pmask(k), &inner);
             let zone = king_attack(k);
             f[si::K_HOLES] += (zone & !b.occupied()).count_ones() as i32;
             f[si::K_KNIGHTS] += (knight_attack(k) & b.knight() & them).count_ones() as i32;
-            f[si::K_OPEN_ORTH] += open_rays(k, own, &ORTH, w, h);
-            f[si::K_OPEN_DIAG] += open_rays(k, own, &DIAG, w, h);
+            f[si::K_OPEN_ORTH] += open_rays(k, own, 0..4, board);
+            f[si::K_OPEN_DIAG] += open_rays(k, own, 4..8, board);
             let fwd = if c == 1 { shift_south(pmask(k)) } else { shift_north(pmask(k)) };
             f[si::K_SHIELD] += ((fwd | shift_west(fwd) | shift_east(fwd)) & b.lpawn() & me).count_ones() as i32;
             f[si::K_ZONE_ATT] += (zone & their_att).count_ones() as i32;
