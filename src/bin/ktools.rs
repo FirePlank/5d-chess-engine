@@ -642,7 +642,7 @@ fn main() {
                     if z - a < 2 || i % 4 != 0 { return; }
                     let (_, m) = check_moves(s);
                     let f = travel_checks(s);
-                    for k in 0..2 { println!("{} {} {} {}", m[k * 12] + m[k * 12 + 1], m[k * 12 + 2] + m[k * 12 + 3], m[k * 12 + 4] + m[k * 12 + 5], f[k].map(|x| x.to_string()).join(" ")); }
+                    for k in 0..2 { let y = kairos::engine::travel::travel_checks(s); { let c = s.get_present().1 ^ (k == 1); let mut n = s.clone(); if k == 1 { n.make_null(); } n.make_null(); let n = n.phantom(); if y[k * 5] == 0 && std::env::var("WHY").is_ok() { for m in n.find_checks(c) { println!("MISS k{} {} dl {} dt {} dy {} dx {} from-active {} to-active {}", k, kairos::core::piece::to_white(kairos::core::piece::piece_name(n.board(m.from.l(), m.from.t(), c).get_piece(m.from.xy()))) as char, m.to.l() - m.from.l(), m.to.t() - m.from.t(), (m.to.y() - m.from.y()).abs(), (m.to.x() - m.from.x()).abs(), m.from.l() >= a && m.from.l() <= z, m.to.l() >= a && m.to.l() <= z); } } } println!("FAST {} {} {}", { let c = s.get_present().1 ^ (k == 1); let mut n = s.clone(); if k == 1 { n.make_null(); } n.make_null(); n.phantom().find_checks(c).len() }, f[k].map(|x| x.to_string()).join(" "), y[k * 5..k * 5 + 5].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ")); println!("{} {} {} {}", m[k * 12] + m[k * 12 + 1], m[k * 12 + 2] + m[k * 12 + 3], m[k * 12 + 4] + m[k * 12 + 5], f[k].map(|x| x.to_string()).join(" ")); }
                 });
             }
         }
@@ -660,7 +660,7 @@ fn main() {
                     let t0 = Instant::now(); std::hint::black_box(net.evaluate(&s, &sd, &mut cache)); let a = t0.elapsed();
                     let t0 = Instant::now(); std::hint::black_box(s.has_phantom_check()); let b = t0.elapsed();
                     let t0 = Instant::now(); let m = s.make_null(); let x = s.has_phantom_check(); let c = t0.elapsed();
-                    let t0 = Instant::now(); let m2 = s.make_null(); let y = s.has_phantom_check(); let d = t0.elapsed(); s.unmake(m2); s.unmake(m); let t0 = Instant::now(); if k > 2 { std::hint::black_box(travel_checks(&s)); } t[0][k.min(5)] += t0.elapsed().as_nanos() as f64;
+                    let t0 = Instant::now(); let m2 = s.make_null(); let y = s.has_phantom_check(); let d = t0.elapsed(); s.unmake(m2); s.unmake(m); let t0 = Instant::now(); if k > 2 { std::hint::black_box(kairos::engine::travel::travel_checks(&s)); let c = t0.elapsed(); let t1 = Instant::now(); for _ in 0..10 { std::hint::black_box(kairos::engine::travel::travel_checks(std::hint::black_box(&s))); } t[0][k.min(5) - 3] += t1.elapsed().as_nanos() as f64 / 10.0; t[0][k.min(5)] += c.as_nanos() as f64; }
                     let e = &mut t[k]; e[0] += 1.0; for (i, v) in [a, b, c, d].iter().enumerate() { e[i + 1] += v.as_nanos() as f64; } e[5] += (x || y) as i32 as f64;
                 });
             }
@@ -5793,10 +5793,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let dense = nnue::dense(&sd, &s);
                     let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
                     let boards: Vec<(u8, u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, nnue::linked(&s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec()) }).collect();
-                    // Checks after a pass and the travels that check, by side.
-                    let after = |n: &State| { let c = n.get_present().1; let mut n = n.clone(); n.make_null(); n.phantom().find_checks(c).len() as f32 };
-                    let tc = travel_checks(&s);
-                    let ext: Vec<f32> = [after(&s), after(&{ let mut n = s.clone(); n.make_null(); n })].into_iter().chain(tc.iter().flatten().map(|&x| x as f32)).collect();
+                    let ext = kairos::engine::travel::travel_checks(&s).map(|x| x as f32);
                     let cross = nnue::embedded().expect("net").cross_of(&s, &sd, &mut cache);
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
                     let (rec, idx, brd, ftr, rel, c, xc, lnk, res) = &mut *o;
