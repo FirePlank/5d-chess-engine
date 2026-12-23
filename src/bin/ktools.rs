@@ -3124,7 +3124,6 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
     // One view stored (`.ft1`), or both (older exports, `.ftr`).
     let one_view = std::path::Path::new(&format!("{}.ft1", args[1])).exists();
     let (rec, idx, brd, ftr, rel) = (read("rec"), read("idx"), read("brd"), read(if one_view { "ft1" } else { "ftr" }), read("rel"));
-    let lnk = std::fs::read(format!("{}.lnk", args[1])).unwrap_or_default();
     let u = |b: &[u8], at: usize, n: usize| b[at..at + n].iter().rev().fold(0u64, |a, &x| a << 8 | x as u64);
     let rec_len = 16 + 2 * ND;
     let total = rec.len() / rec_len;
@@ -3142,8 +3141,6 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
         let r1 = if r + 1 < total { u(&idx, 16 * (r + 1) + 8, 8) as usize } else { rel.len() / 2 };
         let relations: Vec<u16> = (r0..r1).map(|i| u(&rel, 2 * i, 2) as u16).collect();
         let mut feats: Vec<(u8, Vec<u16>, Vec<u16>)> = Vec::new();
-        // (prefix.lnk: line * 8 + half-turns back, 255 none.)
-        let at: Vec<_> = (first..end).map(|b| lnk.get(b).filter(|&&x| x != 255).map(|&x| ((x >> 3) as usize, (x & 7) as usize))).collect();
         for b in first..end {
             let (rh, k, off) = (u(&brd, 16 * b + 4, 2), u(&brd, 16 * b + 6, 2), u(&brd, 16 * b + 8, 8));
             let own: Vec<u16> = (0..k).map(|j| feat(off + j)).collect();
@@ -3151,7 +3148,7 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
             feats.push(((rh & 0xff) as u8, own, other));
         }
         let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
-        writeln!(out, "{}", m.evaluate_features(&refs, &at, &relations, &d)).unwrap();
+        writeln!(out, "{}", m.evaluate_features(&refs, &relations, &d)).unwrap();
     }
 }
 
@@ -3367,7 +3364,7 @@ fn labelrun(args: &[String], out: &mut impl Write) {
 /// the evaluation's cost before any training (dense 0: without the handcrafted counts).
 fn nnuerandom(args: &[String], out: &mut impl Write) {
     let n = |i: usize, d: usize| args.get(i).and_then(|x| x.parse().ok()).unwrap_or(d);
-    let m = kairos::engine::nnue::Model::random(n(1, 128), n(2, 32), 32, n(3, 32), n(4, 64), n(5, 1) != 0, 1);
+    let m = kairos::engine::nnue::Model::random(n(1, 128), n(2, 32), n(3, 32), n(4, 64), n(5, 1) != 0, 1);
     std::fs::write(&args[0], m.to_bytes()).expect("write model");
     writeln!(out, "random model {}x{}x{} relations {} dense {} -> {}", m.acc, m.emb, m.hidden, m.racc, m.use_dense, args[0]).unwrap();
 }
