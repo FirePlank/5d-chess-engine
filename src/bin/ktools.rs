@@ -633,7 +633,6 @@ fn main() {
         "nnuerel" => nnuerel(&args[2..], &mut out),
         "labelpick" => labelpick(&args[2..], &mut out),
         "leafgen" => leafgen(&args[2..], &mut out),
-        "leafprobe" => leafprobe(&args[2..], &mut out),
         "labelrun" => labelrun(&args[2..], &mut out),
         "netcheck" => {
             // Residuals of the first records of a netdata file under a net blob.
@@ -5474,194 +5473,9 @@ mod sampler {
     }
 }
 
-/// `leafprobe games.jsonl n leaves nodes label_nodes`: error of the static evaluation on game
-/// positions (G) and on positions quiescence evaluated in searches from them (L).
-fn leafprobe(args: &[String], out: &mut impl Write) {
-    use kairos::engine::ab::{AlphaBeta, LEAVES};
-    use kairos::engine::{hce, Limits, OptionValue};
-    let text = std::fs::read_to_string(&args[0]).expect("games");
-    let v = |i: usize| args[i].parse::<usize>().unwrap();
-    let (n, leaves, nodes, lab) = (v(1), v(2), v(3), v(4));
-    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let step = (all.len() / n).max(1);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let sink = std::sync::Mutex::new(Vec::<String>::new());
-    std::thread::scope(|sc| for _ in 0..13 {
-        let (all, next, sink) = (&all, &next, &sink);
-        std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
-            let stop = std::sync::atomic::AtomicBool::new(false);
-            let vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
-            loop {
-                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if k >= n || k * step >= all.len() { break; }
-                let mut st = Vec::new();
-                let _ = replay_game(all[k * step], |s, _, a| st.push((s.clone(), a.to_string())));
-                if st.len() < 6 { continue; }
-                let z = (k as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
-                let (root, played) = st[2 + (z >> 20) as usize % (st.len() - 3)].clone();
-                let mut e = AlphaBeta::new();
-                e.set_option("Hash", &OptionValue::Int(16));
-                LEAVES.with_borrow_mut(|l| { *l = Default::default(); l.cap = leaves; l.rng = z | 1; });
-                e.find_best_move(&root, &Limits { nodes: Some(nodes as u64), ..Default::default() }, &stop, &mut |_| {});
-                let got = LEAVES.with_borrow_mut(|l| { l.cap = 0; std::mem::take(&mut l.got) });
-                let rs = e.last_score();
-                let q = !root.has_phantom_check() && is_quiet(&root, &played, &vals);
-                let mut list = vec![('G', root, 0, 0, q)];
-                for (s, b, st, _) in got {
-                    let p = s.get_present();
-                    let (a, z) = s.get_active_range();
-                    let g: i32 = (a..=z).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, s.get_board_size().1, &vals)).sum();
-                    list.push(('L', s, b, st, g <= 0));
-                }
-                for (c, s, beta, _, q) in list {
-                    let mut e = AlphaBeta::new();
-                    e.set_option("Hash", &OptionValue::Int(16));
-                    let (h, nn) = e.eval_parts(&s);
-                    let ev = e.eval_of(&s);
-                    if e.find_best_move(&s, &Limits { nodes: Some(lab as u64), ..Default::default() }, &stop, &mut |_| {}).is_none() { continue; }
-                    let (a, z) = s.get_active_range();
-                    sink.lock().unwrap().push(format!("{c}\t{k}\t{}\t{}\t{beta}\t{ev}\t{}\t{h}\t{}\t{}\t{rs}", z - a + 1, q as u8, nn.unwrap_or(0), e.last_score(), e.last_proven() as u8));
-                }
-            }
-        }).unwrap();
-    });
-    for l in sink.into_inner().unwrap() { writeln!(out, "{l}").unwrap(); }
-}
-
 /// `leafgen out-prefix roots leaves nodes label_nodes games.jsonl...`: `nnuedata` records of quiet
 /// positions quiescence evaluated in searches from game positions, each labelled by its own search.
-/// The records' game number is the root's. Mates are labelled +-20000.
-/// The net's cross checks (`nnue::NX`) by a plain reference: `real`, each timeline's own distance from the
-/// present instead of the one its role tells; `inactive`, royals on inactive timelines too; `depth`, boards back.
-fn cross_counts(s: &State, real: bool, inactive: bool, own: i32, depth: i32, far: usize) -> [f32; 18] {
-    use kairos::core::bitboard::*;
-    let mut out = [0f32; 18];
-    let (pt, stm) = s.get_present();
-    let (amin, amax) = s.get_active_range();
-    let (lo, hi) = if inactive { s.get_lines_range() } else { (amin, amax) };
-    let role = |l: i32| { let (t, c) = s.get_timeline_end(l); if c != stm { 2 } else if t == pt { 0 } else { 1 } };
-    let end = |l: i32| { let (t, c) = s.get_timeline_end(l); if real { 2 * (t - pt) + c as i32 - stm as i32 } else { [0, 2, 1][role(l)] } };
-    let turn = |l: i32, a: i32| { let e = end(l); e + 2 + (e.rem_euclid(2) != a) as i32 };
-    // The boards as (enemy royals, occupied).
-    let at = |a: i32, l: i32, w: i32, depth: i32| -> (Bitboard, Bitboard) {
-        if l < lo || l > hi || w > turn(l, a) { return (0, !0); }
-        let back = (end(l) - w).max(0);
-        if back > depth { return (0, !0); }
-        let (t, c) = s.get_timeline_end(l);
-        let v = 2 * t + c as i32 - back;
-        match if v < 0 { None } else { s.get_board_ptr(l, v >> 1, v & 1 != 0) } {
-            Some(b) => (b.royal() & !b.wall() & b.hostile((a == 1) != stm), b.occupied()),
-            None => (0, !0),
-        }
-    };
-    let dirs: [fn(Bitboard) -> Bitboard; 9] = [|x| x, shift_north, shift_south, shift_east, shift_west, shift_northeast, shift_northwest, shift_southeast, shift_southwest];
-    for l in amin..=amax.min(amin + 30) {
-        let (t, c) = s.get_timeline_end(l);
-        let b = s.board(l, t, c);
-        for a in 0..2 {
-            let side = (a == 1) != stm;
-            let v = turn(l, a);
-            let mut z = [0u64; 4]; // queen, bishop, knight, rook
-            for dl in -1..=1 {
-                for dt in -1..=1 {
-                    if dl == 0 && dt >= 0 { continue; }
-                    for (i, f) in dirs.iter().enumerate() {
-                        let (mut hit, mut open) = (0, [(0, 0); 8]);
-                        for q in 1..=7 { open[q as usize] = at(a, l + dl * q, v + 2 * dt * q, if dl == 0 { own } else { depth }); }
-                        for q in (1..=if dl == 0 { 7 } else { far }).rev() {
-                            hit = f(hit | open[q].0);
-                            if q > 1 { hit &= !open[q - 1].1; }
-                        }
-                        let axes = (dl != 0) as i32 + (dt != 0) as i32 + if i == 0 { 0 } else if i < 5 { 1 } else { 2 };
-                        z[0] |= hit;
-                        if axes == 2 { z[1] |= hit; }
-                        if axes == 1 { z[3] |= hit; }
-                    }
-                    if dl == 0 || dt == 0 {
-                        for f in &dirs[1..5] { z[2] |= f(f(at(a, l + dl, v + 2 * dt, 40).0)) | f(at(a, l + 2 * dl, v + 4 * dt, 40).0); }
-                    }
-                }
-            }
-            for (dl, dt) in [(1, 2), (1, -2), (-1, 2), (-1, -2), (2, 1), (2, -1), (-2, 1), (-2, -1)] { z[2] |= at(a, l + dl, v + 2 * dt, 40).0; }
-            let (occ, on) = (b.occupied(), !b.wall());
-            let kinds = |side: bool| { let f = b.friendly(side) & on; let (r, d) = (b.lrook() & f, b.lbishop() & f); [r & d, d & !r, b.lknight() & f, r & !d, b.lking() & f, b.lpawn() & f] };
-            let reach = |k: usize, sq: i32, side: bool| match k { 0 => queen_attack(sq, occ), 1 => bishop_attack(sq, occ), 2 => knight_attack(sq), 3 => rook_attack(sq, occ), 4 => king_attack(sq), _ => if side { black_pawn_attack(sq) } else { white_pawn_attack(sq) } };
-            let cover = |k: usize, side: bool| marked_pos(kinds(side)[k]).fold(0, |m, sq| m | reach(k, sq, side));
-            let foe = (0..6).fold(0, |m, k| m | cover(k, !side));
-            let (mut diag, mut orth, mut jump) = (0, 0, 0);
-            for k in marked_pos(b.royal() & on & b.hostile(side)) { diag |= bishop_attack(k, occ); orth |= rook_attack(k, occ); jump |= knight_attack(k); }
-            let same = [diag | orth, diag, jump, orth];
-            for k in 0..4 {
-                let go = cover(k, side) & z[k] & !(b.friendly(side) & on) & !same[k];
-                let o = role(l) * 6 + a as usize * 3;
-                out[o] += (go & foe).count_ones() as f32;
-                out[o + 1] += (go & !foe).count_ones() as f32;
-                out[o + 2] += (kinds(side)[k] & z[k]).count_ones() as f32;
-            }
-        }
-    }
-    out
-}
-
-/// For each side (side to move first, the other as after a pass): the moves on one board that give a
-/// new check to a royal on the same board, on another line's latest board or on a past board, by
-/// whether the mover can be captured where it lands; then the travels that give a new check, and
-/// the checks that stand already.
-fn check_moves(s: &State) -> [f32; 16] {
-    use kairos::core::{action::FullMove, bitboard::marked_pos, multiverse::MoveList, vec4::Vec4};
-    let mut out = [0f32; 16];
-    let me = s.get_present().1;
-    for (k, base) in [(0usize, s.clone()), (1, { let mut n = s.clone(); n.make_null(); n })] {
-        let c = me ^ (k == 1);
-        let after = |n: &State| { let mut n = n.clone(); n.make_null(); n.phantom().find_checks(c) };
-        let standing = after(&base);
-        out[k * 8 + 7] = standing.len() as f32;
-        let (lo, hi) = base.get_lines_range();
-        let mut ml = MoveList::new();
-        for l in lo..=hi {
-            let (t, color) = base.get_timeline_end(l);
-            if color != c { continue; }
-            let b = base.board(l, t, c);
-            for src in marked_pos(b.friendly(c) & !b.wall()) {
-                let p = Vec4::from_xy(src, Vec4::new(0, 0, t, l));
-                ml.clear();
-                base.multiverse().gen_moves(p, c, &mut ml);
-                for &(q, bb) in &ml {
-                    for dst in marked_pos(bb) {
-                        let m = FullMove::new(p, Vec4::from_xy(dst, q));
-                        let mut n = base.clone();
-                        if !n.apply_move::<false>(m) { continue; }
-                        let new: Vec<_> = after(&n).into_iter().filter(|x| !standing.contains(x)).collect();
-                        if new.is_empty() { continue; }
-                        if (q.l(), q.t()) != (l, t) { out[k * 8 + 6] += 1.0; continue; }
-                        let same = new.iter().any(|x| x.from.tl() == x.to.tl());
-                        let kind = if same { 0 } else if new.iter().any(|x| x.to.t() >= base.get_timeline_end(x.to.l()).0) { 1 } else { 2 };
-                        n.make_null();
-                        let mut at = m.new_position(&base);
-                        at = Vec4::new(at.x(), at.y(), q.t() + c as i32, at.l());
-                        // Captured there by a piece on any board where the other side is to move.
-                        let mut taken = false;
-                        let (a, z) = n.get_lines_range();
-                        let mut o = MoveList::new();
-                        for l in a..=z {
-                            let (t, color) = n.get_timeline_end(l);
-                            if color == c { continue; }
-                            let b = n.board(l, t, !c);
-                            for src in marked_pos(b.friendly(!c) & !b.wall()) {
-                                o.clear();
-                                n.multiverse().gen_moves(Vec4::from_xy(src, Vec4::new(0, 0, t, l)), !c, &mut o);
-                                taken |= o.iter().any(|&(q, bb)| (q.l(), q.t()) == (at.l(), at.t()) && bb >> at.xy() & 1 != 0);
-                            }
-                        }
-                        out[k * 8 + kind * 2 + !taken as usize] += 1.0;
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
+/// The records' game number is the root's. Mates are labelled +-20000. `.xc`: the cross checks.
 fn leafgen(args: &[String], out: &mut impl Write) {
     use kairos::engine::ab::{AlphaBeta, LEAVES};
     use kairos::engine::{hce, nnue, Limits, OptionValue};
@@ -5680,7 +5494,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     let active = |s: &State| { let (a, z) = s.get_active_range(); z - a + 1 };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
-    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("res"), open("lnk")));
+    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("xc"), open("lnk")));
     let cap: f64 = std::env::var("LEAF_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
     let t0 = Instant::now();
     let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
@@ -5702,6 +5516,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
             let stop = std::sync::atomic::AtomicBool::new(false);
             let vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
             let vals1 = kairos::engine::local::values_lone(&hce::tuned_weights());
+            let mut cache = nnue::Cache::new();
             loop {
                 let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if k >= n || k * step >= all.len() || t0.elapsed().as_secs_f64() > cap { break; }
@@ -5741,13 +5556,10 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let dense = nnue::dense(&sd, &s);
                     let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
                     let boards: Vec<(u8, u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, nnue::linked(&s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec()) }).collect();
-                    let ext = check_moves(&s);
-                    let base = hce::evaluate(&s, &hce::tuned_weights());
-                    let evin = kairos::engine::evalnet::inputs(&s, base);
+                    let cross = nnue::embedded().expect("net").cross_of(&s, &sd, &mut cache);
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
-                    let (rec, idx, brd, ftr, rel, c, res, lnk) = &mut *o;
-                    // The residual net's record (evalnet inputs, base), then label, gain, game.
-                    let _ = (&evin, base); let cc = |own, nb, far| cross_counts(&s, false, false, own, nb, far); let more = [cc(14, 4, 3), cc(40, 4, 3), cc(4, 40, 7), cc(8, 4, 3), cc(4, 4, 7)]; for x in ext.iter().chain(more.as_flattened()).chain(&[score, add as f32, k as f32]) { res.write_all(&x.to_le_bytes()).unwrap(); }
+                    let (rec, idx, brd, ftr, rel, c, xc, lnk) = &mut *o;
+                    for x in &cross { xc.write_all(&(*x as i16).to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     idx.write_all(&c[1].to_le_bytes()).unwrap();

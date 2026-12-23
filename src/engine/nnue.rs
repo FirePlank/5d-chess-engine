@@ -1234,6 +1234,12 @@ impl Model {
     }
 
 
+    /// The cross checks of `s` as `evaluate` counts them (for the label tool).
+    pub fn cross_of(&self, s: &State, sd: &Sides, cache: &mut Cache) -> [i32; NX] {
+        self.evaluate(s, sd, cache);
+        cross_checks(&cache.lines, s.get_present().1)
+    }
+
     /// The evaluation of `s` for the side to move, in internal units (not clamped). `sd`: the
     /// handcrafted counts.
     pub fn evaluate(&self, s: &State, sd: &Sides, cache: &mut Cache) -> i32 {
