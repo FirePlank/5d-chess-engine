@@ -26,7 +26,7 @@ ROLES = int(__import__('os').environ.get('NNUE_ROLES', 6))
 # Dense inputs (nnue::ND); NNUE_ND for exports made with more of the handcrafted terms.
 ND = int(__import__('os').environ.get('NNUE_ND', 2 * 54 + 2 * 30 + 4))
 NR = 2 * 12 * 9 * 5 * 2 * 2 + 2 * 12 * 12 * 5 * 2  # relation features (nnue::NR)
-MAGIC = b'KNNUE012'
+MAGIC = b'KNNUE013'
 # One head per bucket of the active timeline count (nnue::bucket): 1, 2, 3-4, 5 or more.
 BUCKETS, LINES = 4, ND - 4
 REC = np.dtype([('h', '<f4', 4), ('d', '<i2', ND)])
@@ -46,10 +46,10 @@ ZONE = os.environ.get('NNUE_ZONE') == '1'
 THREATS = os.environ.get('NNUE_THREATS') == '1'
 NT = 12 * 9 * 2 * 3
 # Linked boards (`ktools nnuedata`: prefix.lnk, per board line * 8 + half-turns back, 255 none):
-# every board makes a message of MSG values, and each active timeline's latest board adds the
-# messages of the position's other boards to its embedding, through one small matrix per link
-# type (timelines apart 0, 1, 2+; half-turns back 0-4; nnue::NL).
-NL, MSG = 3 * 5, 32
+# each active timeline's latest board adds the embeddings of the position's other boards to its
+# own, through one small matrix per link type (timelines apart 0, 1, 2+; half-turns back 0-4;
+# nnue::NL).
+NL = 3 * 5
 
 
 def links(lnk, local, role):
@@ -62,6 +62,67 @@ def links(lnk, local, role):
     i, j = i[i != j], j[i != j]
     li, lj = lnk[i].astype(np.int64), lnk[j].astype(np.int64)
     return i, j, np.minimum(np.abs((li >> 3) - (lj >> 3)), 2) * 5 + (lj & 7)
+
+
+# Attack features (nnue::NA), computed on the training device: every piece a piece attacks or
+# defends on its own board by a physical move, as (attacker kind and side, target kind and side,
+# target square). Kinds are king, queen, bishop, knight, rook, pawn, the rare ones as the closest
+# of these; unicorns and dragons are left out.
+NA = 12 * 12 * 64
+_MERGED = [0, 1, 2, 3, 4, 5, -9, -9, 5, 1, 1, 0]
+_RAYS = [(1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)]
+_JUMPS = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)]
+
+
+def attack_features(own, offsets, heights):
+    """(own view's features, other view's, offsets) of boards given their own-view features."""
+    dev, nb = own.device, len(offsets)
+    board = torch.repeat_interleave(torch.arange(nb, device=dev), torch.diff(offsets, append=offsets.new_tensor([len(own)])))
+    piece = own < NK * 128
+    f, board = own[piece], board[piece]
+    y, x = (f >> 3) & 7, f & 7
+    code = torch.tensor([k * 2 + e for k in _MERGED for e in (0, 1)], device=dev)[f >> 6]
+    # A mailbox with a margin of 2: -1 empty, -2 outside, -3 a piece left out.
+    grid = torch.full((nb, 12 * 12), -2, dtype=torch.int16, device=dev)
+    inside = (torch.arange(8, device=dev)[:, None] * 12 + torch.arange(8, device=dev)[None] + 26).flatten()
+    grid[:, inside] = -1
+    grid = grid.flatten()
+    at = board * 144 + 26 + y * 12 + x
+    grid[at] = torch.where(code < 0, -3, code).to(torch.int16)
+    kind, enemy = code >> 1, code & 1
+    diag, orth, king, pawn = (kind == 1) | (kind == 2), (kind == 1) | (kind == 4), kind == 0, kind == 5
+    boards, feats = [], []
+
+    def add(src, to, hit):
+        ok = hit >= 0
+        src, to, hit = src[ok], to[ok], hit[ok].long()
+        c = to - board[src] * 144 - 26
+        boards.append(board[src])
+        feats.append((code[src] * 12 + hit) * 64 + torch.div(c, 12, rounding_mode='floor') * 8 + c % 12)
+
+    for k, (dy, dx) in enumerate(_RAYS):
+        d = dy * 12 + dx
+        slide = diag if k < 4 else orth
+        near = king | (pawn & (enemy == (dy < 0))) if k < 4 else king
+        src = (slide | near).nonzero()[:, 0]
+        to = at[src] + d
+        hit = grid[to]
+        add(src, to, hit)
+        for _ in range(6):
+            go = (hit == -1) & slide[src]
+            src, to = src[go], to[go] + d
+            hit = grid[to]
+            add(src, to, hit)
+    src = (kind == 3).nonzero()[:, 0]
+    for dy, dx in _JUMPS:
+        to = at[src] + dy * 12 + dx
+        add(src, to, grid[to])
+    b, order = torch.sort(torch.cat(boards))
+    f = torch.cat(feats)[order]
+    n = torch.bincount(b, minlength=nb)
+    sq, pair = f & 63, f >> 6
+    other = ((torch.div(pair, 12, rounding_mode='floor') ^ 1) * 12 + (pair % 12 ^ 1)) * 64 + (heights[b] - 1 - (sq >> 3)) * 8 + (sq & 7)
+    return f, other, torch.cumsum(n, 0) - n
 
 
 TIX = np.dtype([('off', '<u8'), ('na', '<u2'), ('nb', '<u2')])
@@ -157,6 +218,7 @@ class Records:
             'own': torch.from_numpy(own), 'other': torch.from_numpy(other),
             'offsets': torch.from_numpy(offsets),
             'board_rec': torch.from_numpy(local), 'role': torch.from_numpy((brd['role'] & 0xff).astype(np.int64)),
+            'height': torch.from_numpy((brd['role'] >> 8).astype(np.int64)),
             'rel': torch.from_numpy(rel), 'rel_offsets': torch.from_numpy(rel_offsets),
         }
 
@@ -246,9 +308,9 @@ class Net(torch.nn.Module):
         self.rb = torch.nn.Parameter(torch.full((max(racc, 1),), 0.1))
         self.ft = torch.nn.EmbeddingBag(NB, acc, mode='sum')
         self.b1 = torch.nn.Parameter(torch.zeros(acc))
+        self.att = torch.nn.EmbeddingBag(NA, acc, mode='sum')
         self.l2 = torch.nn.Linear(2 * acc, emb)
-        self.linkg = torch.nn.Linear(2 * acc, MSG)
-        self.link = torch.nn.Linear(MSG, NL * emb)
+        self.link = torch.nn.Linear(emb, NL * emb)
         self.lh = torch.nn.Linear(ROLES * emb * (2 if pool_max else 1) + ROLES + racc + ND, hidden)
         self.lo = torch.nn.Linear(hidden, 1)
         self.register_buffer('dense_mul', torch.as_tensor(dense_mul, dtype=torch.float32))
@@ -257,8 +319,8 @@ class Net(torch.nn.Module):
             self.ft.weight.normal_(0, 0.02)
             self.rel.weight.normal_(0, 0.05)
             self.b1.fill_(0.1)
-            # Link weights start at zero: the boards are read alone until they train.
-            self.linkg.bias.fill_(0.25)
+            # Attack and link weights start at zero: pieces and boards are read alone until they train.
+            self.att.weight.zero_()
             self.link.weight.zero_()
             self.link.bias.zero_()
 
@@ -302,6 +364,8 @@ class Net(torch.nn.Module):
 
     def forward(self, b):
         s_own, s_other = self.ft(b['own'], b['offsets']), self.ft(b['other'], b['offsets'])
+        fo, ft, off = attack_features(b['own'], b['offsets'], b['height'])
+        s_own, s_other = s_own + self.att(fo, off), s_other + self.att(ft, off)
         if hasattr(self, 'thr'):
             s_own = s_own + self.thr(b['town'], b['town_off'])
             s_other = s_other + self.thr(b['tother'], b['tother_off'])
@@ -310,9 +374,9 @@ class Net(torch.nn.Module):
             s_other = s_other + self.zone(b['zother'], b['zother_off'])
         a_own = torch.clamp(s_own + self.b1, 0, 1)
         a_other = torch.clamp(s_other + self.b1, 0, 1)
-        a = torch.cat([a_own, a_other], 1)
-        m = self.link(torch.clamp(self.linkg(a), 0, 1)).view(len(a), NL, self.emb)
-        e = torch.clamp(self.l2(a).index_add(0, b['lto'], m[b['lfrom'], b['lt']]), 0, 1)
+        e = self.l2(torch.cat([a_own, a_other], 1))
+        m = self.link(torch.clamp(e, 0, 1)).view(len(e), NL, self.emb)
+        e = torch.clamp(e.index_add(0, b['lto'], m[b['lfrom'], b['lt']]), 0, 1)
         n = b['dense'].shape[0]
         slot = b['board_rec'] * ROLES + b['role']
         pooled = torch.zeros(n * ROLES, self.emb, device=e.device).index_add_(0, slot, e)
@@ -337,25 +401,25 @@ class Net(torch.nn.Module):
         first layer; first-layer accumulators inside i16)."""
         with torch.no_grad():
             self.ft.weight.clamp_(-FT_MAX, FT_MAX)
+            self.att.weight.clamp_(-1, 1)    # i8 at scale ONE
             for m in ('zone', 'thr'):
                 if hasattr(self, m):
                     getattr(self, m).weight.clamp_(-FT_MAX, FT_MAX)
             self.b1.clamp_(-FT_MAX, FT_MAX)
             self.rel.weight.clamp_(-200, 200)
-            for w in (self.l2.weight, self.lh.weight, self.linkg.weight, self.link.weight):
+            for w in (self.l2.weight, self.lh.weight, self.link.weight):
                 w.clamp_(-127 / 64, 127 / 64)
 
     def quantize(self):
-        """The engine's integer model (src/engine/nnue.rs, KNNUE012), as numpy arrays."""
+        """The engine's integer model (src/engine/nnue.rs, KNNUE013), as numpy arrays."""
         g = lambda t: t.detach().cpu().double().numpy()
         r = lambda a: np.floor(a + 0.5).astype(np.int64)
         q = {
             'ft_w': r(g(self.ft.weight) * ONE).astype(np.int16),
             'ft_b': r(g(self.b1) * ONE).astype(np.int16),
+            'att_w': r(g(self.att.weight) * ONE).astype(np.int8),
             'l2_w': np.clip(r(g(self.l2.weight).T * 64), -128, 127).astype(np.int8),
             'l2_b': r(g(self.l2.bias) * ONE * 64).astype(np.int32),
-            'msg_w': np.clip(r(g(self.linkg.weight).T * 64), -128, 127).astype(np.int8),
-            'msg_b': r(g(self.linkg.bias) * ONE * 64).astype(np.int32),
             'link_w': np.clip(r(np.stack(np.split(g(self.link.weight), NL)).transpose(0, 2, 1) * 64), -128, 127).astype(np.int8),
             'link_b': r(g(self.link.bias) * ONE * 64).astype(np.int32),
             'rel_w': r(g(self.rel.weight)[:, :self.racc] * ONE).astype(np.int16),
@@ -385,8 +449,8 @@ MAX_FEATURES = 128  # nnue::MAX_BOARD_FEATURES
 def qbytes(q):
     assert not q.get('pool_max'), 'max pooling has no engine format'
     out = bytearray(MAGIC)
-    out += struct.pack('<11I', NB, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], MSG)
-    for k in ('ft_w', 'ft_b', 'l2_w', 'l2_b', 'msg_w', 'msg_b', 'link_w', 'link_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
+    out += struct.pack('<12I', NB, NA, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], NL)
+    for k in ('ft_w', 'ft_b', 'att_w', 'l2_w', 'l2_b', 'link_w', 'link_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
         out += np.ascontiguousarray(q[k]).astype(q[k].dtype.newbyteorder('<')).tobytes()
     out += struct.pack('<i', q['out_q'])
     return bytes(out)
@@ -403,17 +467,18 @@ def qforward(q, b):
     own, other, offsets = b['own'].numpy(), b['other'].numpy(), b['offsets'].numpy()
     nb = len(offsets)
     bounds = np.append(offsets, len(own))
-    out_e, msg = np.zeros((nb, emb), dtype=np.int64), np.zeros((nb, MSG), dtype=np.int64)
+    fo, ft, fb = (x.numpy() for x in attack_features(b['own'], b['offsets'], b['height']))
+    fb, attw = np.append(fb, len(fo)), q['att_w'].reshape(NA, acc).astype(np.int64)
+    out_e = np.zeros((nb, emb), dtype=np.int64)
     for k in range(nb):
         a = []
-        for feats in (own[bounds[k]:bounds[k + 1]], other[bounds[k]:bounds[k + 1]]):
-            s = q['ft_b'].astype(np.int64) + ftw[feats].sum(0)
+        for feats, att in ((own[bounds[k]:bounds[k + 1]], fo), (other[bounds[k]:bounds[k + 1]], ft)):
+            s = q['ft_b'].astype(np.int64) + ftw[feats].sum(0) + attw[att[fb[k]:fb[k + 1]]].sum(0)
             assert np.all(np.abs(s) <= 32767), 'accumulator past i16'
             a.append(np.clip(s, 0, ONE))
         a = np.concatenate(a)
         out_e[k] = (q['l2_b'].astype(np.int64) + a @ q['l2_w'].reshape(2 * acc, emb).astype(np.int64)) >> SHIFT
-        msg[k] = np.clip((q['msg_b'].astype(np.int64) + a @ q['msg_w'].reshape(2 * acc, MSG).astype(np.int64)) >> SHIFT, 0, ONE)
-    tell = q['link_b'].reshape(1, NL, emb) + np.einsum('bi,tie->bte', msg, q['link_w'].reshape(NL, MSG, emb).astype(np.int64))
+    tell = q['link_b'].reshape(1, NL, emb) + np.einsum('bi,tie->bte', np.clip(out_e, 0, ONE), q['link_w'].reshape(NL, emb, emb).astype(np.int64))
     told = np.zeros((nb, emb), dtype=np.int64)
     np.add.at(told, b['lto'].numpy(), tell[b['lfrom'].numpy(), b['lt'].numpy()])
     out_e = np.clip(out_e + (told >> SHIFT), 0, ONE)
@@ -627,6 +692,7 @@ def main():
                     help='continue the unfinished run saved in <out>.resume (same arguments): weights, optimizer, schedule and shuffle as if never stopped')
     ap.add_argument('--stop-after', type=int, help='stop after this epoch, the run left resumable')
     ap.add_argument('--zone', action='store_true', help='add king-zone rows (zero) and train them (trainer-only)')
+    ap.add_argument('--att-decay', type=float, default=0.3, help='weight decay of the attack rows, which overfit first')
     ap.add_argument('--threats', action='store_true', help='add threat rows (zero) and train them (trainer-only; NNUE_THREATS exports)')
     ap.add_argument('--zone-only', action='store_true', help='train the added rows (zone, threats) alone, the rest frozen (a probe)')
     ap.add_argument('--zone-lr-mul', type=float, default=10.0, help='learning rate of the zone rows, x --lr')
@@ -665,8 +731,8 @@ def main():
         net.add_threats()
     net.to(dev)
     zp = [p for m in ('zone', 'thr') if hasattr(net, m) for p in getattr(net, m).parameters()]
-    rest = [p for p in net.parameters() if all(p is not q for q in zp)]
-    groups = ([] if args.zone_only else [{'params': rest, 'lr': args.lr}]) + ([{'params': zp, 'lr': args.lr * args.zone_lr_mul}] if zp else [])
+    rest = [p for p in net.parameters() if p is not net.att.weight and all(p is not q for q in zp)]
+    groups = ([] if args.zone_only else [{'params': rest, 'lr': args.lr}, {'params': [net.att.weight], 'lr': args.lr, 'weight_decay': args.att_decay}]) + ([{'params': zp, 'lr': args.lr * args.zone_lr_mul}] if zp else [])
     opt = torch.optim.AdamW(groups, lr=args.lr, weight_decay=1e-5)
     steps = args.epochs * sum(math.ceil(d.n / args.batch) for d in data)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[g['lr'] for g in groups], total_steps=max(steps, 1), pct_start=0.05)

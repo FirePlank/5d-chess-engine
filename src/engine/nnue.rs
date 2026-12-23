@@ -29,6 +29,11 @@ const KINDS: [Piece; 12] = [KING_W, QUEEN_W, BISHOP_W, KNIGHT_W, ROOK_W, PAWN_W,
 const UNMOVED: [Piece; 4] = [KING_W, ROOK_W, PAWN_W, BRAWN_W];
 /// Board features: (kind, own/enemy, square), then (unmoved kind, own/enemy, square).
 pub const NB: usize = KINDS.len() * 2 * 64 + UNMOVED.len() * 2 * 64;
+/// Attack features: every piece a piece attacks or defends on its own board, as (attacker kind,
+/// own/enemy, target kind, own/enemy, target square). The kinds are king, queen, bishop, knight,
+/// rook and pawn, with the rare ones as the closest of these; unicorns and dragons, which attack
+/// nothing on their own board, are left out (`Attacks`).
+pub const NA: usize = 6 * 2 * 6 * 2 * 64;
 /// Board roles, the order of the pooled sums: the side to move's boards on the present (it
 /// must play them), its other playable boards, the opponent's latest boards, inactive lines;
 /// then the active lines' past boards, one or two half-turns back and three or four (where
@@ -47,10 +52,9 @@ const PAST_BACK: i32 = 4;
 pub const ND: usize = 2 * hce::si::COUNT + 2 * hce::ex::COUNT + 4;
 /// Most features of one board from one view (64 squares, each a piece and an unmoved flag).
 pub const MAX_BOARD_FEATURES: usize = 128;
-/// Layer widths: accumulator (per view), board embedding, board message, head.
+/// Layer widths: accumulator (per view), board embedding, head.
 pub const ACC: usize = 128;
 pub const EMB: usize = 32;
-pub const MSG: usize = 32;
 pub const HIDDEN: usize = 32;
 /// Head inputs: pooled embeddings per role, role counts, dense inputs.
 const INPUTS: usize = ROLES * EMB + ROLES + ND;
@@ -288,9 +292,94 @@ pub fn threat_features(b: &Board, h: i32, view: bool, out: &mut Vec<u16>) {
     }
 }
 
-const MAGIC: &[u8; 8] = b"KNNUE012";
+/// A board with these features from white's view (unmoved flags and walls left out).
+fn board_of(feats: &[u16]) -> Board {
+    let mut b = Board::default();
+    for &f in feats.iter().filter(|&&f| (f as usize) < KINDS.len() * 128) {
+        let k = KINDS[f as usize >> 7];
+        b.set_piece((f & 63) as i32, if f >> 6 & 1 == 0 { k } else { to_black(k) });
+    }
+    b
+}
+
+/// What attacks what on one board (`NA`).
+struct Attacks {
+    all: Bitboard,
+    /// The pieces that attack and are targets.
+    pieces: Bitboard,
+    /// The bits of `code`.
+    planes: [Bitboard; 4],
+    /// By attack kind: common kings as kings, princesses and royal queens as queens, brawns as pawns.
+    kinds: [Bitboard; 6],
+}
+
+impl Attacks {
+    #[inline]
+    fn of(b: &Board) -> Attacks {
+        let (r, bi) = (b.lrook(), b.lbishop());
+        let kinds = [b.lking(), r & bi, bi & !r, b.lknight(), r & !bi, b.lpawn()];
+        Attacks {
+            all: b.occupied(),
+            pieces: kinds.iter().fold(0, |m, k| m | k) & !b.wall(),
+            planes: [b.black(), kinds[1] | kinds[3] | kinds[5], kinds[2] | kinds[3], kinds[4] | kinds[5]],
+            kinds,
+        }
+    }
+
+    /// The squares the piece on `sq` reaches by physical moves on this board, up to and including
+    /// the first occupied one of each line.
+    #[inline]
+    fn reach(&self, sq: i32) -> Bitboard {
+        match self.code(sq) {
+            0 | 1 => king_attack(sq),
+            2 | 3 => rook_attack(sq, self.all) | bishop_attack(sq, self.all),
+            4 | 5 => bishop_attack(sq, self.all),
+            6 | 7 => knight_attack(sq),
+            8 | 9 => rook_attack(sq, self.all),
+            10 => white_pawn_attack(sq),
+            _ => black_pawn_attack(sq),
+        }
+    }
+
+    /// Kind * 2 + black of the piece on `sq`.
+    #[inline]
+    fn code(&self, sq: i32) -> usize {
+        self.planes.iter().enumerate().map(|(i, p)| (p >> sq & 1) as usize * (1 << i)).sum()
+    }
+
+    /// Appends to `out` the features of the attacks from `from` on `hits`, by view.
+    #[inline]
+    fn push(&self, m: &Model, from: i32, hits: Bitboard, h: i32, out: &mut Rows) {
+        if hits == 0 {
+            return;
+        }
+        let a = self.code(from);
+        for to in marked_pos(hits) {
+            let t = self.code(to);
+            let sq = [to, (to & 7) + 8 * (h - 1 - (to >> 3))];
+            for v in 0..2 {
+                let f = ((a ^ v) * 12 + (t ^ v)) * 64 + sq[v] as usize;
+                m.fetch(f);
+                out.f[v][out.n] = f as u16;
+            }
+            out.n += 1;
+        }
+    }
+}
+
+/// Attack features by view: a board has at most 64 attackers with 8 targets each.
+struct Rows {
+    n: usize,
+    f: [[u16; 512]; 2],
+}
+
+impl Rows {
+    const NONE: Rows = Rows { n: 0, f: [[0; 512]; 2] };
+}
+
+const MAGIC: &[u8; 8] = b"KNNUE013";
 /// The file's header after `MAGIC` (as u32), which has to match.
-const LAYOUT: [usize; 11] = [NB, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, MSG];
+const LAYOUT: [usize; 12] = [NB, NA, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
 pub const BUCKETS: usize = 4;
 
 /// The head for a position with dense inputs `d`: by active timelines, 1, 2, 3-4, 5 or more.
@@ -317,14 +406,13 @@ pub struct Model {
     /// [NB][acc] at scale `ONE`, and its bias.
     ft_w: Vec<i16>,
     ft_b: Vec<i16>,
+    /// [NA][acc], added to the same accumulators.
+    att_w: Vec<i8>,
     /// [2 * acc][emb] (input-major) at scale 64; bias at `ONE` * 64.
     l2_w: Vec<i8>,
     l2_b: Vec<i32>,
-    /// The same for a board's message ([2 * acc][msg]), which the boards linked to it read.
-    msg_w: Vec<i8>,
-    msg_b: Vec<i32>,
-    /// What a message adds to the embedding of a latest board, before the clamp, by link type:
-    /// [NL][msg][emb] and [NL][emb], scaled as `l2_w` and `l2_b`.
+    /// What a board's embedding adds to that of a latest board linked to it, before the clamp, by
+    /// link type: [NL][emb][emb] and [NL][emb], scaled as `l2_w` and `l2_b`.
     link_w: Vec<i8>,
     link_b: Vec<i32>,
     /// `link_w` as `l2_c`.
@@ -341,7 +429,6 @@ pub struct Model {
     out_q: i32,
     /// `l2_w` by groups of 4 inputs: [input / 4][emb][4] (one `maddubs` group per output).
     l2_c: Vec<i8>,
-    msg_c: Vec<i8>,
     /// `head_w` by pairs of inputs: [input / 2][hidden][2] (one `madd` pair per output).
     head_p: Vec<i16>,
 }
@@ -407,14 +494,14 @@ fn shr_round(x: i64, bits: u32) -> i64 {
 
 impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
-        if bytes.len() < 52 || bytes[..8] != *MAGIC {
-            return Err("not a kairos NNUE file (KNNUE012)".into());
+        if bytes.len() < 56 || bytes[..8] != *MAGIC {
+            return Err("not a kairos NNUE file (KNNUE013)".into());
         }
-        let have: Vec<usize> = bytes[8..52].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize).collect();
+        let have: Vec<usize> = bytes[8..56].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize).collect();
         if have != LAYOUT {
             return Err(format!("layout {:?} differs from the engine's {:?}", have, LAYOUT));
         }
-        let mut at = 52;
+        let mut at = 56;
         let mut take = |n: usize| -> Result<&[u8], String> {
             let r = bytes.get(at..at + n).ok_or("truncated NNUE file")?;
             at += n;
@@ -425,11 +512,10 @@ impl Model {
         let i8s = |b: &[u8]| b.iter().map(|&x| x as i8).collect::<Vec<_>>();
         let ft_w = i16s(take(2 * NB * ACC)?);
         let ft_b = i16s(take(2 * ACC)?);
+        let att_w = i8s(take(NA * ACC)?);
         let l2_w = i8s(take(2 * ACC * EMB)?);
         let l2_b = i32s(take(4 * EMB)?);
-        let msg_w = i8s(take(2 * ACC * MSG)?);
-        let msg_b = i32s(take(4 * MSG)?);
-        let link_w = i8s(take(NL * MSG * EMB)?);
+        let link_w = i8s(take(NL * EMB * EMB)?);
         let link_b = i32s(take(4 * NL * EMB)?);
         let dense_m = i32s(take(4 * ND)?);
         let head_w = i16s(take(2 * BUCKETS * INPUTS * HIDDEN)?);
@@ -457,7 +543,7 @@ impl Model {
                 return Err(format!("accumulator {} can reach {}, past i16", j, bound));
             }
         }
-        Ok(Model { ft_w, ft_b, l2_w, l2_b, msg_w, msg_b, link_w, link_b, link_c: Vec::new(), dense_m, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), msg_c: Vec::new(), head_p: Vec::new() }.with_layouts())
+        Ok(Model { ft_w, ft_b, att_w, l2_w, l2_b, link_w, link_b, link_c: Vec::new(), dense_m, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -466,10 +552,8 @@ impl Model {
             b.extend_from_slice(&(v as u32).to_le_bytes());
         }
         self.ft_w.iter().chain(&self.ft_b).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
-        self.l2_w.iter().for_each(|x| b.push(*x as u8));
+        self.att_w.iter().chain(&self.l2_w).for_each(|x| b.push(*x as u8));
         self.l2_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
-        self.msg_w.iter().for_each(|x| b.push(*x as u8));
-        self.msg_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.link_w.iter().for_each(|x| b.push(*x as u8));
         self.link_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.dense_m.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
@@ -491,11 +575,10 @@ impl Model {
         Model {
             ft_w: (0..NB * ACC).map(|_| r(-24, 24) as i16).collect(),
             ft_b: (0..ACC).map(|_| r(-40, 80) as i16).collect(),
+            att_w: (0..NA * ACC).map(|_| r(-9, 9) as i8).collect(),
             l2_w: (0..2 * ACC * EMB).map(|_| r(-40, 40) as i8).collect(),
             l2_b: (0..EMB).map(|_| r(-2000, 4000)).collect(),
-            msg_w: (0..2 * ACC * MSG).map(|_| r(-40, 40) as i8).collect(),
-            msg_b: (0..MSG).map(|_| r(-2000, 4000)).collect(),
-            link_w: (0..NL * MSG * EMB).map(|_| r(-12, 12) as i8).collect(),
+            link_w: (0..NL * EMB * EMB).map(|_| r(-12, 12) as i8).collect(),
             link_b: (0..NL * EMB).map(|_| r(-900, 900)).collect(),
             link_c: Vec::new(),
             dense_m: (0..ND).map(|_| r(1000, 300000)).collect(),
@@ -505,7 +588,6 @@ impl Model {
             out_b: vec![0; BUCKETS],
             out_q: 1 << 14,
             l2_c: Vec::new(),
-            msg_c: Vec::new(),
             head_p: Vec::new(),
         }
         .with_layouts()
@@ -515,8 +597,7 @@ impl Model {
     fn with_layouts(mut self) -> Model {
         let hd = HIDDEN;
         self.l2_c = by_4_inputs(&self.l2_w, 2 * ACC, EMB);
-        self.msg_c = by_4_inputs(&self.msg_w, 2 * ACC, MSG);
-        self.link_c = by_4_inputs(&self.link_w, MSG, EMB);
+        self.link_c = by_4_inputs(&self.link_w, EMB, EMB);
         self.head_p = vec![0; self.head_w.len()];
         let size = INPUTS * hd;
         for k in 0..BUCKETS {
@@ -560,11 +641,49 @@ impl Model {
             let n = board_features(b, h, v == 1, &mut f);
             self.refresh(&f[..n], &mut acc[v * ACC..(v + 1) * ACC]);
         }
+        self.add_attacks(b, h, acc);
+    }
+
+    /// Adds every attack on `b` to both views' accumulators.
+    fn add_attacks(&self, b: &Board, h: i32, acc: &mut [i16]) {
+        let (on, mut rows) = (Attacks::of(b), Rows::NONE);
+        for sq in marked_pos(on.pieces) {
+            on.push(self, sq, on.reach(sq) & on.pieces, h, &mut rows);
+        }
+        self.attack_rows(&rows, &rows, 0, acc);
+    }
+
+    /// Brings attack row `f`, needed soon, into the cache.
+    #[inline(always)]
+    fn fetch(&self, f: usize) {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: a prefetch reads nothing the program sees, whatever the address.
+        unsafe {
+            use std::arch::x86_64::*;
+            let row = self.att_w.as_ptr().wrapping_add(f * ACC);
+            _mm_prefetch::<_MM_HINT_T0>(row);
+            _mm_prefetch::<_MM_HINT_T0>(row.wrapping_add(64));
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = f;
+    }
+
+    /// Adds the attack rows `new` to both views' accumulators and takes away the first `n` of `old`.
+    fn attack_rows(&self, new: &Rows, old: &Rows, n: usize, acc: &mut [i16]) {
+        let row = |f: u16| self.att_w[f as usize * ACC..][..ACC].iter();
+        for (v, a) in acc.chunks_exact_mut(ACC).enumerate() {
+            for &f in &new.f[v][..new.n] {
+                a.iter_mut().zip(row(f)).for_each(|(a, &w)| *a = a.wrapping_add(w as i16));
+            }
+            for &f in &old.f[v][..n] {
+                a.iter_mut().zip(row(f)).for_each(|(a, &w)| *a = a.wrapping_sub(w as i16));
+            }
+        }
     }
 
     /// `acc`, both views' accumulators of `prev`, turned into those of `b`: the squares whose
     /// contents differ lose their old features and gain the new ones.
-    fn update_board(&self, prev: &Board, b: &Board, h: i32, acc: &mut [i16]) {
+    fn update_board(&self, prev: &Board, b: &Board, h: i32, acc: &mut [i16], [old, new]: &mut [Rows; 2]) {
         let (pa, ba) = (prev.raw_bbs(), b.raw_bbs());
         let changed = pa.iter().zip(&ba).fold(0, |m, (x, y)| m | (x ^ y));
         let mut f = [0u16; 2];
@@ -581,47 +700,64 @@ impl Model {
                 }
             }
         }
+        // The attacks that came or went, or whose attacker or target changed: only those of
+        // pieces that changed, or that reach a changed square (a line opens or closes on one).
+        let (was, now) = (Attacks::of(prev), Attacks::of(b));
+        (old.n, new.n) = (0, 0);
+        for sq in marked_pos(was.pieces & changed) {
+            was.push(self, sq, was.reach(sq) & was.pieces, h, old);
+        }
+        for sq in marked_pos(now.pieces & changed) {
+            now.push(self, sq, now.reach(sq) & now.pieces, h, new);
+        }
+        // (Of the others, kings, knights and pawns by the changed squares they attack.)
+        let mut near = 0;
+        for sq in marked_pos(changed) {
+            near |= king_attack(sq) | knight_attack(sq);
+        }
+        let sliders = now.kinds[1] | now.kinds[2] | now.kinds[4];
+        for sq in marked_pos(now.pieces & !changed & (sliders | near)) {
+            let reach = now.reach(sq);
+            if reach & changed != 0 {
+                let (was_on, now_on) = (was.reach(sq) & was.pieces, reach & now.pieces);
+                let kept = was_on & now_on & !changed;
+                was.push(self, sq, was_on & !kept, h, old);
+                now.push(self, sq, now_on & !kept, h, new);
+            }
+        }
+        self.attack_rows(new, old, old.n, acc);
     }
 
-    /// One of a board's two outputs (weights `w` as `l2_c`, bias `b`) for side to move `stm`,
-    /// before the clamp, from its accumulators `acc` (both views, white's first).
-    fn board_layer(&self, acc: &[i16], stm: bool, w: &[i8], b: &[i32]) -> [i32; EMB] {
+    /// The embedding of a board for side to move `stm`, before the clamp, from its accumulators
+    /// `acc` (both views, white's first).
+    fn embed(&self, acc: &[i16], stm: bool, out: &mut [i16]) {
         let (own, other) = if stm { (&acc[ACC..2 * ACC], &acc[..ACC]) } else { (&acc[..ACC], &acc[ACC..2 * ACC]) };
         let mut a = [0u8; 2 * ACC];
         for (x, &v) in a[..ACC].iter_mut().zip(own) {
             *x = v.clamp(0, ONE as i16) as u8;
         }
-        for (x, &v) in a[ACC..2 * ACC].iter_mut().zip(other) {
+        for (x, &v) in a[ACC..].iter_mut().zip(other) {
             *x = v.clamp(0, ONE as i16) as u8;
         }
         let mut sum = [0i32; EMB];
-        sum[..b.len()].copy_from_slice(b);
-        kernels::chunks4(&a[..2 * ACC], w, &mut sum[..b.len()]);
-        sum.iter_mut().for_each(|x| *x >>= SHIFT);
-        sum
-    }
-
-    /// The board's embedding, before the clamp.
-    fn embed(&self, acc: &[i16], stm: bool, out: &mut [i16]) {
-        for (o, x) in out.iter_mut().zip(self.board_layer(acc, stm, &self.l2_c, &self.l2_b)) {
-            *o = x.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        sum.copy_from_slice(&self.l2_b);
+        kernels::chunks4(&a, &self.l2_c, &mut sum);
+        for (o, x) in out.iter_mut().zip(sum) {
+            *o = (x >> SHIFT).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         }
     }
 
-    /// The board's message.
-    fn message(&self, acc: &[i16], stm: bool, out: &mut [u8]) {
-        for (o, x) in out.iter_mut().zip(self.board_layer(acc, stm, &self.msg_c, &self.msg_b)) {
-            *o = x.clamp(0, ONE) as u8;
-        }
-    }
-
-    /// Adds what message `msg` tells a latest board linked to its board by `kind` (at the
-    /// embedding's scale << `SHIFT`).
+    /// Adds what the board with embedding `row` tells a latest board linked to it by `kind` (at
+    /// the embedding's scale << `SHIFT`).
     #[inline]
-    fn tell(&self, msg: &[u8], kind: usize, sum: &mut [i32]) {
-        let size = MSG * EMB;
+    fn tell(&self, row: &[i16], kind: usize, sum: &mut [i32]) {
+        let mut a = [0u8; EMB];
+        for (o, &x) in a.iter_mut().zip(row) {
+            *o = x.clamp(0, ONE as i16) as u8;
+        }
+        let size = EMB * EMB;
         add(sum, &self.link_b[kind * EMB..(kind + 1) * EMB]);
-        kernels::chunks4(msg, &self.link_c[kind * size..(kind + 1) * size], sum);
+        kernels::chunks4(&a, &self.link_c[kind * size..(kind + 1) * size], sum);
     }
 
     /// The score from the pooled embeddings `pooled` (per role), the role counts and the dense
@@ -637,10 +773,10 @@ impl Model {
         for (r, &n) in counts.iter().enumerate() {
             x[base + r] = (n * ONE).min(i16::MAX as i32) as i16;
         }
-        for (i, &v) in d.iter().enumerate() {
-            if v != 0 {
-                x[base + ROLES + i] = shr_round(v as i64 * self.dense_m[i] as i64, FIX).clamp(-32767, 32767) as i16;
-            }
+        // (d * m + half) >> FIX in 32 bits: with m = hi << FIX | lo, d * hi leaves the shift whole.
+        for ((o, &v), &m) in x[base + ROLES..].iter_mut().zip(d).zip(&self.dense_m) {
+            let v = v as i32;
+            *o = (v * (m >> FIX) + ((v * (m & 0xffff) + (1 << (FIX - 1))) >> FIX)).clamp(-32767, 32767) as i16;
         }
         let k = if BUCKETS == 1 { 0 } else { bucket(d) };
         let (hd, size) = (HIDDEN, x.len() * HIDDEN);
@@ -691,7 +827,7 @@ impl Model {
                 // (Copied now: a later board may take the slot over.)
                 add_row(&mut work[k * 3 * e..][..e], cache.row(i, stm));
                 for d in 1..lines.min(3) {
-                    self.tell(cache.message(self, i, stm), d * 5, &mut work[(k * 3 + d) * e..][..e]);
+                    self.tell(cache.row(i, stm), d * 5, &mut work[(k * 3 + d) * e..][..e]);
                 }
             }
             for k in 0..active {
@@ -740,24 +876,23 @@ impl Model {
     /// The evaluation from exported features (`ktools nnuedata`): each latest board's role and
     /// features from the side to move's view and the other's, and the dense inputs. `at`: each
     /// board as `linked` gives it.
-    pub fn evaluate_features(&self, boards: &[(u8, &[u16], &[u16])], at: &[Option<(usize, usize)>], d: &[i16; ND]) -> i32 {
+    pub fn evaluate_features(&self, h: i32, boards: &[(u8, &[u16], &[u16])], at: &[Option<(usize, usize)>], d: &[i16; ND]) -> i32 {
         let mut pooled = vec![0i32; ROLES * EMB];
         let mut counts = [0i32; ROLES];
         let mut acc = vec![0i16; 2 * ACC];
         let mut row = vec![0i16; EMB];
         let mut told = vec![vec![0i32; EMB]; boards.len()];
-        let mut msg = vec![0u8; MSG];
         for (i, &(_, own, other)) in boards.iter().enumerate() {
             // As stored for a white side to move: its view first.
             self.refresh(own, &mut acc[..ACC]);
             self.refresh(other, &mut acc[ACC..]);
+            self.add_attacks(&board_of(own), h, &mut acc);
             self.embed(&acc, false, &mut row);
             add_row(&mut told[i], &row);
-            self.message(&acc, false, &mut msg);
             let Some((k, back)) = at[i] else { continue };
             for (j, to) in at.iter().enumerate() {
                 if let Some((q, 0)) = *to && j != i {
-                    self.tell(&msg, q.abs_diff(k).min(2) * 5 + back, &mut told[j]);
+                    self.tell(&row, q.abs_diff(k).min(2) * 5 + back, &mut told[j]);
                 }
             }
         }
@@ -775,13 +910,10 @@ impl Model {
 pub struct Cache {
     /// Per slot, together so a hit reads one stretch of memory: a word with the board height
     /// (low half) and flags (bit 32: in use; bits 33, 34: embedding for white, black to move
-    /// computed; bits 35, 36: message), and the board's `raw_bbs`.
+    /// computed), and the board's `raw_bbs`.
     slots: Vec<u64>,
     /// Per slot, the embedding (before the clamp) for white and for black to move.
     rows: Vec<i16>,
-    /// The same for the message, computed when a linked board first reads it (a leaf's own
-    /// board, alone on its timeline, never needs one).
-    msgs: Vec<u8>,
     /// The up to `PAST_BACK` boards before a timeline's last one, taken together (positions of a
     /// branch share them). `pools`: 2 rows of `emb` per entry, the pooled embeddings of the near
     /// and of the far ones. `told`: 3 rows, what they tell linked boards 0, 1 and 2 or more
@@ -791,6 +923,8 @@ pub struct Cache {
     told: Vec<i32>,
     tags: Vec<u64>,
     accs: Vec<i16>,
+    /// Scratch for `Model::update_board`.
+    rows_scratch: Box<[Rows; 2]>,
     /// Scratch for the linked timelines' rows.
     work: Vec<i32>,
 }
@@ -803,7 +937,7 @@ impl Cache {
     const USED: u64 = 1 << 32;
 
     pub fn new() -> Cache {
-        Cache { slots: Vec::new(), rows: Vec::new(), msgs: Vec::new(), pools: Vec::new(), told: Vec::new(), tags: Vec::new(), accs: Vec::new(), work: Vec::new() }
+        Cache { slots: Vec::new(), rows: Vec::new(), pools: Vec::new(), told: Vec::new(), tags: Vec::new(), accs: Vec::new(), rows_scratch: Box::new([Rows::NONE; 2]), work: Vec::new() }
     }
 
     /// Forget every entry (another model, or a new one).
@@ -837,18 +971,6 @@ impl Cache {
         &self.rows[(2 * i + stm as usize) * EMB..][..EMB]
     }
 
-    /// The message of the board in slot `i` for side to move `stm`.
-    #[inline]
-    fn message(&mut self, m: &Model, i: usize, stm: bool) -> &[u8] {
-        let msg = &mut self.msgs[(2 * i + stm as usize) * MSG..][..MSG];
-        let bit = 1u64 << (35 + stm as u32);
-        if self.slots[i * Self::STRIDE] & bit == 0 {
-            m.message(&self.accs[i * 2 * ACC..(i + 1) * 2 * ACC], stm, msg);
-            self.slots[i * Self::STRIDE] |= bit;
-        }
-        msg
-    }
-
     /// The `pools` and `told` rows of timeline `l`'s past, and how many boards they hold. `links`: how
     /// many of the rows for linked boards (0, 1, 2 or more timelines away) are needed.
     fn history(&mut self, m: &Model, s: &State, l: i32, h: i32, stm: bool, links: usize) -> ((&[i16], &[i32]), usize) {
@@ -867,7 +989,7 @@ impl Cache {
                 let j = self.board(m, s, s.board(l, t, c), (l, t, c), h, stm);
                 pool(&mut pools[(back > 2) as usize * e..][..e], self.row(j, stm));
                 for d in 0..links {
-                    m.tell(self.message(m, j, stm), d * 5 + back, &mut told[d * e..(d + 1) * e]);
+                    m.tell(self.row(j, stm), d * 5 + back, &mut told[d * e..(d + 1) * e]);
                 }
             }
             for (o, &x) in self.pools[i * 2 * e..(i + 1) * 2 * e].iter_mut().zip(&pools) {
@@ -886,7 +1008,6 @@ impl Cache {
         if self.slots.is_empty() {
             self.slots = vec![0; n * Self::STRIDE];
             self.rows = vec![0; n * 2 * EMB];
-            self.msgs = vec![0; n * 2 * MSG];
             self.pools = vec![0; (2 * EMB) << Self::PAST_BITS];
             self.told = vec![0; (3 * EMB) << Self::PAST_BITS];
             self.tags = vec![0; 1 << Self::PAST_BITS];
@@ -915,7 +1036,7 @@ impl Cache {
                 match from {
                     Some((p, j)) => {
                         acc.copy_from_slice(&self.accs[j * 2 * ACC..(j + 1) * 2 * ACC]);
-                        m.update_board(p, b, h, acc);
+                        m.update_board(p, b, h, acc, &mut self.rows_scratch);
                     }
                     None => m.refresh_board(b, h, acc),
                 }
@@ -1089,20 +1210,23 @@ mod kernels {
             use std::arch::x86_64::*;
             let h = sum.len();
             let mut acc = [_mm256_setzero_si256(); N];
-            // The non-zero pairs first, without branching on each, then only those in order.
-            let mut nz = [0u16; super::INPUTS / 2];
-            let mut n = 0;
-            for (p, v) in x.chunks_exact(2).enumerate() {
-                *nz.get_unchecked_mut(n) = p as u16;
-                n += (v[0] | v[1] != 0) as usize;
-            }
-            for &p in &nz[..n] {
-                let p = p as usize;
-                let both = (x.as_ptr().add(2 * p) as *const u32).read_unaligned();
-                let xv = _mm256_set1_epi32(both as i32);
-                let g = w.as_ptr().add(p * h * 2) as *const __m256i;
-                for k in 0..N {
-                    acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(xv, _mm256_loadu_si256(g.add(k))));
+            // The non-zero pairs, found 8 at a time.
+            let pairs = x.len() / 2;
+            for b in (0..pairs).step_by(8) {
+                let mut nz = if b + 8 <= pairs {
+                    let v = _mm256_loadu_si256(x.as_ptr().add(2 * b) as *const __m256i);
+                    !_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, _mm256_setzero_si256()))) as u32 & 0xff
+                } else {
+                    (1 << (pairs - b)) - 1
+                };
+                while nz != 0 {
+                    let p = b + nz.trailing_zeros() as usize;
+                    nz &= nz - 1;
+                    let xv = _mm256_set1_epi32((x.as_ptr().add(2 * p) as *const i32).read_unaligned());
+                    let g = w.as_ptr().add(p * h * 2) as *const __m256i;
+                    for k in 0..N {
+                        acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(xv, _mm256_loadu_si256(g.add(k))));
+                    }
                 }
             }
             for k in 0..N {
@@ -1256,7 +1380,7 @@ mod tests {
             .collect();
         let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
         let at: Vec<_> = boards(s).map(|bi| linked(s, &bi)).collect();
-        m.evaluate_features(&refs, &at, &dense(sd, s))
+        m.evaluate_features(h, &refs, &at, &dense(sd, s))
     }
 
     #[test]

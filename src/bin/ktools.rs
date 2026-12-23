@@ -3155,7 +3155,7 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
             feats.push(((rh & 0xff) as u8, own, other));
         }
         let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
-        writeln!(out, "{}", m.evaluate_features(&refs, &at, &d)).unwrap();
+        writeln!(out, "{}", m.evaluate_features((u(&brd, 16 * first + 4, 2) >> 8) as i32, &refs, &at, &d)).unwrap();
     }
 }
 
