@@ -7,8 +7,10 @@
 02329e592f64478b play 1 (0T18)e4e5 ; (0T18)Qe5 | was play 10 | weight 10 -> 1 (loss 92 cp)
 02bc0b0cfd4e9522 know 0 (0T12)f4d6 ; (0T12)Bxd6 | was play 10 | demoted (re-scout 2026-10-23): loses 186 cp (+-11) against the best move
 02f6e89fd5aeccfc know 0 (0T19)e2h5 ; (0T19)Qh5 | was play 10 | demoted (re-scout 2026-10-23): loses 153 cp (+-43) against the best move
+03a33ffa210ce291 play 2 (0T18)h3g4 ; (0T18)hxg4 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 43 cp)
 0546f306f5cdb500 play 1 (0T10)g5e6 ; (0T10)Nxe6+ | was play 10 | weight 10 -> 1 (loss 1113 cp)
 0553939a6af15689 play 2 (0T22)c4e5 ; (0T22)Ne5+ | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 43 cp)
+05f35bb53ab9d21c play 2 (0T3)c7c5 ; (0T3)c5 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 42 cp)
 05ff327cee0ded56 play 1 (0T13)e3f4 ; (0T13)exf4 | was play 10 | weight 10 -> 1 (loss 98 cp)
 06807705336d9e25 play 2 (0T18)h1g1 ; (0T18)Rg1 | was play 10 | weight 10 -> 2 (loss 43 cp)
 068320e2950208e7 know 0 (0T22)d6e6 ; (0T22)Rxe6 | was play 10 | demoted: loses 165 cp (+-43) against the best move
@@ -19,7 +21,7 @@
 084df245471d5a16 play 1 (0T12)b1d2 ; (0T12)Nd2 | was play 10 | weight 10 -> 1 (loss 88 cp)
 087e1dbe12d73b41 play 2 (0T15)f3e5 ; (0T15)Nxe5 | was play 10 | weight 10 -> 2 (loss 47 cp)
 08ac351b639a07bb know 0 (0T14)d2f3 ; (0T14)Nf3 | was play 10 | demoted: loses 164 cp (+-34) against the best move
-08ca4222d4df667d play 1 (0T13)e4e5 ; (0T13)Qe5 | was play 3 | weight 3 -> 1 (re-scout 2026-10-23, loss 60 cp)
+08ca4222d4df667d know 0 (0T13)e4e5 ; (0T13)Qe5 | was play 3 | demoted (re-check 2026-12-24): loses 162 cp against (0T13)g5f7
 08f77e3b234154ad play 1 (0T19)e4d6 ; (0T19)Nd6+ | was play 10 | weight 10 -> 1 (loss 1074 cp)
 094ac4d56cecf69c play 2 (0T10)g5f7 ; (0T10)Nxf7 | was play 3 | weight 3 -> 2 (re-scout 2026-10-23, loss 45 cp)
 0976a576e0e91a94 play 3 (0T14)f5e6 ; (0T14)fxe6+ | was play 10 | weight 10 -> 3 (loss 36 cp)
@@ -34,7 +36,7 @@
 0e6d4a20639e96cd play 1 (0T14)h8g6 ; (0T14)Ng6 | was play 10 | weight 10 -> 1 (loss 81 cp)
 0fd8bb459dd8eed0 play 2 (0T20)e1e2 ; (0T20)Re2 | was play 10 | weight 10 -> 2 (loss 41 cp)
 0fe9a04f4d38a27d play 1 (0T15)g4e6 ; (0T15)Qxe6 | was play 10 | weight 10 -> 1 (loss 132 cp)
-10acea674a9d62de play 1 (1T10)e6c8 ; (1T10)Qc8+ | was play 10 | weight 10 -> 1 (loss 78 cp)
+10acea674a9d62de know 0 (1T10)e6c8 ; (1T10)Qc8+ | was play 10 | demoted (re-check 2026-12-24): loses 70 cp against (1T10)e6e7
 11528a4ebe67d37a play 1 (0T18)e4c5 ; (0T18)Nxc5+ | was play 10 | weight 10 -> 1 (loss 78 cp)
 11b0379880dfdd06 know 0 (0T14)d1d3 ; (0T14)Qd3 | was play 10 | demoted: loses 72 cp (+-9) against the best move
 120d772443566e6b play 2 (0T14)e2e4 ; (0T14)Qxe4 | was play 10 | weight 10 -> 2 (loss 52 cp)
@@ -42,6 +44,7 @@
 123fc9c72f613ae0 know 0 (0T7)d1a4 ; (0T7)Qa4 | was play 10 | demoted (re-scout 2026-10-23): loses 146 cp (+-18) against the best move
 12f2bc21dea07267 play 1 (0T15)f3e5 ; (0T15)Ne5 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 55 cp)
 12f9f560f37299e0 know 0 (0T3)d8a5 ; (0T3)Qa5+ | was play 10 | demoted on review (re-scout 2026-10-23): loses 90 cp (+-9) against the best move (0T3)e7e5
+12f9f560f37299e0 play 3 (0T3)e7e6 ; (0T3)e6 | was play 5 | weight 5 -> 3 (re-check 2026-12-24, loss 38 cp)
 1400b12052083a3b play 1 (0T12)d2c4 ; (0T12)Nc4 | was play 10 | weight 10 -> 1 (loss 55 cp)
 1424318ba854950c play 1 (0T13)e2f3 ; (0T13)Qf3 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 54 cp)
 15a4f395ce77d16e know 0 (0T16)d3h3 ; (0T16)Qh3 | was play 10 | demoted (re-scout 2026-10-23): loses 263 cp (+-100) against the best move
@@ -49,14 +52,16 @@
 15c687f32ac1a26a play 1 (0T20)c4e5 ; (0T20)Ne5+ | was play 10 | weight 10 -> 1 (loss 61 cp)
 16a90875e195507c play 2 (0T17)d2e4 ; (0T17)Nxe4 | was play 10 | weight 10 -> 2 (loss 46 cp)
 17765ccefd51b65b know 0 (0T13)h1f1 ; (0T13)Rf1 | was play 10 | demoted: loses 71 cp (+-18) against the best move
+17a0b4aa57f24d0d play 3 (0T4)c2c4 ; (0T4)c4 | was play 5 | weight 5 -> 3 (re-check 2026-12-24, loss 38 cp)
 17e66661f7d08577 know 0 (0T18)b5b7 ; (0T18)Qxb7 | was play 10 | demoted: loses 1308 cp (+-43) against the best move
-1816c6112243c6fd play 3 (0T19)c5e4 ; (0T19)Ne4 | was play 10 | weight 10 -> 3 (loss 36 cp)
+1816c6112243c6fd know 0 (0T19)c5e4 ; (0T19)Ne4 | was play 10 | demoted (re-check 2026-12-24): loses 103 cp against (0T19)a1e1
 19183294a05c8224 know 0 (0T5)f6e7 ; (0T5)Bxe7+ | was play 10 | demoted (re-scout 2026-10-23): loses 71 cp (+-18) against the best move
 19319d1814f0b5ad know 0 (0T12)e2e1 ; (0T12)Qe1 | was play 10 | demoted: loses 62 cp (+-11) against the best move
 193ae6c3b821b762 know 0 (0T19)f1e1 ; (0T19)Rfe1 | was play 10 | demoted: loses 135 cp (+-80) against the best move
 196b8e791d2a84b4 know 0 (0T22)d2e3 ; (0T22)Kxe3 | was play 10 | demoted: loses 90 cp (+-34) against the best move
 1ad27f53f9c4c432 play 2 (0T12)d3e2 ; (0T12)Qe2 | was play 10 | weight 10 -> 2 (loss 51 cp)
 1af03b9ffd460212 play 1 (0T13)f2e3 ; (0T13)fxe3 | was play 10 | weight 10 -> 1 (loss 1073 cp)
+1bba1ab833cb0099 know 0 (0T3)f8d6 ; (0T3)Bd6 | was play 5 | demoted (re-check 2026-12-24): loses 166 cp against (0T3)f6g4
 1d06da8fb6bc33be play 1 (0T13)f6g5 ; (0T13)Bg5 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 83 cp)
 1d5dc767b9330199 know 0 (0T16)g5e4 ; (0T16)Nge4 | was play 10 | demoted (re-scout 2026-10-23): loses 72 cp (+-9) against the best move
 1d5dc767b9330199 know 0 (0T16)g5h7 ; (0T16)Nh7 | was play 3 | demoted (re-scout 2026-10-23): loses 84 cp (+-9) against the best move
@@ -73,47 +78,59 @@
 21cbaa64b32f5073 play 2 (0T10)b1d2 ; (0T10)Nd2 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 45 cp)
 2219b5d00b22a673 play 2 (0T19)c3b4 ; (0T19)cxb4 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 45 cp)
 22213dd57ba73ab6 play 2 (0T7)a2a3 ; (0T7)a3 | was play 10 | weight 10 -> 2 (loss 50 cp)
-2264b6ba07c9c20f play 1 (0T14)g5e4 ; (0T14)Ne4 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 60 cp)
+2264b6ba07c9c20f know 0 (0T14)g5e4 ; (0T14)Ne4 | was play 10 | demoted (re-check 2026-12-24): loses 179 cp against (0T14)f4f5
 22c38718122a82bb know 0 (0T13)e2(0T9)e6 ; (0T13)Q>>xe6+~ (>L1) | was play 10 | demoted: loses 334 cp (+-100) against the best move
-22e9bbc2a8ab7ccd play 2 (0T16)c4e3 ; (0T16)Nxe3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 47 cp)
+22e9bbc2a8ab7ccd know 0 (0T16)c4e3 ; (0T16)Nxe3 | was play 10 | demoted (re-check 2026-12-24): loses 127 cp against (0T16)f2e3
 233795d02bbb2c2a know 0 (0T20)c5e4 ; (0T20)Ne4 | was play 10 | demoted: loses 212 cp (+-43) against the best move
 233795d02bbb2c2a know 0 (0T20)f1f2 ; (0T20)Rxf2 | was play 10 | demoted (re-scout 2026-10-23): loses 88 cp (+-18) against the best move
 237094bd18deb1c1 know 0 (0T13)e4g5 ; (0T13)Nxg5 | was play 10 | demoted: loses 474 cp (+-34) against the best move
 2440a75d42412db7 play 2 (0T22)c5e4 ; (0T22)Ne4 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 50 cp)
 24b474697f15f954 play 1 (0T15)g1g4 ; (0T15)Qxg4 | was play 10 | weight 10 -> 1 (loss 53 cp)
 26469701e1bd1e42 play 3 (0T17)a1e1 ; (0T17)Rae1 | was play 10 | weight 10 -> 3 (loss 39 cp)
-272ed4173739ec28 play 1 (0T13)e1d1 ; (0T13)Kd1 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 87 cp)
+272ed4173739ec28 know 0 (0T13)e1d1 ; (0T13)Kd1 | was play 10 | demoted (re-check 2026-12-24): loses 89 cp against (0T13)b1d2
+27a6fe66d5bcd03a play 2 (0T4)b7b5 ; (0T4)b5 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 41 cp)
 286727084fecb11a play 2 (0T14)d2f3 ; (0T14)Nf3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 46 cp)
 2aeff47ebc9ed07c play 2 (0T15)f4f5 ; (0T15)f5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 52 cp)
 2b9806c2de66cea2 know 0 (0T15)d2e4 ; (0T15)Nde4 | was play 10 | demoted: loses 92 cp (+-18) against the best move
 2bd4f7048c5afc08 know 0 (0T14)d2c4 ; (0T14)Nc4 | was play 10 | demoted: loses 85 cp (+-11) against the best move
+2bec2d4fc829053a play 3 (0T13)f3e2 ; (0T13)Qe2 | was play 10 | weight 10 -> 3 (re-check 2026-12-24, loss 37 cp)
 2c5147cddb381fc6 know 0 (0T14)h2h4 ; (0T14)h4 | was play 10 | demoted: loses 122 cp (+-18) against the best move
 2cbf7ab1ad96efd2 know 0 (0T13)g4g5 ; (0T13)g5 | was play 10 | demoted: loses 81 cp (+-11) against the best move
 2d587906c1366ff5 play 2 (0T15)e4d5 ; (0T15)exd5 | was play 10 | weight 10 -> 2 (loss 40 cp)
+2d6119e4cb7ba347 play 3 (0T11)d3f1 ; (0T11)Qf1 | was play 10 | weight 10 -> 3 (re-check 2026-12-24, loss 38 cp)
+2dded8c4613b0857 play 2 (0T21)e4d6 ; (0T21)Nd6 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 42 cp)
 2eab7f14beafc96e play 3 (0T18)e4f4 ; (0T18)Qf4 | was play 10 | weight 10 -> 3 (loss 36 cp)
 2f8a02e7370daa4e know 0 (0T13)g4g5 ; (0T13)g5 | was play 3 | demoted: loses 126 cp (+-9) against the best move
 307f76e8d7a3c43d play 1 (0T16)e4d6 ; (0T16)Nd6+ | was play 10 | weight 10 -> 1 (loss 57 cp)
 30d509398e5b6c97 know 0 (0T12)g2g3 ; (0T12)g3 | was play 10 | demoted (re-scout 2026-10-23): loses 91 cp (+-11) against the best move
-3184356b2c289939 play 2 (0T14)g5f6 ; (0T14)gxf6 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 51 cp)
+313d6b427c2e969a know 0 (1T2)f7e8 ; (1T2)Ke8 | was play 10 | demoted (re-check 2026-12-24): loses 288 cp against (1T2)g8f6
+3184356b2c289939 know 0 (0T14)g5f6 ; (0T14)gxf6 | was play 10 | demoted (re-check 2026-12-24): loses 184 cp against (0T14)d3d1
 327c9909e473e906 play 1 (0T16)e4d6 ; (0T16)Nd6+ | was play 10 | weight 2 -> 1 (re-scout 2026-10-23, loss 1184 cp)
-32c62278ae7f20dc play 1 (1T11)g5e6 ; (1T11)Ne6+ | was play 10 | weight 10 -> 1 (loss 113 cp)
+32c62278ae7f20dc know 0 (1T11)g5e6 ; (1T11)Ne6+ | was play 10 | demoted (re-check 2026-12-24): loses 110 cp against (1T11)c8d8
 3326506f0f059321 play 1 (0T14)g6e5 ; (0T14)Nxe5 | was play 10 | weight 3 -> 1 (re-scout 2026-10-23, loss 59 cp)
-3539d3942bc67845 play 3 (0T14)d4c5 ; (0T14)dxc5 | was play 10 | weight 10 -> 3 (loss 36 cp)
+337b14392c9cf159 play 2 (0T13)g6f4 ; (0T13)Nf4 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 42 cp)
+3539d3942bc67845 know 0 (0T14)d4c5 ; (0T14)dxc5 | was play 10 | demoted (re-check 2026-12-24): loses 157 cp against (0T14)f1(0T9)f6
 3624b6958ec893e9 play 1 (0T13)g4g5 ; (0T13)g5 | was play 10 | weight 10 -> 1 (loss 55 cp)
 37335f2116555da9 know 0 (0T20)c5e4 ; (0T20)Ne4 | was play 10 | demoted (re-scout 2026-10-23): loses 75 cp (+-18) against the best move
 37d995604fb4885a play 1 (0T24)e6e7 ; (0T24)Re7+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 58 cp)
 384668e4bcbe54c0 know 0 (0T18)e1g1 ; (0T18)O-O | was play 10 | demoted: loses 157 cp (+-34) against the best move
+38526ed31cbe93f5 know 0 (0T19)f1e2 ; (0T19)Qe2 | was play 10 | demoted (re-check 2026-12-24): loses 126 cp against (0T19)b1d2
+38667463a66ddd90 play 2 (0T16)e6d7 ; (0T16)exd7+ | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 45 cp)
+3a547bcde26c10a9 know 0 (0T5)f3g5 ; (0T5)Ng5 | was play 10 | demoted (re-check 2026-12-24): loses 108 cp against (0T5)b2f6
 3a77bce53f7b01ed know 0 (0T13)e4c5 ; (0T13)Nc5 | was play 10 | demoted: loses 96 cp (+-43) against the best move
 3b4158c80a32d19e know 0 (0T15)d2e4 ; (0T15)Ne4 | was play 10 | demoted: loses 202 cp (+-11) against the best move
 3c1726b57d10c898 play 3 (0T14)d3f5 ; (0T14)Qf5 | was play 10 | weight 10 -> 3 (re-scout 2026-10-23, loss 39 cp)
 3c38397537cbc562 play 1 (0T21)e1d2 ; (0T21)Kxd2 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 66 cp)
-3c451142e043afb2 play 2 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 43 cp)
+3c451142e043afb2 know 0 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | demoted (re-check 2026-12-24): loses 142 cp against (0T13)b1a3
 3cf452a2f377a541 play 1 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 68 cp)
 3d187a2d8d7bfa79 know 0 (0T14)e3e5 ; (0T14)Qxe5 | was play 10 | demoted: loses 164 cp (+-18) against the best move
 3d5215b54aa01d74 know 0 (0T14)f4f5 ; (0T14)f5 | was play 3 | demoted: loses 88 cp (+-18) against the best move
+3d5215b54aa01d74 know 0 (0T14)g5f3 ; (0T14)Nf3 | was play 10 | demoted (re-check 2026-12-24): loses 74 cp against (0T14)g5e6
 3ec3bc16f6b7a58d play 1 (0T15)e2d3 ; (0T15)Qd3 | was play 10 | weight 10 -> 1 (loss 64 cp)
 3fd3addd28d97a20 play 3 (0T16)f3e5 ; (0T16)Ne5 | was play 10 | weight 10 -> 3 (re-scout 2026-10-23, loss 36 cp)
 3fe22e9759eb71b7 play 2 (0T15)b1c3 ; (0T15)Nxc3 | was play 10 | weight 10 -> 2 (loss 44 cp)
+40034e40502d4967 know 0 (0T19)h5g4 ; (0T19)Qg4 | was play 10 | demoted (re-check 2026-12-24): loses 76 cp against (0T19)a1b1
+4025262686e7f5c6 play 2 (0T11)d3c2 ; (0T11)Qc2 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 46 cp)
 408a5fe206bbb1ca play 1 (1T10)e6c8 ; (1T10)Qc8+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 124 cp)
 40dac296759feb4b play 1 (0T14)f1h3 ; (0T14)Qh3 | was play 10 | weight 10 -> 1 (loss 58 cp)
 41e21fa14876005e play 1 (0T18)g5e6 ; (0T18)Ne6+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 80 cp)
@@ -123,7 +140,7 @@
 431802aab4609767 know 0 (0T18)f1f8 ; (0T18)Rxf8+ | was play 10 | demoted (re-scout 2026-10-23): loses 90 cp (+-34) against the best move
 436fbb9eff8a5b28 play 1 (0T21)f1f7 ; (0T21)Rf7+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 1115 cp)
 439167c3788343e1 know 0 (0T14)e5e2 ; (0T14)Qe2 | was play 10 | demoted: loses 160 cp (+-34) against the best move
-43b34b89db90bbe5 play 2 (0T6)d4b5 ; (0T6)Nxb5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 43 cp)
+43b34b89db90bbe5 know 0 (0T6)d4b5 ; (0T6)Nxb5 | was play 10 | demoted (re-check 2026-12-24): loses 105 cp against (0T6)c8b7
 45c8fdf7ec4c021e play 2 (0T15)d4e5 ; (0T15)dxe5 | was play 10 | weight 10 -> 2 (loss 45 cp)
 46353844328bc944 play 1 (1T12)e2h5 ; (1T12)Qh5+ | was play 10 | weight 10 -> 1 (loss 1083 cp)
 46c6a69eea854290 know 0 (0T18)e4e3 ; (0T18)Qe3 | was play 10 | demoted: loses 121 cp (+-18) against the best move
@@ -139,48 +156,58 @@
 4a75fea51b3752fd play 2 (0T18)e4c5 ; (0T18)Nc5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 40 cp)
 4a82cd5eadb7fc7a know 0 (0T15)g5f7 ; (0T15)Nxf7+ | was play 10 | demoted: loses 97 cp (+-18) against the best move
 4a9b62f475c2466a know 0 (0T15)g5e6 ; (0T15)Nxe6+ | was play 10 | demoted: loses 263 cp (+-43) against the best move
+4ab19c9da90c4bfa know 0 (0T3)c2c3 ; (0T3)c3 | was play 5 | demoted (re-check 2026-12-24): loses 64 cp against (0T3)d4f3
 4b712face7c331e2 play 2 (0T16)e5c6 ; (0T16)Nxc6+ | was play 10 | weight 10 -> 2 (loss 50 cp)
 4b78c922bc164e93 know 0 (0T5)e7e6 ; (0T5)e6 | was play 10 | demoted (re-scout 2026-10-23): loses 80 cp (+-11) against the best move
 4c601689253a114e play 1 (0T13)c2e2 ; (0T13)Qe2 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 74 cp)
-4ce9f60b3c3522d9 play 1 (0T14)d5e6 ; (0T14)dxe6 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 63 cp)
+4ce9f60b3c3522d9 know 0 (0T14)d5e6 ; (0T14)dxe6 | was play 10 | demoted (re-check 2026-12-24): loses 110 cp against (0T14)d2c4
 4defbe758d0598fe play 2 (0T22)e1e8 ; (0T22)Rxe8+ | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 40 cp)
+4e2fb5a24da626ee know 0 (0T18)a5c4 ; (0T18)Nc4 | was play 10 | demoted (re-check 2026-12-24): loses 71 cp against (0T18)e1g1
 4ea8b50d790c8c15 play 2 (0T14)d1f3 ; (0T14)Qf3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 44 cp)
 4eefdcc9cf3bdefb play 1 (0T16)d2e4 ; (0T16)Ne4 | was play 10 | weight 10 -> 1 (loss 54 cp)
+4f06207936d46c85 play 2 (0T16)e1e6 ; (0T16)Rxe6 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 44 cp)
 4f83014b96c91e55 know 0 (0T14)g5e6 ; (0T14)Nxe6+ | was play 10 | demoted: loses 143 cp (+-43) against the best move
 50d2f286b3cd12ec play 2 (0T18)h2h3 ; (0T18)h3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 51 cp)
 513f2e9d3582ab85 know 0 (0T12)d3c2 ; (0T12)Qc2 | was play 10 | demoted: loses 93 cp (+-18) against the best move
 51f97ecc7a45e0a5 play 1 (1T12)h7h8 ; (1T12)Qxh8+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 1130 cp)
+520249f9d9725245 play 3 (0T5)c6b4 ; (0T5)Nb4 | was play 10 | weight 10 -> 3 (re-check 2026-12-24, loss 38 cp)
 537d32401641eedc know 0 (0T15)g5e6 ; (0T15)Ne6+ | was play 10 | demoted: loses 188 cp (+-43) against the best move
 538f147f678a6132 know 0 (0T13)g5f3 ; (0T13)Nf3 | was play 10 | demoted (re-scout 2026-10-23): loses 82 cp (+-18) against the best move
 53ee410007e5713b know 0 (0T21)e5c4 ; (0T21)Nc4 | was play 10 | demoted (re-scout 2026-10-23): loses 156 cp (+-80) against the best move
 53efc97345277656 know 0 (0T13)g4g5 ; (0T13)g5 | was play 10 | demoted: loses 132 cp (+-80) against the best move
 54359088df915808 know 0 (0T20)c5e4 ; (0T20)Ne4 | was play 10 | demoted (re-scout 2026-10-23): loses 92 cp (+-34) against the best move
 547478144eab40f2 play 1 (0T15)f5c2 ; (0T15)Qc2 | was play 10 | weight 10 -> 1 (loss 82 cp)
-54ac50e16df94503 play 2 (0T16)e4f5 ; (0T16)Qxf5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 45 cp)
+54ac50e16df94503 know 0 (0T16)e4f5 ; (0T16)Qxf5 | was play 10 | demoted (re-check 2026-12-24): loses 102 cp against (0T16)e4e3
 55322a06f39d23a7 know 0 (0T11)g5f7 ; (0T11)Nxf7 | was play 10 | demoted: loses 74 cp (+-18) against the best move
 565904e51c3b0649 play 1 (0T20)e3d4 ; (0T20)exd4 | was play 10 | weight 10 -> 1 (loss 92 cp)
 568233e90e7fc166 know 0 (0T15)d2e4 ; (0T15)Ne4 | was play 10 | demoted: loses 125 cp (+-43) against the best move
 56b02a4c70a3dc05 know 0 (0T6)d5d6 ; (0T6)d6 | was play 10 | demoted (re-scout 2026-10-23): loses 63 cp (+-11) against the best move
 570987db8b3d9b4a play 1 (0T12)f2f4 ; (0T12)f4 | was play 3 | weight 3 -> 1 (re-scout 2026-10-23, loss 54 cp)
 57b8ee4b607586c7 play 1 (0T17)e1c1 ; (0T17)O-O-O | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 58 cp)
+5902d8dff0b10e18 know 0 (0T17)e2g4 ; (0T17)Qg4 | was play 10 | demoted (re-check 2026-12-24): loses 181 cp against (0T17)b1a3
 5940ee78288f72b1 play 2 (0T17)c1b1 ; (0T17)Kb1 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 42 cp)
 5969f7bb9776f99a know 0 (0T22)c2b3 ; (0T22)Kb3 | was play 10 | demoted (re-scout 2026-10-23): loses 150 cp (+-34) against the best move
 5a9209a7179dcf41 know 0 (1T13)d3a6 ; (1T13)Qa6 | was play 10 | demoted: loses 1779 cp (+-43) against the best move
-5b78f7e625232ba9 play 1 (0T21)f1g1 ; (0T21)Rg1 | was play 10 | weight 10 -> 1 (loss 102 cp)
+5b78f7e625232ba9 know 0 (0T21)f1g1 ; (0T21)Rg1 | was play 10 | demoted (re-check 2026-12-24): loses 258 cp against (0T21)f1f2
 5b986459aa2c0d10 play 1 (1T6)d1g4 ; (1T6)Qxg4 | was play 10 | weight 10 -> 1 (loss 121 cp)
 5bc56fff5d14e217 play 1 (0T17)e2h5 ; (0T17)Qh5 | was play 10 | weight 2 -> 1 (re-scout 2026-10-23, loss 82 cp)
 5c4d31c6044f5027 play 1 (0T16)d3e2 ; (0T16)Qe2 | was play 10 | weight 10 -> 1 (loss 76 cp)
 5c91fbef071fb380 know 0 (0T14)c2f5 ; (0T14)Qf5 | was play 3 | demoted (re-scout 2026-10-23): loses 116 cp (+-11) against the best move
 5c91fbef071fb380 know 0 (0T14)g6h8 ; (0T14)Nh8 | was play 10 | demoted (re-scout 2026-10-23): loses 67 cp (+-11) against the best move
 5ce1fcfcb14c652f play 1 (0T12)g2g4 ; (0T12)g4 | was play 10 | weight 10 -> 1 (loss 64 cp)
+5d0e37261c2f5618 know 0 (0T3)b2b3 ; (0T3)b3 | was play 10 | demoted (re-check 2026-12-24): loses 52 cp against (0T3)b1c3
 5d5c4ff51534c37d play 1 (0T11)e3e2 ; (0T11)Qe2 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 75 cp)
 5f3ed615782d1b9a play 3 (0T17)h4g4 ; (0T17)Qg4 | was play 10 | weight 10 -> 3 (loss 37 cp)
 5f57abb54acd96d6 know 0 (0T26)c3c4 ; (0T26)c4 | was play 10 | demoted: loses 249 cp (+-100) against the best move
 5fcd1e19807266d8 know 0 (0T16)e1e2 ; (0T16)Qe2 | was play 10 | demoted: loses 141 cp (+-11) against the best move
-60cf91f15f3b3099 play 1 (0T19)g1g3 ; (0T19)Rg3 | was play 10 | weight 10 -> 1 (loss 56 cp)
-6137eb95198f77f5 play 2 (0T6)h5f3 ; (0T6)Qf3 | was play 10 | weight 10 -> 2 (loss 52 cp)
+5ff194ab87a907f4 play 2 (0T4)e2e3 ; (0T4)e3 | was play 5 | weight 5 -> 2 (re-check 2026-12-24, loss 50 cp)
+605500e0c143922c know 0 (0T2)g1f3 ; (0T2)Nf3 | was play 10 | demoted (re-check 2026-12-24): loses 108 cp against (0T2)d1f3
+60cf91f15f3b3099 know 0 (0T19)g1g3 ; (0T19)Rg3 | was play 10 | demoted (re-check 2026-12-24): loses 236 cp against (0T19)g1g6
+6137eb95198f77f5 know 0 (0T6)h5f3 ; (0T6)Qf3 | was play 10 | demoted (re-check 2026-12-24): loses 79 cp against (0T6)h5g5
 6163aba40f4f7833 know 0 (0T15)e4e2 ; (0T15)Qe2 | was play 10 | demoted: loses 96 cp (+-18) against the best move
-61f473cda03c28ef play 1 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | weight 10 -> 1 (loss 60 cp)
+61e01391943d43fa play 3 (0T15)d3e2 ; (0T15)Qe2 | was play 10 | weight 10 -> 3 (re-check 2026-12-24, loss 38 cp)
+61e7d6f119a76a59 know 0 (0T3)d8b6 ; (0T3)Qb6 | was play 10 | demoted (re-check 2026-12-24): loses 54 cp against (0T3)d7d5
+61f473cda03c28ef know 0 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | demoted (re-check 2026-12-24): loses 179 cp against (0T13)b1a3
 6264106b4e79c4e9 know 0 (0T15)e1e4 ; (0T15)Rxe4 | was play 3 | demoted: loses 74 cp (+-18) against the best move
 6264106b4e79c4e9 play 1 (0T15)f2h4 ; (0T15)Qh4 | was play 3 | weight 3 -> 1 (re-scout 2026-10-23, loss 63 cp)
 6293ee6dca79eb1d play 2 (0T20)f3g5 ; (0T20)Ng5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 46 cp)
@@ -190,14 +217,14 @@
 6349ee5ee253bdd0 know 0 (0T15)c4d6 ; (0T15)Nd6+ | was play 10 | demoted: loses 109 cp (+-43) against the best move
 63bbda3987e3a30b know 0 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | demoted: loses 90 cp (+-18) against the best move
 6421d2f18eb20c11 know 0 (0T14)g5d8 ; (0T14)Bd8+ | was play 10 | demoted: loses 112 cp (+-43) against the best move
-648c87a34944c5c9 play 1 (0T9)g5f7 ; (0T9)Nxf7 | was play 10 | weight 10 -> 1 (loss 56 cp)
+648c87a34944c5c9 know 0 (0T9)g5f7 ; (0T9)Nxf7 | was play 10 | demoted (re-check 2026-12-24): loses 284 cp against (0T9)f4d6
 64f9c2c95711491a know 0 (0T10)e1g1 ; (0T10)O-O | was play 10 | demoted: loses 93 cp (+-34) against the best move
 66e43fdbdf0e9ad6 play 1 (0T20)e4g5 ; (0T20)Nxg5 | was play 10 | weight 10 -> 1 (loss 1242 cp)
-68bc0b66be7aceed play 1 (0T15)g5e4 ; (0T15)Nge4 | was play 10 | weight 10 -> 1 (loss 66 cp)
-690aee2c4be8f58c play 2 (0T11)e1d1 ; (0T11)Kd1 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 51 cp)
+68bc0b66be7aceed know 0 (0T15)g5e4 ; (0T15)Nge4 | was play 10 | demoted (re-check 2026-12-24): loses 78 cp against (0T15)e1g1
+690aee2c4be8f58c know 0 (0T11)e1d1 ; (0T11)Kd1 | was play 10 | demoted (re-check 2026-12-24): loses 81 cp against (0T11)b1a3
 6921b2741be60efb know 0 (0T15)g5e6 ; (0T15)Nxe6+ | was play 10 | demoted (re-scout 2026-10-23): loses 230 cp (+-34) against the best move
-69dcf38351941080 play 2 (0T5)d8b6 ; (0T5)Qb6 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 45 cp)
-6a34d57992e839da play 1 (0T15)f4g5 ; (0T15)fxg5 | was play 10 | weight 10 -> 1 (loss 93 cp)
+69dcf38351941080 know 0 (0T5)d8b6 ; (0T5)Qb6 | was play 10 | demoted (re-check 2026-12-24): loses 79 cp against (0T5)b8c6
+6a34d57992e839da know 0 (0T15)f4g5 ; (0T15)fxg5 | was play 10 | demoted (re-check 2026-12-24): loses 113 cp against (0T15)e2g4
 6b270a082f48ce9d know 0 (0T21)b1d2 ; (0T21)Nd2 | was play 10 | demoted: loses 244 cp (+-43) against the best move
 6b856838a4d4984f play 2 (0T14)f4e5 ; (0T14)fxe5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 49 cp)
 6c9b2e3078951100 know 0 (0T24)e5g6 ; (0T24)Ng6 | was play 10 | demoted: loses 137 cp (+-43) against the best move
@@ -211,23 +238,26 @@
 70389cf457aba0fc know 0 (0T3)c1g5 ; (0T3)Bg5 | was play 10 | demoted on review (re-scout 2026-10-23): loses 60 cp (+-9) against the best move (0T3)b1c3
 70e6f3312c7d21e0 play 1 (0T19)c3b4 ; (0T19)cxb4 | was play 10 | weight 10 -> 1 (loss 130 cp)
 7150e6f47ccff16d play 2 (0T16)e3g3 ; (0T16)Qg3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 44 cp)
+726c07e20d37d532 know 0 (0T17)e1c1 ; (0T17)O-O-O | was play 10 | demoted (re-check 2026-12-24): loses 96 cp against (0T17)c5(0T16)c7
 734141b04360ef1f know 0 (0T14)f1h3 ; (0T14)Qh3 | was play 3 | demoted: loses 112 cp (+-11) against the best move
 7374c88d08bd00ae play 1 (1T12)e2h5 ; (1T12)Qh5+ | was play 10 | weight 10 -> 1 (loss 1267 cp)
 7379553d995163e6 know 0 (0T13)g6f4 ; (0T13)Nf4 | was play 10 | demoted: loses 241 cp (+-43) against the best move
 7390d6cf7b816fd8 know 0 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | demoted: loses 139 cp (+-80) against the best move
 744a62d4ebf64ac3 play 2 (0T16)b8a6 ; (0T16)Na6 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 43 cp)
 748f0dec338a0fd9 play 1 (0T14)e2h5 ; (0T14)Qh5 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 100 cp)
-75580225452c4f2c play 1 (0T17)h3h4 ; (0T17)Qh4 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 65 cp)
+75580225452c4f2c know 0 (0T17)h3h4 ; (0T17)Qh4 | was play 10 | demoted (re-check 2026-12-24): loses 160 cp against (0T17)h3f5
 75f3806582427452 know 0 (0T13)g5e6 ; (0T13)Nxe6+ | was play 10 | demoted (re-scout 2026-10-23): loses 112 cp (+-34) against the best move
+75ff50db9c5eefc6 know 0 (0T2)a7a5 ; (0T2)a5 | was play 3 | demoted (re-check 2026-12-24): loses 59 cp against (0T2)c7c6
 7645df4aad18aafd play 3 (0T16)d5e6 ; (0T16)dxe6+ | was play 10 | weight 10 -> 3 (re-scout 2026-10-23, loss 38 cp)
+76e7016c8232d4e7 know 0 (0T10)g5f7 ; (0T10)Nxf7 | was play 10 | demoted (re-check 2026-12-24): loses 230 cp against (0T10)g5(0T9)g7
 77fb6550c86d862f play 2 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 49 cp)
 786a5fb9a600544a play 1 (0T15)h8f7 ; (0T15)Nf7+ | was play 10 | weight 10 -> 1 (loss 66 cp)
 79a793dab0e34fd5 play 2 (0T18)e1c1 ; (0T18)O-O-O | was play 10 | weight 10 -> 2 (loss 48 cp)
 79d9bd56fb5e305e play 2 (0T6)b2f6 ; (0T6)Bxf6 | was play 10 | weight 10 -> 2 (loss 47 cp)
-79dfe961f3209152 play 2 (0T18)e6e7 ; (0T18)e7 | was play 10 | weight 10 -> 2 (loss 43 cp)
+79dfe961f3209152 know 0 (0T18)e6e7 ; (0T18)e7 | was play 10 | demoted (re-check 2026-12-24): loses 121 cp against (0T18)f1g1
 7a126dd92f4a5b84 know 0 (0T16)h2h3 ; (0T16)h3 | was play 10 | demoted: loses 343 cp (+-34) against the best move
 7a41b55c074f02fb play 2 (0T13)g5e6 ; (0T13)Nxe6+ | was play 3 | weight 3 -> 2 (re-scout 2026-10-23, loss 50 cp)
-7a83beaea44a5e16 play 1 (0T21)e5c4 ; (0T21)Nc4 | was play 10 | weight 10 -> 1 (loss 98 cp)
+7a83beaea44a5e16 know 0 (0T21)e5c4 ; (0T21)Nc4 | was play 10 | demoted (re-check 2026-12-24): loses 244 cp against (0T21)e5(0T20)c5
 7affed20cf9bd31a play 2 (0T19)f1f8 ; (0T19)Rxf8+ | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 46 cp)
 7bb101b0a5f3de33 play 1 (0T14)f2e1 ; (0T14)Qe1 | was play 10 | weight 10 -> 1 (loss 66 cp)
 7bcbff01d28157fb play 1 (0T15)e4e5 ; (0T15)e5 | was play 10 | weight 10 -> 1 (loss 63 cp)
@@ -236,32 +266,37 @@
 7df764348993b143 play 1 (0T17)e2h5 ; (0T17)Qh5 | was play 10 | weight 10 -> 1 (loss 76 cp)
 7e942a8541582375 play 1 (0T17)d6b7 ; (0T17)Nxb7 | was play 10 | weight 10 -> 1 (loss 128 cp)
 7f365fabb317846e know 0 (0T22)d1f1 ; (0T22)Rf1 | was play 10 | demoted: loses 232 cp (+-100) against the best move
-7f97cb41167bd107 play 3 (0T13)h8g6 ; (0T13)Ng6 | was play 10 | weight 10 -> 3 (re-scout 2026-10-23, loss 37 cp)
+7f97cb41167bd107 know 0 (0T13)h8g6 ; (0T13)Ng6 | was play 10 | demoted (re-check 2026-12-24): loses 81 cp against (0T13)d2c4
+7f9a14e309921cc1 know 0 (0T19)d2f3 ; (0T19)Nf3 | was play 10 | demoted (re-check 2026-12-24): loses 56 cp against (0T19)h1g1
 8012efdf061c8f48 know 0 (0T12)d2e4 ; (0T12)Ne4 | was play 10 | demoted: loses 157 cp (+-18) against the best move
 81052157bcda8f45 know 0 (0T24)e5g6 ; (0T24)Ng6 | was play 10 | demoted: loses 137 cp (+-43) against the best move
 8166c7c0f1d90c91 play 1 (0T15)e1e6 ; (0T15)Qxe6+ | was play 10 | weight 10 -> 1 (loss 1230 cp)
 825a2fefcb82c6ee play 1 (0T16)f7d6 ; (0T16)Nd6+ | was play 10 | weight 10 -> 1 (loss 57 cp)
 82f045f03db130e8 know 0 (0T14)a4c2 ; (0T14)Qc2 | was play 10 | demoted: loses 157 cp (+-43) against the best move
+82fa2df71721053f play 3 (0T5)e2e3 ; (0T5)e3 | was play 10 | weight 10 -> 3 (re-check 2026-12-24, loss 37 cp)
 83800f51c9df6cb6 know 0 (0T12)g5e6 ; (0T12)Ne6+ | was play 10 | demoted: loses 127 cp (+-43) against the best move
 83f1bee3b3b02994 play 2 (0T12)e2e1 ; (0T12)Qe1 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 43 cp)
 8438d8b0c2c2df18 know 0 (0T5)f1c4 ; (0T5)Bc4 | was play 3 | demoted: loses 66 cp (+-11) against the best move
-8494e14b8fa76bc9 play 1 (0T11)e1d1 ; (0T11)Kd1 | was play 10 | weight 10 -> 1 (loss 57 cp)
+8494e14b8fa76bc9 know 0 (0T11)e1d1 ; (0T11)Kd1 | was play 10 | demoted (re-check 2026-12-24): loses 68 cp against (0T11)g2g3
 84bfbd13dfa990be know 0 (0T15)g5e6 ; (0T15)Nxe6+ | was play 10 | demoted (re-scout 2026-10-23): loses 230 cp (+-34) against the best move
-852204017a3550a8 play 1 (0T15)g5e4 ; (0T15)Nge4 | was play 10 | weight 10 -> 1 (loss 66 cp)
+852204017a3550a8 know 0 (0T15)g5e4 ; (0T15)Nge4 | was play 10 | demoted (re-check 2026-12-24): loses 78 cp against (0T15)e1g1
 8583ed88579b70dc play 2 (0T16)f2h4 ; (0T16)Qh4+ | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 47 cp)
 85ce794059ab0b1b know 0 (0T8)d1a4 ; (0T8)Qa4 | was play 10 | demoted: loses 173 cp (+-34) against the best move
 861b675f609b060a play 2 (0T14)f4e5 ; (0T14)fxe5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 49 cp)
 86b9056feb0750d8 know 0 (0T21)b1d2 ; (0T21)Nd2 | was play 10 | demoted: loses 244 cp (+-43) against the best move
-87aada1e56a7a79f play 1 (0T15)f4g5 ; (0T15)fxg5 | was play 10 | weight 10 -> 1 (loss 93 cp)
+86d977db39979ecc know 0 (0T14)f1g1 ; (0T14)Qg1 | was play 10 | demoted (re-check 2026-12-24): loses 72 cp against (0T14)f1h3
+87aada1e56a7a79f know 0 (0T15)f4g5 ; (0T15)fxg5 | was play 10 | demoted (re-check 2026-12-24): loses 116 cp against (0T15)d4d5
 87db4591b20d3932 play 1 (0T20)h2g3 ; (0T20)hxg3 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 53 cp)
-891288c48d0b5b8c play 1 (0T9)g5f7 ; (0T9)Nxf7 | was play 10 | weight 10 -> 1 (loss 57 cp)
+88aa6620d9560e1a play 2 (0T2)b1a3 ; (0T2)Na3 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 40 cp)
+891288c48d0b5b8c know 0 (0T9)g5f7 ; (0T9)Nxf7 | was play 10 | demoted (re-check 2026-12-24): loses 229 cp against (0T9)f4d6
 8967cdae935ed75f know 0 (0T10)e1g1 ; (0T10)O-O | was play 10 | demoted: loses 93 cp (+-34) against the best move
 89bfdd964afd9254 know 0 (0T14)g5d8 ; (0T14)Bd8+ | was play 10 | demoted: loses 119 cp (+-43) against the best move
 8a40bd674e1187e9 play 1 (0T11)d3c2 ; (0T11)Qc2 | was play 10 | weight 10 -> 1 (loss 71 cp)
 8b7a30bc1b410493 play 1 (0T20)e4g5 ; (0T20)Nxg5 | was play 10 | weight 10 -> 1 (loss 1242 cp)
-8c6a7caa6473b6aa play 1 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | weight 10 -> 1 (loss 60 cp)
+8c6a7caa6473b6aa know 0 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | demoted (re-check 2026-12-24): loses 176 cp against (0T13)b1a3
+8c7e1cf65072ddbf play 2 (0T15)d3e2 ; (0T15)Qe2 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 48 cp)
 8cfda4c3cb00e676 know 0 (0T15)e4e2 ; (0T15)Qe2 | was play 10 | demoted: loses 96 cp (+-18) against the best move
-8d519e969b74aedc play 1 (0T19)g1g3 ; (0T19)Rg3 | was play 10 | weight 10 -> 1 (loss 68 cp)
+8d519e969b74aedc know 0 (0T19)g1g3 ; (0T19)Rg3 | was play 10 | demoted (re-check 2026-12-24): loses 234 cp against (0T19)g1g6
 8e25d55e43ac3d4e know 0 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | demoted: loses 88 cp (+-34) against the best move
 8e945df69fb969ac play 2 (0T14)h1f1 ; (0T14)Rf1 | was play 10 | weight 10 -> 2 (loss 48 cp)
 8ed7e139261c2395 know 0 (0T15)c4d6 ; (0T15)Nd6+ | was play 10 | demoted: loses 109 cp (+-43) against the best move
@@ -272,78 +307,99 @@
 902f8a53e6babbb7 know 0 (0T13)e4d5 ; (0T13)exd5 | was play 10 | demoted (re-scout 2026-10-23): loses 346 cp (+-43) against the best move
 90696b534ddc2f06 play 1 (0T17)e2h5 ; (0T17)Qh5 | was play 10 | weight 10 -> 1 (loss 76 cp)
 90881220cb382f59 play 1 (1T12)d3g6 ; (1T12)Qg6+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 73 cp)
-9209c426d2344f42 play 2 (0T13)h8g6 ; (0T13)Ng6 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 42 cp)
+92041b84cddd8284 play 2 (0T19)d2f3 ; (0T19)Nf3 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 50 cp)
+9209c426d2344f42 know 0 (0T13)h8g6 ; (0T13)Ng6 | was play 10 | demoted (re-check 2026-12-24): loses 131 cp against (0T13)d2c4
 92a850cc77581a2b know 0 (0T22)d1f1 ; (0T22)Rf1 | was play 10 | demoted: loses 232 cp (+-100) against the best move
 930a25e28517bd30 play 1 (0T17)d6b7 ; (0T17)Nxb7 | was play 10 | weight 10 -> 1 (loss 152 cp)
 94399cbd74acd190 play 2 (0T18)e1c1 ; (0T18)O-O-O | was play 10 | weight 10 -> 2 (loss 48 cp)
 943d2553adb6025b play 3 (0T11)e2f3 ; (0T11)Qf3 | was play 10 | weight 10 -> 3 (loss 38 cp)
-9441e606376f0f17 play 2 (0T18)e6e7 ; (0T18)e7 | was play 10 | weight 10 -> 2 (loss 43 cp)
+9441e606376f0f17 know 0 (0T18)e6e7 ; (0T18)e7 | was play 10 | demoted (re-check 2026-12-24): loses 121 cp against (0T18)f1g1
+9470167eb7eb18a2 play 2 (0T13)g5e4 ; (0T13)Nxe4 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 47 cp)
+959b5df4762859c4 play 2 (0T3)d8b6 ; (0T3)Qb6 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 40 cp)
 95f450de624fca0f play 1 (0T15)h8f7 ; (0T15)Nf7+ | was play 10 | weight 10 -> 1 (loss 77 cp)
-9655f06616cec9be play 1 (0T15)e4e5 ; (0T15)e5 | was play 10 | weight 10 -> 1 (loss 63 cp)
-971db1c96005c053 play 1 (0T21)e5c4 ; (0T21)Nc4 | was play 10 | weight 10 -> 1 (loss 98 cp)
+9655f06616cec9be know 0 (0T15)e4e5 ; (0T15)e5 | was play 10 | demoted (re-check 2026-12-24): loses 55 cp against (0T15)g5(0T13)g4
+971db1c96005c053 know 0 (0T21)e5c4 ; (0T21)Nc4 | was play 10 | demoted (re-check 2026-12-24): loses 244 cp against (0T21)e5(0T20)c5
 978c62beeb05c5c1 know 0 (0T16)h2h3 ; (0T16)h3 | was play 10 | demoted: loses 297 cp (+-34) against the best move
 97dfba3bc3009cbe play 2 (0T13)g5e6 ; (0T13)Nxe6+ | was play 3 | weight 3 -> 2 (re-scout 2026-10-23, loss 48 cp)
+984343ab64874c73 play 3 (0T5)b1d2 ; (0T5)Nbd2 | was play 10 | weight 10 -> 3 (re-check 2026-12-24, loss 36 cp)
+98615fbc58117183 know 0 (0T2)a7a5 ; (0T2)a5 | was play 3 | demoted (re-check 2026-12-24): loses 52 cp against (0T2)c7c6
+98615fbc58117183 play 2 (0T2)e7e6 ; (0T2)e6 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 40 cp)
 986d8f02460dea17 know 0 (0T13)g5e6 ; (0T13)Nxe6+ | was play 10 | demoted (re-scout 2026-10-23): loses 112 cp (+-34) against the best move
-98c60d428163d169 play 1 (0T17)h3h4 ; (0T17)Qh4 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 65 cp)
+98c60d428163d169 know 0 (0T17)h3h4 ; (0T17)Qh4 | was play 10 | demoted (re-check 2026-12-24): loses 117 cp against (0T17)h3f5
 9911028bf7c5919c play 2 (0T14)e2h5 ; (0T14)Qh5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 48 cp)
 99d46db32fb9d486 play 2 (0T16)b8a6 ; (0T16)Na6 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 43 cp)
 9a656a370c22186a play 2 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 49 cp)
+9aad3afbed088686 know 0 (0T2)g1f3 ; (0T2)Nf3 | was play 10 | demoted (re-check 2026-12-24): loses 90 cp against (0T2)d1f3
 9b2beb55cf122cae know 0 (0T2)g1f3 ; (0T2)Nf3 | was play 10 | demoted on review (re-scout 2026-10-23): loses 90 cp (+-18) against the best move (0T2)d1h5
+9b6fe12cb0f86941 play 2 (0T3)b7b6 ; (0T3)b6 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 44 cp)
+9b6fe12cb0f86941 play 2 (0T3)e7e6 ; (0T3)e6 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 46 cp)
+9b790e0b467d4aa2 know 0 (0T10)g5f7 ; (0T10)Nxf7 | was play 10 | demoted (re-check 2026-12-24): loses 242 cp against (0T10)g5(0T9)g7
 9bdbd02d695734b8 play 3 (0T16)d5e6 ; (0T16)dxe6+ | was play 10 | weight 10 -> 3 (re-scout 2026-10-23, loss 38 cp)
 9d78fc56e832bfa5 play 1 (0T19)c3b4 ; (0T19)cxb4 | was play 10 | weight 10 -> 1 (loss 130 cp)
+9d91d1de63487a66 play 2 (0T5)b1c3 ; (0T5)Nc3 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 45 cp)
+9d91d1de63487a66 play 2 (0T5)d2d4 ; (0T5)d4 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 45 cp)
 9e0ed9a8bfcef19d know 0 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | demoted: loses 168 cp (+-80) against the best move
 9edf4ed7872f715a know 0 (0T14)f1h3 ; (0T14)Qh3 | was play 3 | demoted: loses 100 cp (+-9) against the best move
 9ee75a5a5d1efda3 know 0 (0T13)g6f4 ; (0T13)Nf4 | was play 10 | demoted: loses 244 cp (+-43) against the best move
 9eeac7eaccf29eeb play 1 (1T12)e2h5 ; (1T12)Qh5+ | was play 10 | weight 10 -> 1 (loss 1267 cp)
+9ff20885c9784b77 know 0 (0T17)e1c1 ; (0T17)O-O-O | was play 10 | demoted (re-check 2026-12-24): loses 96 cp against (0T17)c5(0T16)c7
 a071b112494a06bb play 2 (0T22)e1e8 ; (0T22)Rxe8+ | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 40 cp)
-a177f96cf87abc9c play 1 (0T14)d5e6 ; (0T14)dxe6 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 63 cp)
+a177f96cf87abc9c know 0 (0T14)d5e6 ; (0T14)dxe6 | was play 10 | demoted (re-check 2026-12-24): loses 96 cp against (0T14)d2c4
 a1fe19eee1758f0b play 2 (0T13)c2e2 ; (0T13)Qe2 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 42 cp)
 a214e325b0cd089d play 1 (0T20)b1d2 ; (0T20)Nd2 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 66 cp)
 a21d0e2c52868010 know 0 (0T14)g5e6 ; (0T14)Nxe6+ | was play 10 | demoted: loses 139 cp (+-43) against the best move
 a2ec1a78da5ea6cc know 0 (0T3)f6g4 ; (0T3)Ng4 | was play 10 | demoted on review (re-scout 2026-10-23): loses 86 cp (+-11) against the best move (0T3)f6e4
 a336ba6abd431250 play 2 (0T14)d1f3 ; (0T14)Qf3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 41 cp)
 a371d3ae0b7440be play 2 (0T16)d2e4 ; (0T16)Ne4 | was play 10 | weight 10 -> 2 (loss 41 cp)
+a390bbbab46f9c9e play 2 (0T9)e3f4 ; (0T9)exf4 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 43 cp)
+a3b1bac589e9b8ab know 0 (0T18)a5c4 ; (0T18)Nc4 | was play 10 | demoted (re-check 2026-12-24): loses 89 cp against (0T18)e1g1
 a4cfb193888f90d4 play 2 (0T16)e3f4 ; (0T16)exf4 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 45 cp)
 a50c5f57ecba11e3 play 1 (0T17)c4a5 ; (0T17)Na5 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 55 cp)
 a55c04c00847ad97 know 0 (0T18)e1e6 ; (0T18)Re6 | was play 10 | demoted: loses 64 cp (+-11) against the best move
 a55cd099d6f5dd87 know 0 (0T20)e1e7 ; (0T20)Re7 | was play 10 | demoted (re-scout 2026-10-23): loses 64 cp (+-11) against the best move
 a562aaaf05cf7979 know 0 (0T19)e1c1 ; (0T19)O-O-O | was play 10 | demoted (re-scout 2026-10-23): loses 70 cp (+-11) against the best move
+a66aa572682f2357 play 2 (0T12)e1g1 ; (0T12)O-O | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 44 cp)
 a6ef20cb238cafa7 know 0 (0T16)e5c6 ; (0T16)Nxc6+ | was play 10 | demoted: loses 65 cp (+-11) against the best move
 a7056d93b18dd82f know 0 (0T15)g5e6 ; (0T15)Nxe6+ | was play 10 | demoted: loses 265 cp (+-43) against the best move
 a71cc23969f8623f know 0 (0T15)g5f7 ; (0T15)Nxf7+ | was play 10 | demoted (re-scout 2026-10-23): loses 198 cp (+-18) against the best move
 a783468094d72c96 know 0 (0T19)d3d1 ; (0T19)Qd1 | was play 10 | demoted: loses 97 cp (+-18) against the best move
+a7c845e26a5fee48 know 0 (0T17)f2f4 ; (0T17)f4 | was play 10 | demoted (re-check 2026-12-24): loses 65 cp against (0T17)h1g1
 a7ebf1c2df78ccb8 play 2 (0T18)e4c5 ; (0T18)Nc5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 40 cp)
 a856f29028039c5b play 2 (0T15)d4e5 ; (0T15)dxe5 | was play 10 | weight 10 -> 2 (loss 51 cp)
-a8b914d93ea51623 play 2 (0T6)d1c1 ; (0T6)Qc1 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 50 cp)
+a8b914d93ea51623 know 0 (0T6)d1c1 ; (0T6)Qc1 | was play 10 | demoted (re-check 2026-12-24): loses 132 cp against (0T6)b1c3
 aa251803c4fb5b12 know 0 (0T14)d1c2 ; (0T14)Qc2 | was play 10 | demoted (re-scout 2026-10-23): loses 126 cp (+-18) against the best move
 aa33a5a6e1e47a31 know 0 (0T16)c4d6 ; (0T16)Nd6+ | was play 10 | demoted (re-scout 2026-10-23): loses 87 cp (+-11) against the best move
 aad0ad4690eed363 play 1 (0T12)e2g4 ; (0T12)Qg4 | was play 10 | weight 10 -> 1 (loss 111 cp)
 ab58a9f92ecadcd5 know 0 (0T18)e4e3 ; (0T18)Qe3 | was play 10 | demoted: loses 106 cp (+-34) against the best move
 abab3723f6c45701 play 1 (1T12)e2h5 ; (1T12)Qh5+ | was play 10 | weight 10 -> 1 (loss 1083 cp)
+ac1ca1b23391f18b play 2 (0T4)d1b3 ; (0T4)Qb3 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 44 cp)
 ac7c10c68c399e1b play 1 (0T18)g5e6 ; (0T18)Ne6+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 80 cp)
 ad145085c2f42f8f play 1 (1T10)e6c8 ; (1T10)Qc8+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 124 cp)
 ad44cdf1b1d0750e know 0 (0T14)f1h3 ; (0T14)Qh3 | was play 10 | demoted: loses 66 cp (+-9) against the best move
-adb8ee925ad4fd3e play 2 (0T7)f3g3 ; (0T7)Qg3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 40 cp)
+adb8ee925ad4fd3e know 0 (0T7)f3g3 ; (0T7)Qg3 | was play 10 | demoted (re-check 2026-12-24): loses 120 cp against (0T7)b1c3
 ae0f68a4bcccdda4 know 0 (0T14)e5e2 ; (0T14)Qe2 | was play 10 | demoted: loses 160 cp (+-34) against the best move
 ae860dcd702f0922 know 0 (0T18)f1f8 ; (0T18)Rxf8+ | was play 10 | demoted (re-scout 2026-10-23): loses 90 cp (+-34) against the best move
 aef1b4f93bc5c56d play 1 (0T21)f1f7 ; (0T21)Rf7+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 1115 cp)
 af10e308f937ad4a know 0 (0T11)d3h7 ; (0T11)Qxh7 | was play 10 | demoted (re-scout 2026-10-23): loses 131 cp (+-18) against the best move
 af1151bd3fa45d19 know 0 (0T15)d2c1 ; (0T15)Kc1 | was play 10 | demoted (re-scout 2026-10-23): loses 95 cp (+-11) against the best move
+af644a6fd5040e51 know 0 (0T3)a3b5 ; (0T3)Nb5 | was play 10 | demoted (re-check 2026-12-24): loses 51 cp against (0T3)c2c3
 b057dd5824408bcd play 3 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | weight 10 -> 3 (re-scout 2026-10-23, loss 36 cp)
 b0c24092d17b5d38 play 1 (0T11)e3e2 ; (0T11)Qe2 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 75 cp)
-b10ff488c3502dc5 play 2 (0T14)c2f5 ; (0T14)Qf5 | was play 3 | weight 3 -> 2 (re-scout 2026-10-23, loss 43 cp)
+b10ff488c3502dc5 know 0 (0T14)c2f5 ; (0T14)Qf5 | was play 3 | demoted (re-check 2026-12-24): loses 115 cp against (0T14)g6h8
 b117bd457e89f58e play 1 (1T6)d1g4 ; (1T6)Qxg4+ | was play 10 | weight 10 -> 1 (loss 64 cp)
 b17ff39b7503fb6a play 1 (0T12)g2g4 ; (0T12)g4 | was play 10 | weight 10 -> 1 (loss 64 cp)
 b1d33ea1c000ce62 play 1 (0T16)d3e2 ; (0T16)Qe2 | was play 10 | weight 10 -> 1 (loss 76 cp)
 b253117e443df89d know 0 (0T16)e1e2 ; (0T16)Qe2 | was play 10 | demoted: loses 141 cp (+-11) against the best move
 b2a0d972bc6285df play 1 (0T17)h4g4 ; (0T17)Qg4 | was play 10 | weight 10 -> 1 (loss 72 cp)
 b2c9a4d28e820893 know 0 (0T26)c3c4 ; (0T26)c4 | was play 10 | demoted: loses 249 cp (+-100) against the best move
+b49cd7b834fe905d know 0 (0T17)e2g4 ; (0T17)Qg4 | was play 10 | demoted (re-check 2026-12-24): loses 173 cp against (0T17)b1a3
 b4dee11fecc0ecf4 play 2 (0T17)c1b1 ; (0T17)Kb1 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 42 cp)
 b4f7f8dc533967df know 0 (0T22)c2b3 ; (0T22)Kb3 | was play 10 | demoted (re-scout 2026-10-23): loses 144 cp (+-34) against the best move
 b65b6098995b7c52 play 1 (0T17)e2h5 ; (0T17)Qh5 | was play 10 | weight 2 -> 1 (re-scout 2026-10-23, loss 82 cp)
-b6e6f881e16cb5ec play 1 (0T21)f1g1 ; (0T21)Rg1 | was play 10 | weight 10 -> 1 (loss 102 cp)
+b6e6f881e16cb5ec know 0 (0T21)f1g1 ; (0T21)Rg1 | was play 10 | demoted (re-check 2026-12-24): loses 252 cp against (0T21)f1f2
 b70c06c0d3d25104 know 0 (1T13)d3a6 ; (1T13)Qa6 | was play 10 | demoted: loses 1779 cp (+-43) against the best move
 b8ac256137d2bde2 know 0 (0T11)g5f7 ; (0T11)Nxf7 | was play 10 | demoted: loses 74 cp (+-18) against the best move
+b9325f86a9b6db46 know 0 (0T16)e4f5 ; (0T16)Qxf5 | was play 10 | demoted (re-check 2026-12-24): loses 155 cp against (0T16)e4e3
 b96adcf0844a28db play 2 (0T12)e3f4 ; (0T12)exf4 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 48 cp)
 b9ab9fef1bdec64d know 0 (0T20)c5e4 ; (0T20)Ne4 | was play 10 | demoted (re-scout 2026-10-23): loses 92 cp (+-34) against the best move
 b9ea77738ae4deb7 play 1 (0T15)f5c2 ; (0T15)Qc2 | was play 10 | weight 10 -> 1 (loss 82 cp)
@@ -354,25 +410,31 @@ bbc70b82d874980c play 1 (0T20)e3d4 ; (0T20)exd4 | was play 10 | weight 10 -> 1 (
 bc6771abbe0a7ee0 play 1 (1T12)h7h8 ; (1T12)Qxh8+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 1130 cp)
 bca121faf1cd35c0 know 0 (0T12)d3c2 ; (0T12)Qc2 | was play 10 | demoted: loses 84 cp (+-18) against the best move
 bd4cfde177828ca9 play 2 (0T18)h2h3 ; (0T18)h3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 51 cp)
+bdeb2ea68381c19b know 0 (0T3)e7e6 ; (0T3)e6 | was play 10 | demoted (re-check 2026-12-24): loses 68 cp against (0T3)d7d5
 be111b18a3c5ff77 know 0 (0T13)g5f3 ; (0T13)Nf3 | was play 10 | demoted (re-scout 2026-10-23): loses 70 cp (+-18) against the best move
 be704e67c3aaef7e know 0 (0T21)e5c4 ; (0T21)Nc4 | was play 10 | demoted (re-scout 2026-10-23): loses 144 cp (+-80) against the best move
 be71c6148168e813 know 0 (0T13)g4g5 ; (0T13)g5 | was play 10 | demoted: loses 133 cp (+-80) against the best move
 bee33d27d20e7099 know 0 (0T15)g5e6 ; (0T15)Ne6+ | was play 10 | demoted: loses 188 cp (+-43) against the best move
+c00295b51c5bd688 play 2 (0T13)f4g5 ; (0T13)fxg5 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 43 cp)
+c024f04109e500b5 know 0 (0T2)c7c5 ; (0T2)c5 | was play 2 | demoted (re-check 2026-12-24): loses 58 cp against (0T2)h7h5
 c0c676610579f1b0 play 3 (0T15)e4d5 ; (0T15)exd5 | was play 10 | weight 10 -> 3 (loss 37 cp)
+c1047850b5385b92 play 2 (0T16)g2g3 ; (0T16)g3 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 50 cp)
 c12175d669d97197 know 0 (0T13)g4g5 ; (0T13)g5 | was play 10 | demoted: loses 99 cp (+-18) against the best move
 c1cf48aa1f778183 know 0 (0T14)h2h4 ; (0T14)h4 | was play 10 | demoted: loses 122 cp (+-18) against the best move
 c1fc25158ffe42f0 play 2 (0T5)d1g4 ; (0T5)Qxg4 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 47 cp)
 c2140d80f342340b know 0 (0T13)g4g5 ; (0T13)g5 | was play 3 | demoted: loses 117 cp (+-11) against the best move
+c215dc5593239f59 know 0 (0T8)e2e3 ; (0T8)e3 | was play 10 | demoted (re-check 2026-12-24): loses 59 cp against (0T8)b2d4
 c60609a51a2950e7 know 0 (0T15)d2e4 ; (0T15)Nde4 | was play 10 | demoted: loses 92 cp (+-18) against the best move
 c64af8634815624d know 0 (0T14)d2c4 ; (0T14)Nc4 | was play 10 | demoted: loses 84 cp (+-11) against the best move
 c67222280c669b7f play 3 (0T13)f3e2 ; (0T13)Qe2 | was play 10 | weight 10 -> 3 (loss 37 cp)
 c771fb1978d14e39 play 2 (0T15)f4f5 ; (0T15)f5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 52 cp)
-cab0db70f376726d play 1 (0T13)e1d1 ; (0T13)Kd1 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 87 cp)
+cab0db70f376726d know 0 (0T13)e1d1 ; (0T13)Kd1 | was play 10 | demoted (re-check 2026-12-24): loses 101 cp against (0T13)b1d2
 cc55a5037760ce36 play 2 (0T10)b1d2 ; (0T10)Nd2 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 45 cp)
 ccdd885416e379a1 know 0 (0T19)c1c2 ; (0T19)Kc2 | was play 10 | demoted: loses 1129 cp (+-43) against the best move
 cce1869c5e9fba21 know 0 (0T19)g1g4 ; (0T19)Rxg4 | was play 10 | demoted: loses 113 cp (+-18) against the best move
 cd0c74cde2c25894 play 2 (0T20)e2c4 ; (0T20)Qc4 | was play 10 | weight 10 -> 2 (loss 43 cp)
 cd40724c2fc014ae know 0 (0T25)h2h4 ; (0T25)h4 | was play 10 | demoted: loses 1452 cp (+-80) against the best move
+cd7e61ada6dc8575 know 0 (0T3)f6e4 ; (0T3)Ne4 | was play 10 | demoted (re-check 2026-12-24): loses 54 cp against (0T3)f6g4
 cd85f6a51ad80c0c play 2 (0T13)e2(0T9)e6 ; (0T13)Q>>xe6+~ (>L1) | was play 10 | weight 10 -> 2 (loss 43 cp)
 cdf8a3754bf8dff9 play 1 (0T23)e4f6 ; (0T23)Nxf6+ | was play 10 | weight 10 -> 1 (loss 202 cp)
 cea99ab7eff4b26f know 0 (0T20)c5e4 ; (0T20)Ne4 | was play 10 | demoted: loses 212 cp (+-43) against the best move
@@ -380,38 +442,47 @@ cea99ab7eff4b26f know 0 (0T20)f1f2 ; (0T20)Rxf2 | was play 10 | demoted (re-scou
 ceb09aeeaac246ac play 1 (0T16)d4d5 ; (0T16)d5 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 96 cp)
 ceee9bdadc912f84 know 0 (0T13)e4g5 ; (0T13)Nxg5 | was play 10 | demoted: loses 474 cp (+-34) against the best move
 cf5d887fd6651cfe know 0 (0T13)e2(0T9)e6 ; (0T13)Q>>xe6+~ (>L1) | was play 10 | demoted: loses 334 cp (+-100) against the best move
-cf77b4a56ce4e288 play 1 (0T16)c4e3 ; (0T16)Nxe3 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 58 cp)
+cf77b4a56ce4e288 know 0 (0T16)c4e3 ; (0T16)Nxe3 | was play 10 | demoted (re-check 2026-12-24): loses 153 cp against (0T16)f2e3
 cf87bab7cf6d3836 play 2 (0T19)c3b4 ; (0T19)cxb4 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 43 cp)
-cffab9ddc3865c4a play 1 (0T14)g5e4 ; (0T14)Ne4 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 57 cp)
+cffab9ddc3865c4a know 0 (0T14)g5e4 ; (0T14)Ne4 | was play 10 | demoted (re-check 2026-12-24): loses 206 cp against (0T14)f4f5
 d086754a4934643c know 0 (0T14)e3e5 ; (0T14)Qxe5 | was play 10 | demoted: loses 164 cp (+-18) against the best move
 d0cc1ad28eef8331 know 0 (0T14)f4f5 ; (0T14)f5 | was play 3 | demoted: loses 76 cp (+-18) against the best move
+d0cc1ad28eef8331 play 2 (0T14)g5f3 ; (0T14)Nf3 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 42 cp)
 d16a5dc537383b04 play 1 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 68 cp)
 d18929d2b95f56dd play 1 (0T14)d3f5 ; (0T14)Qf5 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 57 cp)
 d1a63612f3845b27 play 2 (0T21)e1d2 ; (0T21)Kxd2 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 42 cp)
-d1db1e25240c31f7 play 2 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | weight 10 -> 2 (loss 47 cp)
+d1db1e25240c31f7 know 0 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | demoted (re-check 2026-12-24): loses 62 cp against (0T13)b1a3
 d24da2baec96e465 play 3 (0T16)f3e5 ; (0T16)Ne5 | was play 10 | weight 10 -> 3 (loss 38 cp)
 d35db37132f83bc8 play 1 (0T15)e2d3 ; (0T15)Qd3 | was play 10 | weight 10 -> 1 (loss 76 cp)
 d3eb92b50ff9c72f play 3 (0T12)e2e1 ; (0T12)Qe1 | was play 10 | weight 10 -> 3 (loss 37 cp)
+d5cc61b4d8f10db0 know 0 (0T19)f1e2 ; (0T19)Qe2 | was play 10 | demoted (re-check 2026-12-24): loses 58 cp against (0T19)b1d2
 d5d8678378f1ca85 know 0 (0T18)e1g1 ; (0T18)O-O | was play 10 | demoted: loses 120 cp (+-34) against the best move
+d67a9fc67552fe05 know 0 (0T3)f6d5 ; (0T3)Nd5 | was play 10 | demoted (re-check 2026-12-24): loses 98 cp against (0T3)c7c6
 d6df57afce7d4fdb know 0 (0T15)d2e4 ; (0T15)Ne4 | was play 10 | demoted: loses 215 cp (+-11) against the best move
+d702fac39b39740f play 2 (0T2)e7e6 ; (0T2)e6 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 42 cp)
 d7e9b382fb349fa8 know 0 (0T13)e4c5 ; (0T13)Nc5 | was play 10 | demoted: loses 175 cp (+-34) against the best move
+d8a7dcf3ef89e600 know 0 (0T14)d4c5 ; (0T14)dxc5 | was play 10 | demoted (re-check 2026-12-24): loses 103 cp against (0T14)f1(0T9)f6
 da479a078bfb161f play 1 (0T24)e6e7 ; (0T24)Re7+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 58 cp)
 daad5046d21ac3ec know 0 (0T20)c5e4 ; (0T20)Ne4 | was play 10 | demoted (re-scout 2026-10-23): loses 75 cp (+-18) against the best move
 dbbab9f24a870dac play 1 (0T13)g4g5 ; (0T13)g5 | was play 10 | weight 10 -> 1 (loss 55 cp)
-dc1a3a0ce867077c play 1 (0T14)g5f6 ; (0T14)gxf6 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 56 cp)
+dbcb4898144ffa6f know 0 (0T2)g1f3 ; (0T2)Nf3 | was play 10 | demoted (re-check 2026-12-24): loses 62 cp against (0T2)d1f3
+dc1a3a0ce867077c know 0 (0T14)g5f6 ; (0T14)gxf6 | was play 10 | demoted (re-check 2026-12-24): loses 189 cp against (0T14)d3d1
 dd4b065e4a14f2d2 know 0 (0T12)g2g3 ; (0T12)g3 | was play 10 | demoted (re-scout 2026-10-23): loses 91 cp (+-11) against the best move
 deb288d0e0ac0afa play 1 (0T14)f2e1 ; (0T14)Qe1 | was play 3 | weight 3 -> 1 (re-scout 2026-10-23, loss 54 cp)
 deb85f08cb4a0d64 play 1 (0T14)g6e5 ; (0T14)Nxe5 | was play 10 | weight 2 -> 1 (re-scout 2026-10-23, loss 87 cp)
 dee51b5ee8d36f1c play 2 (0T13)g6f4 ; (0T13)Nf4 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 42 cp)
-df582d1f6a30be99 play 1 (1T11)g5e6 ; (1T11)Ne6+ | was play 10 | weight 10 -> 1 (loss 104 cp)
+df3e3e46673c9c24 play 3 (0T4)e2e3 ; (0T4)e3 | was play 5 | weight 5 -> 3 (re-check 2026-12-24, loss 39 cp)
+df582d1f6a30be99 know 0 (1T11)g5e6 ; (1T11)Ne6+ | was play 10 | demoted (re-check 2026-12-24): loses 110 cp against (1T11)c8d8
 dfe2966e203c7743 play 1 (0T16)e4d6 ; (0T16)Nd6+ | was play 10 | weight 2 -> 1 (re-scout 2026-10-23, loss 1184 cp)
 e0437a30ee6ddf18 play 1 (0T13)e2(0T9)e6 ; (0T13)Q>>xe6+~ (>L1) | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 69 cp)
 e246b42259977095 play 2 (0T20)e1e2 ; (0T20)Re2 | was play 10 | weight 10 -> 2 (loss 41 cp)
 e277af2889773c38 play 1 (0T15)g4e6 ; (0T15)Qxe6 | was play 10 | weight 10 -> 1 (loss 132 cp)
 e3daf6d8f6d33e69 know 0 (0T16)d2c4 ; (0T16)Nc4 | was play 10 | demoted (re-scout 2026-10-23): loses 73 cp (+-18) against the best move
 e3f34547a7d10888 play 1 (0T14)h8g6 ; (0T14)Ng6 | was play 10 | weight 10 -> 1 (loss 86 cp)
+e47db98c110b138b know 0 (0T2)c7c5 ; (0T2)c5 | was play 3 | demoted (re-check 2026-12-24): loses 84 cp against (0T2)c7c6
+e47db98c110b138b play 2 (0T2)e7e6 ; (0T2)e6 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 40 cp)
 e4d4cbb2a8a368d9 play 2 (0T10)g5f7 ; (0T10)Nxf7 | was play 3 | weight 3 -> 2 (re-scout 2026-10-23, loss 45 cp)
-e4e8aa1124a684d1 play 2 (0T14)f5e6 ; (0T14)fxe6+ | was play 10 | weight 10 -> 2 (loss 44 cp)
+e4e8aa1124a684d1 know 0 (0T14)f5e6 ; (0T14)fxe6+ | was play 10 | demoted (re-check 2026-12-24): loses 79 cp against (0T14)f1(0T9)f6
 e5323a7ca7d599fe know 0 (0T14)d2f3 ; (0T14)Nf3 | was play 10 | demoted: loses 156 cp (+-34) against the best move
 e5544d451090f838 know 0 (0T13)e4e5 ; (0T13)Qe5 | was play 3 | demoted (re-scout 2026-10-23): loses 77 cp (+-11) against the best move
 e569715ce70ecae8 play 1 (0T19)e4d6 ; (0T19)Nd6+ | was play 10 | weight 10 -> 1 (loss 1074 cp)
@@ -425,15 +496,22 @@ e73602544d2f359d play 1 (0T17)a5b7 ; (0T17)Nxb7 | was play 10 | weight 10 -> 1 (
 e8613d1b2a427313 play 1 (0T13)e3f4 ; (0T13)exf4 | was play 10 | weight 10 -> 1 (loss 98 cp)
 e8cd9cfdaebec8cc play 2 (0T22)c4e5 ; (0T22)Ne5+ | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 43 cp)
 e8d8fc6131822b45 play 1 (0T10)g5e6 ; (0T10)Nxe6+ | was play 10 | weight 10 -> 1 (loss 1113 cp)
+ea07215b8e9ba496 know 0 (0T3)b2b3 ; (0T3)b3 | was play 3 | demoted (re-check 2026-12-24): loses 55 cp against (0T3)g2g3
+ea07215b8e9ba496 play 2 (0T3)e2e3 ; (0T3)e3 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 42 cp)
 ea901f9c218733e5 play 1 (0T15)g4f5 ; (0T15)Qf5 | was play 10 | weight 3 -> 1 (re-scout 2026-10-23, loss 91 cp)
 eae7d177e7986cd0 know 0 (0T27)g7f7 ; (0T27)Rf7 | was play 10 | demoted (re-scout 2026-10-23): loses 69 cp (+-18) against the best move
 eb1d2f85514d96a2 know 0 (0T22)d6e6 ; (0T22)Rxe6 | was play 10 | demoted: loses 165 cp (+-43) against the best move
 eb1e7862f7220060 play 2 (0T18)h1g1 ; (0T18)Rg1 | was play 10 | weight 3 -> 2 (re-scout 2026-10-23, loss 46 cp)
 ec1562abda0f9488 play 1 (0T6)c4(0T3)f7 ; (0T6)Q>>xf7+~ (>L1) | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 1167 cp)
+ec48ab6cc2ff9189 know 0 (0T3)c2c3 ; (0T3)c3 | was play 3 | demoted (re-check 2026-12-24): loses 186 cp against (0T3)c1b2
+ec48ab6cc2ff9189 know 0 (0T3)g1h3 ; (0T3)Nh3 | was play 3 | demoted (re-check 2026-12-24): loses 143 cp against (0T3)c1b2
 ed470b697d1daba8 know 0 (0T10)g5e6 ; (0T10)Nxe6+ | was play 10 | demoted (re-scout 2026-10-23): loses 76 cp (+-18) against the best move
 ed86509f85614e5c know 0 (0T8)g4f2 ; (0T8)Nxf2 | was play 10 | demoted: loses 116 cp (+-43) against the best move
-ee482cdd08052cf8 play 1 (0T8)g1f3 ; (0T8)Nf3 | was play 10 | weight 10 -> 1 (loss 59 cp)
+ee3d309de5437cd4 know 0 (0T18)h3g4 ; (0T18)hxg4 | was play 10 | demoted (re-check 2026-12-24): loses 68 cp against (0T18)e4c5
+ee482cdd08052cf8 know 0 (0T8)g1f3 ; (0T8)Nf3 | was play 10 | demoted (re-check 2026-12-24): loses 114 cp against (0T8)g3f3
 ee60eb4a04ebea13 play 2 (0T6)d3f5 ; (0T6)Bf5 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 40 cp)
+eeb4c3ec7409df0b know 0 (0T3)f1d3 ; (0T3)Bd3 | was play 3 | demoted (re-check 2026-12-24): loses 56 cp against (0T3)b2b4
+eeb4c3ec7409df0b play 2 (0T3)h2h3 ; (0T3)h3 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 44 cp)
 ef22046b39010b67 know 0 (0T12)f4d6 ; (0T12)Bxd6 | was play 10 | demoted (re-scout 2026-10-23): loses 183 cp (+-18) against the best move
 ef68e7f811e152b9 know 0 (0T19)e2h5 ; (0T19)Qh5 | was play 10 | demoted (re-scout 2026-10-23): loses 153 cp (+-43) against the best move
 ef95dd203d24f0e2 know 0 (0T12)e2e1 ; (0T12)Qe1 | was play 10 | demoted: loses 138 cp (+-43) against the best move
@@ -444,10 +522,13 @@ f07a5cd2c7233f3e play 1 (0T14)e4d6 ; (0T14)Nd6+ | was play 10 | weight 10 -> 1 (
 f0c3c8007d7c9fdc know 0 (0T16)g5e4 ; (0T16)Nge4 | was play 10 | demoted (re-scout 2026-10-23): loses 65 cp (+-11) against the best move
 f0c3c8007d7c9fdc know 0 (0T16)g5h7 ; (0T16)Nh7 | was play 3 | demoted (re-scout 2026-10-23): loses 77 cp (+-11) against the best move
 f2601343af41a545 play 1 (0T14)f2e1 ; (0T14)Qe1 | was play 10 | weight 2 -> 1 (re-scout 2026-10-23, loss 72 cp)
+f41f9d5c678b72cb know 0 (0T3)f1d3 ; (0T3)Bd3 | was play 3 | demoted (re-check 2026-12-24): loses 83 cp against (0T3)b2b4
 f4a4e9a47c6e2927 know 0 (0T19)f1e1 ; (0T19)Rfe1 | was play 10 | demoted: loses 140 cp (+-18) against the best move
-f4af927fd0bf2be8 play 1 (0T12)e2e1 ; (0T12)Qe1 | was play 10 | weight 10 -> 1 (loss 61 cp)
+f4af927fd0bf2be8 know 0 (0T12)e2e1 ; (0T12)Qe1 | was play 10 | demoted (re-check 2026-12-24): loses 57 cp against (0T12)g5e4
 f4f5811ed9651af1 know 0 (0T22)d2e3 ; (0T22)Kxe3 | was play 10 | demoted: loses 90 cp (+-34) against the best move
-f588c976e60c58b8 play 3 (0T19)c5e4 ; (0T19)Ne4 | was play 10 | weight 10 -> 3 (loss 36 cp)
+f588c976e60c58b8 know 0 (0T19)c5e4 ; (0T19)Ne4 | was play 10 | demoted (re-check 2026-12-24): loses 103 cp against (0T19)a1e1
+f5f5832a2a7b007a play 3 (0T3)d8b6 ; (0T3)Qb6 | was play 10 | weight 10 -> 3 (re-check 2026-12-24, loss 36 cp)
+f66e54485103c94d play 2 (0T6)d1b3 ; (0T6)Qb3 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 41 cp)
 f76e34f839099c57 play 1 (0T13)f2e3 ; (0T13)fxe3 | was play 10 | weight 10 -> 1 (loss 1073 cp)
 f837f1299f333491 know 0 (0T15)g4h3 ; (0T15)Qh3 | was play 10 | demoted: loses 162 cp (+-18) against the best move
 f83afcf20a384f2b know 0 (0T16)d3h3 ; (0T16)Qh3 | was play 10 | demoted (re-scout 2026-10-23): loses 263 cp (+-100) against the best move
@@ -455,12 +536,15 @@ f8588894ee8e3c2f play 1 (0T20)c4e5 ; (0T20)Ne5+ | was play 10 | weight 10 -> 1 (
 f99ebe479647a47e know 0 (0T12)d2c4 ; (0T12)Nc4 | was play 10 | demoted: loses 62 cp (+-9) against the best move
 f9ba3eec6c1b0b49 play 2 (0T13)e2f3 ; (0T13)Qf3 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 50 cp)
 fa3916f5a13f4db2 play 1 (0T5)g4h5 ; (0T5)Qh5+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 74 cp)
+fa3cedc8cb38b41f know 0 (0T2)g7g5 ; (0T2)g5 | was play 5 | demoted (re-check 2026-12-24): loses 52 cp against (0T2)d7d5
 fa786906339f1b32 know 0 (0T18)b5b7 ; (0T18)Qxb7 | was play 10 | demoted: loses 1308 cp (+-43) against the best move
-fae853a9391e281e play 1 (0T13)h1f1 ; (0T13)Rf1 | was play 10 | weight 10 -> 1 (loss 59 cp)
+fae853a9391e281e know 0 (0T13)h1f1 ; (0T13)Rf1 | was play 10 | demoted (re-check 2026-12-24): loses 261 cp against (0T13)e2f3
 fb37071225dace39 play 2 (0T17)d2e4 ; (0T17)Nxe4 | was play 10 | weight 10 -> 2 (loss 46 cp)
 fb409a540dd41257 play 2 (0T6)e7e6 ; (0T6)e6 | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 48 cp)
 fc2e38ff44904343 know 0 (0T14)d1d3 ; (0T14)Qd3 | was play 10 | demoted: loses 72 cp (+-9) against the best move
-fccc85297a284d3f play 1 (0T18)e4c5 ; (0T18)Nxc5+ | was play 10 | weight 10 -> 1 (loss 78 cp)
-fd32e5008ed2fc9b play 1 (1T10)e6c8 ; (1T10)Qc8+ | was play 10 | weight 10 -> 1 (loss 78 cp)
+fccc85297a284d3f know 0 (0T18)e4c5 ; (0T18)Nxc5+ | was play 10 | demoted (re-check 2026-12-24): loses 85 cp against (0T18)e1c1
+fd32e5008ed2fc9b know 0 (1T10)e6c8 ; (1T10)Qc8+ | was play 10 | demoted (re-check 2026-12-24): loses 70 cp against (1T10)e6e7
 fe35e1d8c38be57b play 3 (0T15)f3h4 ; (0T15)Nh4 | was play 10 | weight 10 -> 3 (loss 39 cp)
+ff9378438719f02e know 0 (0T14)e2e4 ; (0T14)Qxe4 | was play 10 | demoted (re-check 2026-12-24): loses 69 cp against (0T14)d2e4
+ff9b4557c5a9ffc0 know 0 (0T3)c7c5 ; (0T3)c5 | was play 10 | demoted (re-check 2026-12-24): loses 74 cp against (0T3)f6g4
 ffbd23abda0b6ec2 know 0 (0T21)c1c2 ; (0T21)Kc2 | was play 10 | demoted: loses 94 cp (+-34) against the best move
