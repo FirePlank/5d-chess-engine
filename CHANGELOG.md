@@ -15,6 +15,7 @@ The bold line under a release is one direct match against the release before it,
 ### Changed
 
 - With one board to play, the capture that wins the most is searched before the moves that worked in similar positions: about 7% less time to the same depth at one and two timelines
+- The network got one more gentle pass that trains with its weights rounded the way the engine stores them, so the rounding no longer costs accuracy (+7.8 ± 6.5)
 
 ## [3.0.1] - 2026-12-24
 
