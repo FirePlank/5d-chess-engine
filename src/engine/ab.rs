@@ -1725,7 +1725,7 @@ impl AlphaBeta {
     /// scores, in games where it was also made to travel more often (100 = 75% of the points):
     /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9. Travels of 15 turns and more did better than
     /// scored, but a bonus for them only brings on worse ones.
-    fn present_behind(s: &State) -> i32 {
+    pub fn present_behind(s: &State) -> i32 {
         let (present, c) = s.get_present();
         let (amin, amax) = s.get_active_range();
         let (mut newest, mut holds) = (present, 0);

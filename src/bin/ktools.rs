@@ -5548,7 +5548,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let lone = a == z && s.get_board_size() == (8, 8);
                     let lv = if lone { &vals1 } else { &vals };
                     let g: i32 = (a..=z).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, h, lv)).sum();
-                    let add = match z - a + 1 { _ if lone => g * 5 / 4, 2 => g * 2, 3 | 4 => g * 3 / 2, _ => g * 5 / 4 };
+                    let add = match z - a + 1 { _ if lone => g * 5 / 4, 2 => g * 2, 3 | 4 => g * 3 / 2, _ => g * 5 / 4 } + AlphaBeta::present_behind(&s);
                     kept += 1;
                     if e.find_best_move(&s, &Limits { nodes: Some(lab as u64), ..Default::default() }, &stop, &mut |_| {}).is_none() { continue; }
                     let score = e.last_score().clamp(-20000, 20000) as f32;
