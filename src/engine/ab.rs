@@ -1034,9 +1034,9 @@ pub struct AlphaBeta {
     clock_skips: u32,
     /// Static evaluations and in-check status of recently seen positions.
     known: KnownCache,
-    /// `local::best_capture` of recently seen boards, by their `board_key` (direct-mapped; a
+    /// `local::capture_gain` of recently seen boards, by their `board_key` (direct-mapped; a
     /// hit is a full key match).
-    gain_memo: Vec<(u64, i32, Option<(u8, u8)>)>,
+    gain_memo: Vec<(u64, i32)>,
     /// Positions in check with no legal action, proven by the evasion search (the proof is
     /// the same every time: they are mated again without building the evasions).
     mated_memo: Vec<u64>,
@@ -1634,7 +1634,7 @@ impl AlphaBeta {
             known_check: None,
             clock_skips: 0,
             known: KnownCache::new(),
-            gain_memo: vec![(0, 0, None); 1 << GAIN_MEMO_BITS],
+            gain_memo: vec![(0, 0); 1 << GAIN_MEMO_BITS],
             mated_memo: vec![0; 1 << MATED_MEMO_BITS],
             lone_buf: CheckBuf::default(),
             lone_memo: vec![0; 1 << LONE_MEMO_BITS],
@@ -4023,6 +4023,7 @@ impl AlphaBeta {
             // Moves on different boards don't interact (barring jumps between boards), so
             // the pending captures resolve board by board and their gains add up.
             let present = s.get_present();
+            let height = s.get_board_size().1;
             let (amin, amax) = s.get_active_range();
             // A lone 8x8 timeline: the evaluation's material is the chess terms'.
             let lone = amin == amax && s.get_board_size() == (8, 8);
@@ -4030,7 +4031,20 @@ impl AlphaBeta {
             for l in amin..=amax {
                 let (t, c) = s.get_timeline_end(l);
                 if (t, c) == present {
-                    gain += self.board_capture(s, l, lone).0;
+                    let b = s.board(l, t, c);
+                    gain += {
+                    // The board's `board_key`, kept by the multiverse, and the board height
+                    // (promotions depend on it).
+                    let k = (s.multiverse().key_of(l, t, c) ^ (lone as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (height as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1;
+                    let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
+                    match self.gain_memo[i] {
+                        (key, g) if key == k => g,
+                        _ => {
+                            let g = super::local::capture_gain(b, c, height, if lone { &self.local_vals1 } else { &self.local_vals });
+                            self.gain_memo[i] = (k, g);
+                            g
+                        }
+                    } };
                 }
             }
             // (The gains of many boards are summed: kept within the evaluation range, never a
@@ -4611,13 +4625,6 @@ impl AlphaBeta {
         // The mate killer (see `mate_killers`) after the TT action.
         if ply <= MAX_PLY && !excl_node
             && let Some(a) = self.mate_killers[ply].clone()
-            && !remembered.iter().any(|r| same_moves(r, &a)) {
-                remembered.push(a);
-            }
-        // The capture that wins most on the only board to play, before the killers: with one board
-        // the refutation is mostly a capture, which the killers (moves of sibling nodes) rarely are.
-        if ply <= MAX_PLY && !excl_node && known_check != Some(true)
-            && let Some(a) = self.winning_capture(s)
             && !remembered.iter().any(|r| same_moves(r, &a)) {
                 remembered.push(a);
             }
@@ -5453,39 +5460,6 @@ impl AlphaBeta {
                 self.board_cuts[i] = (k, *m);
             }
         }
-    }
-
-    /// What the side to move can win by captures on timeline `l`'s last board alone, and the
-    /// capture that starts it (`local::best_capture`, memoised). `lone`: a lone 8x8 timeline.
-    fn board_capture(&mut self, s: &State, l: i32, lone: bool) -> (i32, Option<(u8, u8)>) {
-        let (t, c) = s.get_timeline_end(l);
-        let height = s.get_board_size().1;
-        // The board's `board_key`, kept by the multiverse, and the board height (promotions
-        // depend on it).
-        let k = (s.multiverse().key_of(l, t, c) ^ (lone as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (height as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1;
-        let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
-        let (key, g, m) = self.gain_memo[i];
-        if key == k {
-            return (g, m);
-        }
-        let (g, m) = super::local::best_capture(s.board(l, t, c), c, height, if lone { &self.local_vals1 } else { &self.local_vals });
-        self.gain_memo[i] = (k, g, m);
-        (g, m)
-    }
-
-    /// The best capture on the only board the side to move has to play, if it wins material.
-    fn winning_capture(&mut self, s: &State) -> Option<MoveSeq> {
-        let mut lines = s.mandatory_lines();
-        let l = lines.next()?;
-        if lines.next().is_some() {
-            return None;
-        }
-        let (amin, amax) = s.get_active_range();
-        let (from, to) = self.board_capture(s, l, amin == amax && s.get_board_size() == (8, 8)).1?;
-        let tl = crate::core::vec4::Vec4::new(0, 0, s.get_present().0, l);
-        let mut act = MoveSeq::new();
-        act.push(FullMove::new(crate::core::vec4::Vec4::from_xy(from as i32, tl), crate::core::vec4::Vec4::from_xy(to as i32, tl)));
-        Some(act)
     }
 
     /// `act` cut at an in-check quiescence node at `ply`: the killer there, the old one second.
