@@ -240,6 +240,10 @@ const NO_MATERIAL_DIV: i32 = 16;
 /// The search watches for the draw by repetition (`docs/repetition_rule.md`) only when the
 /// game's own last positions already go this many times round a loop.
 const REP_WATCH: usize = 3;
+/// `present_behind`: what holding the present costs and how much less per turn it is behind
+/// (100 = 4800).
+const BEHIND_COST: i32 = 2160;
+const BEHIND_TURN: i32 = 192;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -1706,12 +1710,34 @@ impl AlphaBeta {
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
         };
+        let v = v + Self::present_behind(s);
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
             e.eval = v;
             e.flags |= KNOWN_EVAL;
         });
         v
+    }
+
+    /// What the evaluation misses while the present is behind the newest boards, for the side to
+    /// move: the side whose timeline holds the present (it travelled back) does worse than
+    /// scored, the less so the further back it went. By game results against the engine's own
+    /// scores, in games where it was also made to travel more often (100 = 75% of the points):
+    /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9. Travels of 15 turns and more did better than
+    /// scored, but a bonus for them only brings on worse ones.
+    fn present_behind(s: &State) -> i32 {
+        let (present, c) = s.get_present();
+        let (amin, amax) = s.get_active_range();
+        let (mut newest, mut holds) = (present, 0);
+        for l in amin..=amax {
+            let end = s.get_timeline_end(l);
+            newest = newest.max(end.0);
+            if end == (present, c) {
+                holds += l.signum();
+            }
+        }
+        let own = if c { -holds.signum() } else { holds.signum() };
+        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
     }
 
     /// Whether a piece other than a king can still move: one on a timeline's latest board,
