@@ -164,9 +164,11 @@ fn london(more: &str) -> String {
 fn london_ng5_study_in_both_variants() {
     for variant in ["Standard - Turn Zero", "Standard"] {
         let b = Book::theory();
-        // 8...Bxf4: 9. exf4 is the main line, 9. Nxf7!? a sideline.
+        // 8...Bxf4: the study's main line 9. exf4 and its sideline 9. Nxf7!?, which the engine
+        // prefers (re-checked in Turn Zero only: docs/theory/book_recheck_1224.md).
+        let exf4 = if variant == "Standard" { 10 } else { 2 };
         let after_bxf4 = b.probe(&position(variant, &london("(0T8)d6f4 submit"))).expect("8...Bxf4");
-        assert!(after_bxf4.iter().any(|m| m.play && m.weight == 10 && m.lan == "(0T9)e3f4"), "{}", variant);
+        assert!(after_bxf4.iter().any(|m| m.play && m.weight == exf4 && m.lan == "(0T9)e3f4"), "{}", variant);
         assert!(after_bxf4.iter().any(|m| m.play && m.weight == 3 && m.lan == "(0T9)g5f7"), "{}", variant);
         // Black's 8th moves are known, not played (the study is White's repertoire).
         let after_ng5 = b.probe(&position(variant, &london(""))).expect("8. Ng5");
