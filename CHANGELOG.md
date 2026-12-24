@@ -12,6 +12,11 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- The network is averaged with one more pass at a third of the learning rate over 26 million positions, 14 million of them from older games but never trained on before (+11.2 ± 7.0)
+- The opening book was checked again with deeper searches, first moves included: 99 more moves are no longer recommended and 40 have a lower weight
+
 ## [3.0.0] - 2026-12-24
 
 **About 23 Elo better than 2.9.0** (+22.7 ± 7.5, 5,736 games).
