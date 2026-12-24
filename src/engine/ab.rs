@@ -4072,36 +4072,17 @@ impl AlphaBeta {
         let (mut best_proven, mut all_proven) = (false, true);
         // The evasion search ran out of steps (`Q_EVASION_STEPS`) before it ran out of evasions.
         let mut unknown = false;
-        let mut qkiller = if ply <= MAX_PLY { self.qkillers[ply].clone() } else { None };
-        if let Some(k) = qkiller.take()
-            && let Some(mark) = Self::make_checked(s, &k) {
-                let v = -self.qsearch(s, ply + 1, -beta, -alpha, qd - 1, None);
-                s.unmake(mark);
-                if self.aborted {
-                    return 0;
+        // Remembered evasions first, before paying for the action space: the quiescence killers,
+        // the board reply (`board_reply`: each evading board's last cutting move), and the capture
+        // that wins most on the only board to play.
+        let mut remembered: Vec<MoveSeq> = Vec::new();
+        if ply <= MAX_PLY {
+            let list = [self.qkillers[ply].clone(), self.qkillers2[ply].clone(), self.board_reply(s, ply), self.winning_capture(s)];
+            for r in list.into_iter().flatten() {
+                if remembered.iter().any(|k| same_moves(k, &r)) {
+                    continue;
                 }
-                // Searched: skipped when the evasions come round to it.
-                qkiller = Some(k);
-                any = true;
-                tried = 1;
-                best = v;
-                best_proven = self.proven;
-                all_proven &= self.proven;
-                if v > alpha {
-                    alpha = v;
-                    if v >= beta {
-                        return v;
-                    }
-                    if let Some(k) = &qkiller {
-                        self.pv_update(ply, k);
-                    }
-                }
-            }
-        // Then the earlier quiescence killer.
-        let mut qkiller2 = if ply <= MAX_PLY { self.qkillers2[ply].clone() } else { None };
-        if let Some(r) = qkiller2.take()
-            && !qkiller.as_ref().is_some_and(|k| same_moves(k, &r))
-            && let Some(mark) = Self::make_checked(s, &r) {
+                let Some(mark) = Self::make_checked(s, &r) else { continue };
                 let v = -self.qsearch(s, ply + 1, -beta, -alpha, qd - 1, None);
                 s.unmake(mark);
                 if self.aborted {
@@ -4122,38 +4103,9 @@ impl AlphaBeta {
                     }
                     self.pv_update(ply, &r);
                 }
-                qkiller2 = Some(r);
+                remembered.push(r);
             }
-        // Then the board reply (`board_reply`): each evading board's last cutting move.
-        let mut qreply = if ply <= MAX_PLY { self.board_reply(s, ply) } else { None };
-        if let Some(r) = qreply.take()
-            && !qkiller.as_ref().is_some_and(|k| same_moves(k, &r))
-            && !qkiller2.as_ref().is_some_and(|k| same_moves(k, &r))
-            && let Some(mark) = Self::make_checked(s, &r) {
-                let v = -self.qsearch(s, ply + 1, -beta, -alpha, qd - 1, None);
-                s.unmake(mark);
-                if self.aborted {
-                    return 0;
-                }
-                any = true;
-                tried += 1;
-                all_proven &= self.proven;
-                if v > best {
-                    best = v;
-                    best_proven = self.proven;
-                }
-                if v > alpha {
-                    alpha = v;
-                    if v >= beta {
-                        if ply <= MAX_PLY {
-                            self.set_qkiller(ply, &r);
-                        }
-                        return v;
-                    }
-                    self.pv_update(ply, &r);
-                }
-                qreply = Some(r);
-            }
+        }
         // Search the evasions.
         let mut nb = self.bufs.pop().unwrap_or_default();
         nb.order.cont = NO_CONT;
@@ -4207,16 +4159,7 @@ impl AlphaBeta {
                     }
                     break 'search false;
                 };
-                if qkiller.as_ref() == Some(&act) {
-                    qkiller = None;
-                    continue;
-                }
-                if qreply.as_ref().is_some_and(|r| same_moves(r, &act)) {
-                    qreply = None;
-                    continue;
-                }
-                if qkiller2.as_ref().is_some_and(|r| same_moves(r, &act)) {
-                    qkiller2 = None;
+                if remembered.iter().any(|r| same_moves(r, &act)) {
                     continue;
                 }
                 if tried + 1 < cap {
