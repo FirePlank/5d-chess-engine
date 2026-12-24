@@ -17,6 +17,7 @@ The bold line under a release is one direct match against the release before it,
 - The shipped network averages three long trainings instead of two, the new one with three passes over 15 million positions
 - The network is then trained for two more passes over 15.7 million positions at a third of the learning rate, and averaged with the one before (+13.9 ± 7.3)
 - A second round of the same training, with 0.8 million newer positions, is averaged in as well
+- The network is averaged with a further training of three passes over 17.7 million positions at the full learning rate (+20.4 ± 8.3)
 
 ## [2.9.0] - 2026-12-24
 
