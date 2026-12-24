@@ -204,14 +204,8 @@ const BOUND_INFO_MS: u128 = 1000;
 /// Late move reduction for the `index`-th action at `depth`: 1 + ln(depth) ln(index) / 3.
 #[inline]
 fn lmr(depth: i32, index: usize) -> i32 {
-    lmr_by(3.0, depth, index)
+    (1.0 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) as i32
 }
-#[inline]
-fn lmr_by(div: f32, depth: i32, index: usize) -> i32 {
-    (1.0 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / div) as i32
-}
-/// The divisor of `lmr` at nodes with one active timeline: there depth is worth the most.
-const LMR_DIV_ONE: f32 = 3.8;
 /// Ordering bonus of a checking semimove (above every capture).
 const CHECK_BONUS: i32 = 30_000;
 /// A search whose chosen root action took more than this share of an iteration's nodes, with
@@ -4837,10 +4831,6 @@ impl AlphaBeta {
         // Futility of quiet actions (Stockfish): the node's static evaluation, out of check at
         // non-PV nodes, and the margin's timeline scale (as reverse futility's).
         let fut_eval = if !pv && !node_check && !excl_node { Some(self.static_eval(s)) } else { None };
-        let lmr_div = {
-            let (amin, amax) = s.get_active_range();
-            if amin == amax { LMR_DIV_ONE } else { 3.0 }
-        };
         let fut_tl = {
             let (amin, amax) = s.get_active_range();
             (amax - amin + 1).max(3)
@@ -5052,10 +5042,10 @@ impl AlphaBeta {
                         if !reducible {
                             if !ic && !pv {
                                 // A bad capture set: the late-move formula, as a quiet action's.
-                                r = if bad_capture { lmr_by(lmr_div, depth, index) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
+                                r = if bad_capture { lmr(depth, index) - tt_pv as i32 } else { 1 }.clamp(0, (depth - 2).max(0));
                             }
                         } else if !ic || check_variant {
-                            r = lmr_by(lmr_div, depth, index) - tt_pv as i32;
+                            r = lmr(depth, index) - tt_pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
@@ -5083,7 +5073,7 @@ impl AlphaBeta {
                             r += (quiet && big_threat && !escape) as i32;
                             // (To a quiescence search only where the formula alone reaches the
                             // whole depth, as at the root.)
-                            let deep = lmr_by(lmr_div, depth, index) - 1 >= depth - 1;
+                            let deep = lmr(depth, index) - 1 >= depth - 1;
                             r = r.clamp(0, if deep { depth - 1 } else { depth - 2 });
                         }
                     }
@@ -5098,7 +5088,7 @@ impl AlphaBeta {
                     // margin growing with its reduced depth (squared), giving no check, is not
                     // searched; the margin grows with depth, so it converges.
                     if quiet && !pv && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
-                        let lmr_d = (depth - 1 - lmr_by(lmr_div, depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
                     } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
@@ -5112,7 +5102,7 @@ impl AlphaBeta {
                     // still bounds it.
                     if let Some(e) = fut_eval
                         && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) {
-                        let lmr_d = (depth - 1 - lmr_by(lmr_div, depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3;
                         if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                             s.unmake(mark);
