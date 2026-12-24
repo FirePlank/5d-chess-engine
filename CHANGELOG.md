@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- The shipped network averages three long trainings instead of two, the new one with three passes over 15 million positions
+
 ## [2.9.0] - 2026-12-24
 
 **About 29 Elo better than 2.8.0** (+29.0 ± 7.3, 5,988 games).
