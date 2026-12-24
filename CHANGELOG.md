@@ -18,6 +18,7 @@ The bold line under a release is one direct match against the release before it,
 - The network is averaged half and half with a run of three passes over 20 million positions that started from the 3.0.0 network (+7.1 ± 7.0)
 - The network is averaged, two thirds to one, with a second such run on other positions of the older games
 - The network is averaged, two thirds to one, with a run of three passes that started from the newer network (+7.7 ± 6.8)
+- Two more runs of three passes, with 14 million positions of older games that were never trained on before, make up 40% of the network
 - The opening book was checked again with deeper searches, first moves included: 99 more moves are no longer recommended and 40 have a lower weight
 
 ## [3.0.0] - 2026-12-24
