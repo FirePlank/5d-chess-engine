@@ -1,0 +1,252 @@
+# Changelog
+
+All notable changes to Kairos are documented in this file.
+
+The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.0.0/). Version numbers match the `version` field in `Cargo.toml` and follow playing strength, not API compatibility:
+
+- **major**: decided by hand
+- **minor**: a clear strength gain (usually 20 Elo or more) or a new game mode
+- **patch**: smaller gains, fixes and rule updates
+
+The bold line under a release is one direct match against the release before it, on one thread, from normal and book openings: at 8+0.08 up to 2.1.1, at 10+0.1 since. A figure after a single change comes from that change's own match against the code before it. These do not add up to the bold line. A change without a figure measured within the error of zero, or was not measured.
+
+## [Unreleased]
+
+## [2.9.0] - 2026-12-24
+
+**About 29 Elo better than 2.8.0** (+29.0 ± 7.3, 5,988 games).
+
+### Changed
+
+- For positions from games, the network now learns from how the game went on: half of its target is the engine's own score, the other half is both engines' later scores with the result at the end. Before, that half was 30% and only the result (+10.8 ± 6.9)
+- The network is trained for two passes over 14 million positions at once, 4 million of them from inside searches, at twice the earlier learning rate (+22.6 ± 8.4)
+- The shipped network averages two such trainings with the best of the shorter ones (+8.9 ± 6.8)
+
+## [2.8.0] - 2026-12-24
+
+**About 60 Elo better than 2.7.0** (+59.9 ± 7.6, 5,982 games).
+
+### Added
+
+- A penalty for holding the present back with your own timeline. Right after a short travel back it is about 0.4 pawns; it shrinks with every turn the present is behind the newest board and is gone after 11. The network cannot see how far behind the present is, and scored these travels too kindly (+15.2 ± 6.8)
+
+### Changed
+
+- The network is trained on game results again, next to positions from inside searches: 70% engine score and 30% result, on quiet positions of about 980,000 games (+13.3 ± 7.5, then +14.9 ± 7.2 with more games)
+- More of the search positions are labelled by 32,000-node searches instead of 8,000 (+7.9 ± 7.0)
+
+## [2.7.0] - 2026-12-23
+
+**About 46 Elo better than 2.6.0** (+46.1 ± 14.2, 1,624 games).
+
+### Added
+
+- The network sees every square from which a queen, rook, bishop or knight could check a king on its own board, and whether the piece could be captured there (+12.7 ± 7.1)
+- The network sees checks across boards: how many moves would check a king on a past board or another active timeline, and how many pieces already do. A timeline's own past is covered seven steps back, other timelines three (+20.7 ± 8.5 for the longer reach and a full training)
+
+### Changed
+
+- A node whose null move fails by less than about 0.2 pawns is searched a ply shallower
+- The network is retrained on 965,000 more search positions, 428,000 of them labelled at 32,000 nodes
+- **Breaking:** `EvalFile` loads only networks in this version's format (`KNNUE014`)
+
+## [2.6.0] - 2026-12-23
+
+**About 55 Elo better than 2.5.0** (+55.2 ± 13.7, 1,834 games).
+
+### Added
+
+- The network sees which pieces attack and defend each other on every board (+20.9 ± 8.4), how many squares each piece can go to (+11.1 ± 7.1), and each piece's cheapest attacker and its defence, so it can tell a hanging piece from a guarded one (+7.5 ± 7.1)
+- Boards read each other: the latest board of each active timeline takes in the other timelines' boards and its own last four half-turns (+10.8 ± 8.1)
+- Where nothing else gave a cutoff, single travels that create a timeline and move the present back are tested for mate. Losses to a mate that came unseen fell by 21%
+
+### Changed
+
+- The network decides the evaluation alone; the handcrafted evaluation had a 25% share. It is still used by levels 1 to 7, and `EvalBlend` now defaults to 100 (+15.4 ± 8.7, then +15.8 ± 8.9)
+- The network is trained on 15 million positions, including ones with captures still pending (+11.4 ± 7.7) and many-timeline positions labelled by 64,000-node searches. The file grows from 0.6 to 4.3 MB
+- Threads share finished depths and improved moves with each other: 4 threads reach a depth 1.37 times as fast as in 2.5.0. In the final vote every thread now has a real say, so one overly hopeful thread no longer outvotes three that agree
+- Reverse futility, futility, razoring and ProbCut margins are 20% tighter
+- No razoring right after the opponent answered a check
+- The browser build is about 7.5% faster, with the same moves
+- **Breaking:** `EvalFile` no longer loads networks made for 2.5.0 or earlier
+
+### Fixed
+
+- A mate could be called proven although one possible defence was never searched: an action that creates a timeline and also moves on a board that then falls out of the present
+- Helper threads could play root moves the search was told to leave out
+
+## [2.5.0] - 2026-12-22
+
+**About 30 Elo better than 2.4.0** (+30.5 ± 10.9, 3,418 games).
+
+### Changed
+
+- The network is trained on 3.9 million positions from inside the engine's own searches as well as positions from games. Most positions it has to judge never occur in a game
+- The network's output layers are separate for 1, 2, 3 to 4, and 5 or more active timelines (+7.4 ± 6.3)
+
+## [2.4.0] - 2026-12-21
+
+**About 52 Elo better with 4 threads** (+52.2 ± 28.6, 516 games at 4+0.04, against the version just before the thread change). Strength on one thread was not measured against 2.3.0 as a whole.
+
+### Added
+
+- Each board remembers a second move that caused a cutoff there, not only the last one
+
+### Changed
+
+- Threads split the work: an action another thread is already searching is put off to the end of the node, and actions that failed low are shared. A depth is reached 1.29 times as fast as before with 2 threads, 1.7 times with 4 and 2.07 times with 8. Until now 4 threads were no faster than one
+- Shallow null move cutoffs in the first three plies are verified by the normal search when the side to move is losing, and a winning move stays first when more root moves are added (+22.8 ± 11.2 together)
+- The small network that corrects the handcrafted evaluation is retrained on 1.25 million newer games (+9.5 ± 7.7)
+- A king next to a square that an enemy queen attacks and only the king defends counts as exposed, so quiet moves building an attack on it are no longer reduced or pruned (+7.7 ± 6.6)
+- Release builds are optimized with a recorded profile: about 9% more positions per second, same search
+- Opening book: 1...e6 is the main answer to 1. c3; 1...Nf6 is now rare
+
+### Fixed
+
+- Atomic 5D: every stalemate was scored as a draw. As on the site, a side whose kings are all on inactive timelines now loses, unless the same is true of the other side
+- 4-player free-for-all: the search ran past the depth it was asked for
+
+## [2.3.0] - 2026-12-20
+
+Strength against 2.2.5 was not measured as a whole.
+
+### Added
+
+- 4-player 5D, free-for-all and Teams, under the site's king capture rules (`vsearch`). Free-for-all uses a Monte Carlo tree search at full strength; Teams and levels 1 to 7 use alpha-beta
+- Seven-fold repetition: a game that goes round the same unbroken loop seven times is a draw, and the search knows it ([exact rule](docs/repetition_rule.md))
+- Past a node's action cap, up to 4 single travels are still searched if they create a timeline, move the present back and give check. This is how Kairos now sees sacrifices such as a bishop travelling to h7 (+20.5 ± 9.3 for the capturing ones)
+- Razoring: a position far enough below the window is checked by the capture search alone
+- Atomic and Duck 5D each have an evaluation network trained on self-play (+66.5 ± 4.4, then +28.0 ± 3.8, over Atomic, Duck and Hex together)
+
+### Changed
+
+- Pruned actions count toward a node's action cap (+18.8 ± 8.2), and from depth 5 the cap doubles with each ply instead of ending (+5.7 ± 5.0). In positions with many timelines a single node could go through more than a million actions
+- Root moves that repeat the same checking moves with different moves on other boards are reduced, as they already were deeper in the tree
+- The mate check for travels tries three completions of each travel instead of eight
+- The null move is skipped when a stored score already says it will fail, and the reverse futility margin follows the history of the opponent's last quiet action
+- More time is used while the best move creates a timeline
+- The score is close to 0 when only kings can still move, instead of claiming a win that cannot be forced
+- Displayed scores are recalibrated by timeline count: +100 means about a 75% chance of winning at any number of timelines. At six timelines it used to mean about 66%
+- Repetition draws score a hair above or below 0, so the search does not settle on the first draw it finds
+- Atomic, Duck and Hex 5D: principal variation search (+11.3 ± 6.8), aspiration windows (+12.3 ± 3.5), reverse futility except in Duck (+13.5 ± 9.2), and a small bonus for the side to move in Atomic and Hex
+- Atomic, Duck and Hex 5D: levels 1 to 7 now work as in standard 5D, with limited depth, a limited understanding of timelines and plausible mistakes. They used to add a random error to every score
+
+## [2.2.5] - 2026-12-14
+
+### Changed
+
+- Atomic, Duck and Hex 5D: the bonus for a spare timeline is halved, so the score jumps less after a time travel (in Hex about -10 instead of -20 after one travel)
+
+## [2.2.4] - 2026-12-14
+
+### Changed
+
+- Rule variants without check: a king taken on an inactive timeline ends the game at once, following the site's rule. It used to count only once that timeline became active. `"royalsSleep": true` in the position keeps the old rule for older games
+
+## [2.2.3] - 2026-12-14
+
+### Added
+
+- Atomic 5D's plus-shaped explosion, which reaches the four squares beside the capture instead of the eight around it (`"plusBlast": true` in the position). The site uses it for new games, without the shield rule: the 3×3 explosion gave White a forced win from the start
+
+## [2.2.2] - 2026-12-14
+
+### Changed
+
+- Atomic, Duck and Hex 5D: no bonus for the side with more boards to move. It made the score swing by about 3 pawns from one depth to the next
+
+### Fixed
+
+- Atomic 5D: the shield rule did not cover a capture made on the new timeline's first board itself, so the king there was still destroyed
+- Atomic, Duck and Hex 5D: castling on a small board, where the king lands on its rook's square, counted as a capture
+
+## [2.2.1] - 2026-12-14
+
+### Added
+
+- Standard 5D: quiet moves that cannot bring the evaluation back up to the window are not searched (futility pruning, +8.2 ± 7.9)
+- Atomic 5D's shield rule: a capture on the first board of a new timeline cannot destroy a king (`"youngSpares": true` in the position)
+
+## [2.2.0] - 2026-12-14
+
+Strength against 2.1.1 was not measured as a whole.
+
+### Added
+
+- Atomic, Duck and Hex 5D, the rule variants of 5D Chess Lab, with their own search and evaluation. The 5DUCI command is `vsearch <json>`, and the option `RuleVariants` lists the variants the build can play
+- ProbCut: a node is cut when its remembered capture, searched four plies shallower, beats the window by about half a pawn (+5.6 ± 5.5)
+
+### Changed
+
+- The capture search credits the captures still pending on each board by the number of active timelines: double with two, one and a half times with three or four, five quarters otherwise (+9.1 ± 6.1 for the first step, one and a half times with several timelines)
+- The reverse futility margin is halved right after a move that created a timeline
+
+## [2.1.1] - 2026-12-14
+
+**About 13 Elo better than 2.1.0** (+13.4 ± 8.2, 4,630 games).
+
+### Fixed
+
+- With one timeline, the capture search valued knights, rooks and queens at about a third of their worth, a rook below a bishop. It now uses the evaluation's own piece values (+16.5 ± 7.6)
+
+## [2.1.0] - 2026-12-14
+
+**About 23 Elo better than 2.0.1** (+22.9 ± 11.8, 2,492 games).
+
+### Added
+
+- JSON API: `search` takes `draft` and `require`, to search only the rest of a partly played turn. Hand and Brain on the site uses it
+- Quiet moves that lose material by exchange are pruned, with a margin that grows with depth
+
+### Changed
+
+- The capture search credits the captures still pending on each board at five quarters of their value (+13.5 ± 8.0)
+- The capture search tries three different defences to a check, and two at its last ply, instead of four (+8.2 ± 7.7 for the three), and one checking sacrifice by travel instead of two
+- Late captures whose kind has done badly before are reduced (+8.3 ± 6.5), and repeated captures are reduced more or less by their history
+- Late moves can be reduced all the way into the capture search
+- In check at depth 2 or less, half as many moves are searched
+- Mate checks reuse escapes that worked before: about 4% more positions per second with many timelines and up to 19% in other positions, same search
+
+### Fixed
+
+- Memory grew without limit in long analyses of positions with many timelines
+
+## [2.0.1] - 2026-12-13
+
+**About 8 Elo better than 2.0.0** (+8.3 ± 6.9, 7,052 games).
+
+### Changed
+
+- Late quiet moves are reduced by up to two plies less or more depending on their history (+8.2 ± 6.9), and by one more ply when the remembered best move is a capture or promotion (+9.1 ± 6.9)
+- Reverse futility uses a margin one ply smaller when the position is improving (+9.9 ± 6.9)
+- 30% more time when in check two moves in a row (+6.4 ± 4.4), and more when most moves lose to a mate
+- An unproven mate against Kairos no longer ends its thinking early
+
+## [2.0.0] - 2026-12-12
+
+The first packaged release. Development began on 2026-10-15; everything before this version is only in the commit history.
+
+### Added
+
+- Ready-made binaries for Windows (x64), macOS (Apple silicon and Intel) and Linux (x64 and ARM64), with faster `-avx2` builds for x64 and a `SHA256SUMS.txt`
+- The standard game with full 5D rules on boards up to 8x8 and all fairy pieces, over 5DUCI: clocks with increment and delay, `MultiPV`, `Threads`, `Hash`, an optional opening book (`OwnBook`) and strength levels 1 to 8 (`Skill Level`)
+- An evaluation made of a neural network (75%) and handcrafted terms (25%)
+
+[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v2.9.0...HEAD
+[2.9.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.8.0...v2.9.0
+[2.8.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.7.0...v2.8.0
+[2.7.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.6.0...v2.7.0
+[2.6.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.5.0...v2.6.0
+[2.5.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.4.0...v2.5.0
+[2.4.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.3.0...v2.4.0
+[2.3.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.2.5...v2.3.0
+[2.2.5]: https://github.com/FirePlank/5d-chess-engine/compare/v2.2.4...v2.2.5
+[2.2.4]: https://github.com/FirePlank/5d-chess-engine/compare/v2.2.3...v2.2.4
+[2.2.3]: https://github.com/FirePlank/5d-chess-engine/compare/v2.2.2...v2.2.3
+[2.2.2]: https://github.com/FirePlank/5d-chess-engine/compare/v2.2.1...v2.2.2
+[2.2.1]: https://github.com/FirePlank/5d-chess-engine/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.1.1...v2.2.0
+[2.1.1]: https://github.com/FirePlank/5d-chess-engine/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.0.1...v2.1.0
+[2.0.1]: https://github.com/FirePlank/5d-chess-engine/compare/v2.0.0...v2.0.1
+[2.0.0]: https://github.com/FirePlank/5d-chess-engine/releases/tag/v2.0.0
