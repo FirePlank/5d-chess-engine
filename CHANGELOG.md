@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- With one board to play, the capture that wins the most is searched before the moves that worked in similar positions: about 7% less time to the same depth at one and two timelines
+
 ## [3.0.1] - 2026-12-24
 
 **About 18 Elo better than 3.0.0** (+17.7 ± 7.0, 6,734 games).
