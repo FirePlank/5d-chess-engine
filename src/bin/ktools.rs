@@ -4350,6 +4350,12 @@ fn bookeval(args: &[String], out: &mut impl Write) {
         .map(|t| t.lines().filter_map(|l| l.split('\t').next().map(|s| s.to_string())).collect())
         .unwrap_or_default();
     let mut todo: Vec<u64> = order.iter().copied().filter(|k| !done.contains(&format!("{:016x}", k))).collect();
+    // BOOKEVAL_ONLY=<file>: only the positions whose keys (hex) are in it, one per line.
+    if let Ok(only) = std::env::var("BOOKEVAL_ONLY") {
+        let text = std::fs::read_to_string(only).expect("keys file");
+        let keys: std::collections::HashSet<&str> = text.split_whitespace().collect();
+        todo.retain(|k| keys.contains(format!("{:016x}", k).as_str()));
+    }
     todo.sort_by_key(|&k| turn_of(k));
     if let Ok(n) = std::env::var("BOOKEVAL_LIMIT") {
         todo.truncate(n.parse().unwrap_or(usize::MAX));
