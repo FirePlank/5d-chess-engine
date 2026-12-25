@@ -17,6 +17,10 @@ The bold line under a release is one direct match against the release before it,
 - With one board to play, the capture that wins the most is searched before the moves that worked in similar positions: about 7% less time to the same depth at one and two timelines
 - The network got one more gentle pass that trains with its weights rounded the way the engine stores them, so the rounding no longer costs accuracy (+7.8 ± 6.5)
 
+### Removed
+
+- Thirteen search rules from October to December that no longer gain anything with the current network: parts of the move histories, of the late move reductions and of the quiescence search
+
 ## [3.0.1] - 2026-12-24
 
 **About 18 Elo better than 3.0.0** (+17.7 ± 7.0, 6,734 games).
