@@ -248,10 +248,6 @@ const BEHIND_TURN: i32 = 192;
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
 const HISTORY_MAX: i32 = 16384;
-/// Low-ply history (Stockfish's): plies 1 to this, the most expensive nodes, also keep a
-/// history of their own, cleared each search, that orders their quiet semimoves with weight
-/// 4 / (ply + 1).
-const LOW_PLIES: usize = 3;
 /// Continuation history: weights (/1024) of the 1-ply (opponent's last action) and 2-ply (own
 /// previous action) follow-ups, and the divisor that brings them to butterfly-history units.
 const CONT_WEIGHTS: [i32; 2] = [1024, 712];
@@ -1001,10 +997,6 @@ pub struct AlphaBeta {
     /// The butterfly history's half for the node being searched: 1 << 17 in check (evasions
     /// learn apart from ordinary moves), else 0. Set on entry, restored on return.
     hist_chk: usize,
-    /// The node's ply if it has a low-ply history, else 0. Set and restored as `hist_chk`.
-    low_ply: usize,
-    /// The low-ply histories, each indexed as `history` without `hist_chk`'s bits.
-    low_history: Vec<i32>,
     /// Continuation history: by follow-up (1 or 2 plies back), side to move, the follow-up
     /// key of that earlier action and the follow-up key of a quiet semimove.
     cont_history: Vec<i16>,
@@ -1608,8 +1600,6 @@ impl AlphaBeta {
             tt,
             history: vec![0; 8 << 16],
             hist_chk: 0,
-            low_ply: 0,
-            low_history: vec![0; LOW_PLIES << 17],
             killers: vec![[None, None]; MAX_PLY + 1],
             mate_killers: vec![None; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
@@ -1870,18 +1860,6 @@ impl AlphaBeta {
         self.history[history_index_of(mover, m, black) | self.hist_chk] + self.cont_score(cont, follow_key(mover, m))
     }
 
-    /// The low-ply history's part in the ordering of the quiet semimove of history slot `i`.
-    #[inline]
-    fn low_value(&self, i: usize) -> i32 {
-        if self.low_ply == 0 { 0 } else { self.low_history[(self.low_ply - 1) << 17 | i] * 4 / (self.low_ply as i32 + 1) }
-    }
-
-    /// `quiet_value` as the ordering reads it, with the low-ply history.
-    #[inline]
-    fn order_value(&self, mover: Piece, m: &FullMove, black: bool, cont: [u32; 2]) -> i32 {
-        self.quiet_value(mover, m, black, cont) + self.low_value(history_index_of(mover, m, black))
-    }
-
     /// Weighted continuation history of the semimove with follow-up key `key`.
     #[inline]
     fn cont_score(&self, cont: [u32; 2], key: u16) -> i32 {
@@ -1923,7 +1901,7 @@ impl AlphaBeta {
                 if victim != NO_PIECE {
                     sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] / 4;
                 } else {
-                    sc += history.unwrap_or_else(|| self.order_value(mover, m, s.get_present().1, cont)) / 3;
+                    sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
                     // Moving a piece the null move showed under attack (Stockfish's old threat
                     // move, Lunar's threat history): the defence is on those boards.
                     // (Scaled by the threatened piece: a queen under attack more than a pawn.)
@@ -2004,7 +1982,7 @@ impl AlphaBeta {
                 hist.resize(u[n].max().map(|i| i as usize + 1).unwrap_or(0), 0);
                 for i in u[n].iter() {
                     if let Some((m, mover)) = info.branch_arrival(i) {
-                        hist[i as usize] = self.order_value(mover, &m, s.get_present().1, cont);
+                        hist[i as usize] = self.quiet_value(mover, &m, s.get_present().1, cont);
                     }
                 }
                 sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont, &threat));
@@ -2039,7 +2017,7 @@ impl AlphaBeta {
                         let p = st[i as usize - 1];
                         let mut sc = p.base;
                         if !p.capture {
-                            sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow) + self.low_value(p.history as usize)) / 3;
+                            sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
                         } else {
                             sc += self.cap_history[p.history as usize] / 4;
                         }
@@ -3534,7 +3512,7 @@ impl AlphaBeta {
             if victim != NO_PIECE {
                 v += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
             } else {
-                v += self.order_value(mover, m, s.get_present().1, cont) / 3 / 4;
+                v += self.quiet_value(mover, m, s.get_present().1, cont) / 3 / 4;
             }
             if m.from.tl() != m.to.tl() && victim == NO_PIECE {
                 v -= 300;
@@ -3976,9 +3954,9 @@ impl AlphaBeta {
 
     /// `qsearch` of the node's own position (already counted for repetitions).
     fn qsearch_here(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
-        let saved = (self.hist_chk, self.low_ply);
+        let saved = self.hist_chk;
         let v = self.qsearch_inner(s, ply, alpha, beta, qd, known_check);
-        (self.hist_chk, self.low_ply) = saved;
+        self.hist_chk = saved;
         v
     }
 
@@ -4030,7 +4008,6 @@ impl AlphaBeta {
         }
         let in_check = known_check.unwrap_or_else(|| self.in_check(s));
         self.hist_chk = (in_check as usize) << 17 | Self::multi_board_bit(s);
-        self.low_ply = 0;
         let leaf = qd <= 0 || ply >= MAX_PLY;
         // Royal captures are threatened: standing pat is unsound, so search evasions (the
         // static evaluation only matters at the depth limit).
@@ -4361,9 +4338,9 @@ impl AlphaBeta {
 
     /// `negamax` of the node's own position (already counted for repetitions).
     fn negamax_here(&mut self, s: &mut State, depth: i32, ply: usize, alpha: i32, beta: i32, pv: bool) -> i32 {
-        let saved = (self.hist_chk, self.low_ply);
+        let saved = self.hist_chk;
         let v = self.negamax_inner(s, depth, ply, alpha, beta, pv);
-        (self.hist_chk, self.low_ply) = saved;
+        self.hist_chk = saved;
         v
     }
 
@@ -4391,7 +4368,6 @@ impl AlphaBeta {
         let evaded = self.hist_chk >> 17 & 1 != 0;
         let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
         self.hist_chk = (known_check == Some(true)) as usize * (1 << 17) | Self::multi_board_bit(s);
-        self.low_ply = if ply <= LOW_PLIES { ply } else { 0 };
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
         let beta = beta.min(MATE - ply as i32 - 1);
@@ -5561,12 +5537,8 @@ impl AlphaBeta {
         let bonus = (150 * depth - 90).clamp(0, 1600);
         let malus = (bonus * 1168 / 795).min(2400);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
-        let low = self.low_ply.checked_sub(1).map(|p| p << 17);
         for m in act {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
-            if let Some(low) = low {
-                gravity(&mut self.low_history[low | history_index(s, m)], bonus);
-            }
         }
         let mut tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
@@ -5578,9 +5550,6 @@ impl AlphaBeta {
         let failed: Vec<FullMove> = tried.0.iter().filter(|m| !act.contains(m)).copied().collect();
         for m in &failed {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], -malus);
-            if let Some(low) = low {
-                gravity(&mut self.low_history[low | history_index(s, m)], -malus);
-            }
         }
         // Continuation history, the same way: the cutting action's semimoves up, those of the
         // quiet actions searched before it down, under the node's follow-up rows.
@@ -6120,7 +6089,6 @@ impl AlphaBeta {
         // History carries over between searches at half weight: the last move's statistics
         // still order this one, but this search's own cutoffs soon outweigh them.
         self.history.iter_mut().for_each(|h| *h /= 2);
-        self.low_history.fill(0);
         self.cap_history.iter_mut().for_each(|h| *h /= 2);
         self.cont_history.iter_mut().for_each(|h| *h /= 2);
     }
