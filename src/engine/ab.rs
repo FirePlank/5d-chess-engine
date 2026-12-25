@@ -94,9 +94,6 @@ const SING_MARGIN: i32 = 100;
 const SING_LINE_CAP: u8 = 3;
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
-/// Late-move reductions: a ply more or less per this much the static evaluation after the action
-/// is below or above alpha (see `negamax`).
-const LMR_EVAL: i32 = 2400;
 /// A combination of moves on several boards whose every move, played alone with the best moves
 /// elsewhere (in the star, see `AlphaBeta::star`), scored this far below alpha is reduced a
 /// ply more.
@@ -4794,12 +4791,6 @@ impl AlphaBeta {
                             r += (quiet && tt_cap) as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
-                            // The evaluation right after the action (the child needs it anyway): of
-                            // late actions searched in full, 6-10% beat alpha where it is above
-                            // alpha, 0.7% at up to 50 cp below, 0.1% further down.
-                            if !ic {
-                                r += (alpha + self.static_eval(s)).div_euclid(LMR_EVAL).clamp(-1, 2);
-                            }
                             r = r.clamp(0, depth - 2);
                         }
                     }
