@@ -110,8 +110,6 @@ const COMBO_MARGIN: i32 = RFP_MARGIN;
 const ROOT_LMR_MIN_INDEX: usize = 6;
 /// Moves kept on a board an action creating a timeline activates (`future_parts`).
 const ACTIVATED_MOVES: usize = 4;
-/// Ordering weight of such a move: its score divided by this (a tie-break).
-const FILLER_DIV: i32 = 64;
 /// Hypercuboids per checking travel in the root's mate-in-one probes. Root pre-search work is
 /// bounded by counts, not time, so it is the same on any machine and for any `movetime`.
 const ROOT_PROBE_STEPS: u32 = 2048;
@@ -480,8 +478,6 @@ struct TtEntry {
     proven: bool,
     /// The search that last wrote it (`TtTable::new_search`), for replacement.
     generation: u8,
-    /// The position was searched as a PV node, or its entry said so (Stockfish's ttPv).
-    was_pv: bool,
     score: i32,
     action: MoveSeq,
 }
@@ -716,7 +712,7 @@ impl TtTable {
         dst.assign_seq(action);
     }
 
-    fn store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, was_pv: bool) {
+    fn store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq) {
         let generation = self.generation.load(Ordering::Relaxed);
         let bucket = self.bucket(key);
         // The slot holding the position if any, else the least valuable: empty first, then the
@@ -757,7 +753,6 @@ impl TtTable {
         let proof_kept = same && e.key == key && e.proven && e.score.abs() >= MATE - 1000 && !proven;
         if proof_kept {
         } else if keep {
-            e.was_pv |= was_pv;
             Self::set_action(&mut e.action, action);
             if e.action.spilled() && !self.spilled.load(Ordering::Relaxed) {
                 self.spilled.store(true, Ordering::Relaxed);
@@ -771,7 +766,6 @@ impl TtTable {
             e.bound = bound;
             e.proven = proven;
             e.generation = generation;
-            e.was_pv = was_pv;
             e.score = score;
             Self::set_action(&mut e.action, action);
             if e.action.spilled() && !self.spilled.load(Ordering::Relaxed) {
@@ -1730,11 +1724,11 @@ impl AlphaBeta {
     }
 
     #[inline]
-    fn tt_store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq, was_pv: bool) {
+    fn tt_store(&self, key: u64, depth: i32, bound: Bound, score: i32, proven: bool, action: &MoveSeq) {
         if key == self.excl_key && self.excluded.is_some() {
             return;
         }
-        self.tt.store(key, depth, bound, score, proven, action, was_pv);
+        self.tt.store(key, depth, bound, score, proven, action);
     }
 
     fn check_abort(&mut self) -> bool {
@@ -1890,11 +1884,7 @@ impl AlphaBeta {
         let cont = scratch.cont;
         let threat = std::mem::take(&mut scratch.threat);
         let mut detector = if checks { Some(CheckDetector::new(info, s, scratch)) } else { None };
-        // A move on a board an action creating a timeline activates is mostly filler beside the
-        // timeline's creation: its score only breaks ties, so the action ranks by its travel.
-        let activated: Vec<usize> = Self::activated_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).collect();
         for n in axes.start..axes.end.min(dim) {
-            let filler = activated.contains(&n);
             let sc = &mut scores[n];
             sc.clear();
             if scratch.skip && n < fba && scratch.skipped.get(n).copied().unwrap_or(false) {
@@ -1960,7 +1950,6 @@ impl AlphaBeta {
                     }
                     _ => self.coord_score(s, info, n, i, &mut detector, recorded, cont, &threat),
                 };
-                let score = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
                 sc[i as usize] = score;
                 v.push(((!((score as u32) ^ 0x8000_0000) as u64) << 32) | i as u64);
             }
@@ -1987,26 +1976,6 @@ impl AlphaBeta {
     /// inactive timelines), and those of them an action creating a timeline makes playable: an
     /// inactive line the new one activates, ending on the side to move's turn at or before the
     /// present (it must then be played).
-    /// The inactive lines an action creating a timeline activates whose last board is the side
-    /// to move's, at or before the present (it must then be played too).
-    fn activated_lines(s: &State) -> Vec<i32> {
-        let present = s.get_present();
-        let (amin, amax) = s.get_active_range();
-        let (lo, hi) = s.get_lines_range();
-        if amin == lo && amax == hi {
-            return Vec::new();
-        }
-        let nl = s.new_line();
-        let (na, nb) = active_range_for(s.multiverse().layout(), lo.min(nl), hi.max(nl));
-        (lo..=hi)
-            .filter(|&l| (l < amin || l > amax) && l >= na && l <= nb)
-            .filter(|&l| {
-                let e = s.get_timeline_end(l);
-                e <= present && e.1 == present.1
-            })
-            .collect()
-    }
-
     fn optional_axes(s: &State, info: &HcInfo) -> (Vec<usize>, Vec<usize>) {
         let present = s.get_present();
         let (amin, amax) = s.get_active_range();
@@ -3331,14 +3300,12 @@ impl AlphaBeta {
             let cont = scratch.cont;
             let threat = std::mem::take(&mut scratch.threat);
             let mut detector = Some(CheckDetector::new(info, s, scratch));
-            let filler = Self::activated_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).any(|n| n == fba);
             let sc = &mut scores[fba];
             sc.clear();
             sc.resize(u[fba].max().map(|i| i as usize + 1).unwrap_or(0), 0);
             for i in std::iter::once(0).chain(needed.iter().copied()) {
                 if u[fba].contains(i) {
-                    let score = self.coord_score(s, info, fba, i, &mut detector, None, cont, &threat);
-                    sc[i as usize] = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
+                    sc[i as usize] = self.coord_score(s, info, fba, i, &mut detector, None, cont, &threat);
                 }
             }
             let o = &mut orders.lists[fba];
@@ -3373,7 +3340,6 @@ impl AlphaBeta {
 
     fn action_score(&self, s: &State, act: &MoveSeq, ply: usize) -> i32 {
         let mut sc = 0;
-        let activated = Self::activated_lines(s);
         let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
         for m in act {
             let (mover, victim) = mover_victim(s, m);
@@ -3386,8 +3352,7 @@ impl AlphaBeta {
             if m.from.tl() != m.to.tl() && victim == NO_PIECE {
                 v -= 300;
             }
-            // (A move on a board activated by the action's new timeline: see `node_ordering`.)
-            sc += if m.from.l() == m.to.l() && activated.contains(&m.from.l()) { v / FILLER_DIV } else { v };
+            sc += v;
         }
         if ply <= MAX_PLY {
             if self.killers[ply][0].as_ref() == Some(act) {
@@ -4215,15 +4180,14 @@ impl AlphaBeta {
                     return Ok((sc, e.proven));
                 }
             }
-            Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv))
+            Err(if e.action.is_empty() { None } else { Some(e.action.clone()) })
         });
-        let mut tt_was_pv = false;
         match probe {
             Some(Ok((sc, proven))) => {
                 self.proven = proven;
                 return sc;
             }
-            Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
+            Some(Err(a)) => tt_action = a,
             None => {}
         }
         // The depth this node was asked for: the one another thread's visit is asked for too.
@@ -4232,9 +4196,6 @@ impl AlphaBeta {
             self.proven = false;
             return v;
         }
-        // On a PV now or once (Stockfish's ttPv): stored with the node's entry, and its late
-        // actions are reduced a ply less (a former PV node is where the best line may return).
-        let tt_pv = pv || tt_was_pv;
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
         let before_iir = depth;
@@ -4444,7 +4405,7 @@ impl AlphaBeta {
             if alpha >= beta {
                 self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
-                self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                 self.proven = proven;
                 return best;
             }
@@ -4486,7 +4447,7 @@ impl AlphaBeta {
                 if pv {
                     self.pv_update(ply, &act);
                 }
-                self.tt_store(key, depth, Bound::Exact, mate_to_tt(v, ply), true, &act, tt_pv);
+                self.tt_store(key, depth, Bound::Exact, mate_to_tt(v, ply), true, &act);
                 self.proven = true;
                 return v;
             }
@@ -4520,7 +4481,7 @@ impl AlphaBeta {
                 self.bufs.push(nb);
                 self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
-                self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                 self.proven = proven;
                 return best;
             }
@@ -4559,9 +4520,6 @@ impl AlphaBeta {
         let mut batch_size = 1;
         // The captures and promotions searched so far (see `repeats_tactics`).
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
-        // Each mandatory board's remembered cutting move (`board_cuts`): an action playing it
-        // there is ordered earlier within its batch, by BOARD_MOVE_BONUS per such board.
-        let board_moves = self.board_moves(s);
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
@@ -4649,9 +4607,8 @@ impl AlphaBeta {
                             let weak = !pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
-                            let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
-                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, sloss));
+                            batch.push((self.action_score(s, &act, ply), act, weak, in_star, off, cpart, sloss));
                         }
                     }
                 }
@@ -4770,7 +4727,7 @@ impl AlphaBeta {
                                 r = 1.min(depth - 2);
                             }
                         } else if !ic || check_variant {
-                            r = lmr(depth, index) - tt_pv as i32;
+                            r = lmr(depth, index) - pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
@@ -4878,7 +4835,7 @@ impl AlphaBeta {
                                 self.pv_update(ply, &act);
                                 // For the threads searching this node too (`TtTable::raised`).
                                 if self.smp && v < beta && v.abs() < MATE - 1000 && !excl_node {
-                                    self.tt_store(key, depth, Bound::Lower, v, false, &act, tt_pv);
+                                    self.tt_store(key, depth, Bound::Lower, v, false, &act);
                                 }
                             }
                         }
@@ -4886,7 +4843,7 @@ impl AlphaBeta {
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
                         let proven = mate_proven(best, best_proven, false);
-                        self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                        self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                         self.proven = proven;
                         break 'search Some(best);
                     }
@@ -4930,7 +4887,7 @@ impl AlphaBeta {
                 if alpha >= beta {
                     self.on_cutoff(s, &act, depth, ply);
                     let proven = mate_proven(best, best_proven, false);
-                    self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                    self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                     self.proven = proven;
                     outcome = Some(best);
                     break;
@@ -4950,7 +4907,7 @@ impl AlphaBeta {
                 if pv {
                     self.pv_update(ply, &act);
                 }
-                self.tt_store(key, depth, Bound::Exact, mate_to_tt(v, ply), true, &act, tt_pv);
+                self.tt_store(key, depth, Bound::Exact, mate_to_tt(v, ply), true, &act);
                 self.proven = true;
                 return v;
             }
@@ -5047,7 +5004,7 @@ impl AlphaBeta {
                         if alpha >= beta {
                             self.on_cutoff(s, &act, depth, ply);
                             let proven = mate_proven(best, best_proven, false);
-                            self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+                            self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action);
                             self.proven = proven;
                             break 'widen Some(best);
                         }
@@ -5105,7 +5062,7 @@ impl AlphaBeta {
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
         // deeper searches of this node.
         if bound != Bound::Upper || (exhausted && !skipped) {
-            self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+            self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action);
         } else if self.smp && !pv && !excl_node && best.abs() < MATE - 1000 {
             self.tt.store_fail_low(key, asked, best, self.thread_id);
         }
@@ -5269,25 +5226,6 @@ impl AlphaBeta {
     /// of the last action that cut on that exact board (`board_cuts`), else the killers' move
     /// from it. With several boards a whole killer is rarely legal again (a filler move on one
     /// board changes it), while each board recurs all over the tree with the same refutation.
-    /// The remembered cutting move (`board_cuts`) of each mandatory board that has one.
-    fn board_moves(&self, s: &State) -> Vec<FullMove> {
-        let player = s.get_present().1;
-        let mut out = Vec::new();
-        for l in s.mandatory_lines() {
-            let (t, _) = s.get_timeline_end(l);
-            if s.get_board_ptr(l, t, player).is_none() {
-                continue;
-            }
-            let k = s.multiverse().key_of(l, t, player);
-            let i = k as usize & (BOARD_CUTS - 1);
-            let e = self.board_cuts[i];
-            if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
-                out.push(e.1);
-            }
-        }
-        out
-    }
-
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
         let player = s.get_present().1;
         let mut out = MoveSeq::new();
@@ -7177,8 +7115,6 @@ mod tests {
     }
 }
 
-/// Ordering bonus per board on which an action plays that board's remembered cutting move.
-const BOARD_MOVE_BONUS: i32 = 3000;
 /// Entries of `AlphaBeta::board_cuts` (a power of two).
 const BOARD_CUTS: usize = 1 << 16;
 
