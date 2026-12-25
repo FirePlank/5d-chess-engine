@@ -77,6 +77,9 @@ pub const HIDDEN: usize = 32;
 /// the landings that check a royal of another board where the piece can be captured, those where it
 /// cannot, and the pieces that attack one already.
 pub const NX: usize = 3 * 2 * 3;
+/// Board layer inputs: both views' accumulators (the side to move's first), then each view's
+/// products of the two halves of its own.
+const BOARD_INPUTS: usize = 3 * ACC;
 /// Head inputs: pooled embeddings per role, role counts, dense inputs, cross checks (each count,
 /// then whether there is any).
 const INPUTS: usize = ROLES * EMB + ROLES + ND + 2 * NX;
@@ -86,6 +89,8 @@ pub const SHIFT: u32 = 6;
 /// The same for the head's hidden layer, whose inputs reach past `ONE` (pooled sums and counts),
 /// so that a coarse weight's rounding would show in the score.
 pub const HEAD_SHIFT: u32 = 8;
+/// Extra precision of the squares' output weights.
+pub const SQUARE_SHIFT: u32 = 11;
 /// Fixed-point bits of the dense input scales and of the output scale.
 pub const FIX: u32 = 16;
 /// Boards back along a timeline a board missing from the cache looks for one to update from.
@@ -783,7 +788,7 @@ impl Rows {
     const NONE: Rows = Rows { n: 0, f: [[0; 1152]; 2] };
 }
 
-const MAGIC: &[u8; 8] = b"KNNUE014";
+const MAGIC: &[u8; 8] = b"KNNUE016";
 /// The file's header after `MAGIC` (as u32), which has to match.
 const LAYOUT: [usize; 12] = [NB, NROWS, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
 pub const BUCKETS: usize = 4;
@@ -814,7 +819,8 @@ pub struct Model {
     ft_b: Vec<i16>,
     /// [NA][acc], added to the same accumulators.
     att_w: Vec<i8>,
-    /// [2 * acc][emb] (input-major) at scale 64; bias at `ONE` * 64.
+    /// [`BOARD_INPUTS`][emb] (input-major) at scale 64 (the products' at 64 * 128 / `ONE`); bias
+    /// at `ONE` * 64.
     l2_w: Vec<i8>,
     l2_b: Vec<i32>,
     /// What a board's embedding adds to that of a latest board linked to it, before the clamp, by
@@ -831,6 +837,8 @@ pub struct Model {
     head_b: Vec<i32>,
     /// Output weights at scale 64 and bias at `ONE` * 64; the score is (out * out_q) >> FIX.
     out_w: Vec<i32>,
+    /// Those of the hidden units' squares, at scale 64 / `ONE` << `SQUARE_SHIFT`.
+    sq_w: Vec<i32>,
     out_b: Vec<i32>,
     out_q: i32,
     /// `l2_w` by groups of 4 inputs: [input / 4][emb][4] (one `maddubs` group per output).
@@ -901,7 +909,7 @@ fn shr_round(x: i64, bits: u32) -> i64 {
 impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
         if bytes.len() < 56 || bytes[..8] != *MAGIC {
-            return Err("not a kairos NNUE file (KNNUE014)".into());
+            return Err("not a kairos NNUE file (KNNUE016)".into());
         }
         let have: Vec<usize> = bytes[8..56].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize).collect();
         if have != LAYOUT {
@@ -919,7 +927,7 @@ impl Model {
         let ft_w = i16s(take(2 * NB * ACC)?);
         let ft_b = i16s(take(2 * ACC)?);
         let att_w = i8s(take(NROWS * ACC)?);
-        let l2_w = i8s(take(2 * ACC * EMB)?);
+        let l2_w = i8s(take(BOARD_INPUTS * EMB)?);
         let l2_b = i32s(take(4 * EMB)?);
         let link_w = i8s(take(NL * EMB * EMB)?);
         let link_b = i32s(take(4 * NL * EMB)?);
@@ -927,6 +935,7 @@ impl Model {
         let head_w = i16s(take(2 * BUCKETS * INPUTS * HIDDEN)?);
         let head_b = i32s(take(4 * BUCKETS * HIDDEN)?);
         let out_w = i32s(take(4 * BUCKETS * HIDDEN)?);
+        let sq_w = i32s(take(4 * BUCKETS * HIDDEN)?);
         let out_b = i32s(take(4 * BUCKETS)?);
         let out_q = i32s(take(4)?)[0];
         if at != bytes.len() {
@@ -940,6 +949,10 @@ impl Model {
                 return Err(format!("head unit {} can reach {}, past i32", k, bound));
             }
         }
+        // Nor can the squares' sum.
+        if sq_w.chunks_exact(HIDDEN).any(|w| w.iter().map(|&x| (x as i64).abs()).sum::<i64>() * (ONE * ONE) as i64 > i32::MAX as i64 >> 1) {
+            return Err("the squares can pass i32".into());
+        }
         // No accumulator can leave i16: the bias plus the largest weights of a full board.
         for j in 0..ACC {
             let mut col: Vec<i32> = (0..NB).map(|f| (ft_w[f * ACC + j] as i32).abs()).collect();
@@ -949,7 +962,7 @@ impl Model {
                 return Err(format!("accumulator {} can reach {}, past i16", j, bound));
             }
         }
-        Ok(Model { ft_w, ft_b, att_w, l2_w, l2_b, link_w, link_b, link_c: Vec::new(), dense_m, head_w, head_b, out_w, out_b, out_q, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
+        Ok(Model { ft_w, ft_b, att_w, l2_w, l2_b, link_w, link_b, link_c: Vec::new(), dense_m, head_w, head_b, out_w, sq_w, out_b, out_q, l2_c: Vec::new(), head_p: Vec::new() }.with_layouts())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -964,7 +977,7 @@ impl Model {
         self.link_b.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.dense_m.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         self.head_w.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
-        self.head_b.iter().chain(&self.out_w).chain(&self.out_b).chain([&self.out_q]).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
+        self.head_b.iter().chain(&self.out_w).chain(&self.sq_w).chain(&self.out_b).chain([&self.out_q]).for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
         b
     }
 
@@ -982,7 +995,7 @@ impl Model {
             ft_w: (0..NB * ACC).map(|_| r(-24, 24) as i16).collect(),
             ft_b: (0..ACC).map(|_| r(-40, 80) as i16).collect(),
             att_w: (0..NROWS * ACC).map(|_| r(-9, 9) as i8).collect(),
-            l2_w: (0..2 * ACC * EMB).map(|_| r(-40, 40) as i8).collect(),
+            l2_w: (0..BOARD_INPUTS * EMB).map(|_| r(-40, 40) as i8).collect(),
             l2_b: (0..EMB).map(|_| r(-2000, 4000)).collect(),
             link_w: (0..NL * EMB * EMB).map(|_| r(-12, 12) as i8).collect(),
             link_b: (0..NL * EMB).map(|_| r(-900, 900)).collect(),
@@ -991,6 +1004,7 @@ impl Model {
             head_w: (0..BUCKETS * INPUTS * HIDDEN).map(|_| r(-120, 120) as i16).collect(),
             head_b: (0..BUCKETS * HIDDEN).map(|_| r(-8000, 16000)).collect(),
             out_w: (0..BUCKETS * HIDDEN).map(|_| r(-200, 200)).collect(),
+            sq_w: (0..BUCKETS * HIDDEN).map(|_| r(-800, 800)).collect(),
             out_b: vec![0; BUCKETS],
             out_q: 1 << 14,
             l2_c: Vec::new(),
@@ -1002,7 +1016,7 @@ impl Model {
     /// The kernels' weight layouts (`l2_c`, `head_p`) from the file's.
     fn with_layouts(mut self) -> Model {
         let hd = HIDDEN;
-        self.l2_c = by_4_inputs(&self.l2_w, 2 * ACC, EMB);
+        self.l2_c = by_4_inputs(&self.l2_w, BOARD_INPUTS, EMB);
         self.link_c = by_4_inputs(&self.link_w, EMB, EMB);
         self.head_p = vec![0; self.head_w.len()];
         let size = INPUTS * hd;
@@ -1170,12 +1184,19 @@ impl Model {
     /// `acc` (both views, white's first).
     fn embed(&self, acc: &[i16], stm: bool, out: &mut [i16]) {
         let (own, other) = if stm { (&acc[ACC..2 * ACC], &acc[..ACC]) } else { (&acc[..ACC], &acc[ACC..2 * ACC]) };
-        let mut a = [0u8; 2 * ACC];
+        let mut a = [0u8; BOARD_INPUTS];
         for (x, &v) in a[..ACC].iter_mut().zip(own) {
             *x = v.clamp(0, ONE as i16) as u8;
         }
-        for (x, &v) in a[ACC..].iter_mut().zip(other) {
+        for (x, &v) in a[ACC..2 * ACC].iter_mut().zip(other) {
             *x = v.clamp(0, ONE as i16) as u8;
+        }
+        let (views, products) = a.split_at_mut(2 * ACC);
+        for (view, out) in views.chunks_exact(ACC).zip(products.chunks_exact_mut(ACC / 2)) {
+            let (x, y) = view.split_at(ACC / 2);
+            for ((o, &x), &y) in out.iter_mut().zip(x).zip(y) {
+                *o = ((x as u16 * y as u16 + 64) >> 7) as u8;
+            }
         }
         let mut sum = [0i32; EMB];
         sum.copy_from_slice(&self.l2_b);
@@ -1227,9 +1248,13 @@ impl Model {
         sum.copy_from_slice(&self.head_b[k * hd..(k + 1) * hd]);
         kernels::pairs(x, &self.head_p[k * size..(k + 1) * size], sum);
         let mut out = self.out_b[k] as i64;
-        for (&s, &w) in sum.iter().zip(&self.out_w[k * hd..(k + 1) * hd]) {
-            out += (s >> HEAD_SHIFT).clamp(0, ONE) as i64 * w as i64;
+        let mut squares = 0;
+        for ((&s, &w), &q) in sum.iter().zip(&self.out_w[k * hd..(k + 1) * hd]).zip(&self.sq_w[k * hd..(k + 1) * hd]) {
+            let v = (s >> HEAD_SHIFT).clamp(-ONE, ONE);
+            out += v.max(0) as i64 * w as i64;
+            squares += v * v * q;
         }
+        out += shr_round(squares as i64, SQUARE_SHIFT);
         shr_round(out * self.out_q as i64, FIX) as i32
     }
 
@@ -1620,7 +1645,7 @@ mod kernels {
             } else {
                 // The non-zero groups first, without branching on each (zeros come and go
                 // unpredictably), then only those in order.
-                let mut nz = [0u16; 2 * super::ACC / 4];
+                let mut nz = [0u16; super::BOARD_INPUTS / 4];
                 let mut n = 0;
                 for (c, x) in a.chunks_exact(4).enumerate() {
                     *nz.get_unchecked_mut(n) = c as u16;
@@ -1883,7 +1908,7 @@ mod tests {
             z >> 8
         };
         for _ in 0..200 {
-            let a: Vec<u8> = (0..2 * ACC).map(|_| if r() % 3 == 0 { 0 } else { (r() % 128) as u8 }).collect();
+            let a: Vec<u8> = (0..BOARD_INPUTS).map(|_| if r() % 3 == 0 { 0 } else { (r() % 128) as u8 }).collect();
             let (mut s1, mut s2) = (vec![7i32; 32], vec![7i32; 32]);
             kernels::chunks4(&a, &m.l2_c, &mut s1);
             kernels::chunks4_scalar(&a, &m.l2_c, &mut s2);
