@@ -237,7 +237,7 @@ jobs:
           # games at once as its cores hold (one engine thinks at a time in a game).
           th="${{ needs.setup.outputs.threads }}"
           conc=$(( $(nproc) / th )); [ "$conc" -ge 1 ] || conc=1
-          topts=""; [ "$th" -gt 1 ] && topts="--new-option Threads=$th --base-option Threads=1"
+          topts=""; [ "$th" -gt 1 ] && topts="--new-option Threads=$th --base-option Threads=$th"
           # Self-play data (selfplay: true): new and old may be the same engine; every game gets
           # its own generated opening of book_plies actions (any candidate within book_margin of the
           # best), and with --nodes each search gets +-15% of them so games keep diverging.
