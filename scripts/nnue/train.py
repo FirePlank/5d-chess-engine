@@ -20,13 +20,12 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
 
-NB = 12 * 2 * 64 + 4 * 2 * 64   # board features (nnue::NB)
 # nnue::ROLES (NNUE_ROLES for exports made with the past boards' roles).
 ROLES = int(__import__('os').environ.get('NNUE_ROLES', 6))
 # Dense inputs (nnue::ND); NNUE_ND for exports made with more of the handcrafted terms.
 ND = int(__import__('os').environ.get('NNUE_ND', 2 * 54 + 2 * 30 + 4))
 NR = 2 * 12 * 9 * 5 * 2 * 2 + 2 * 12 * 12 * 5 * 2  # relation features (nnue::NR)
-MAGIC = b'KNNUE014'
+MAGIC = b'KNNUE017'
 # One head per bucket of the active timeline count (nnue::bucket): 1, 2, 3-4, 5 or more.
 BUCKETS, LINES = 4, ND - 4
 REC = np.dtype([('h', '<f4', 4), ('d', '<i2', ND)])
@@ -81,7 +80,10 @@ _PRICE = [5, 4, 2, 2, 3, 1]
 # Check features (nnue::NC), after those: every square a queen, bishop, knight or rook can go to and
 # check an enemy royal from, on its own board, as (kind, side, safe from capture, square).
 NC = 4 * 2 * 2 * 64
-NROWS = NA + NM + NS + NC
+# Unmoved features (nnue::NU), after those: every king and rook that may still castle, as (king or
+# rook, side, square).
+NU = 2 * 2 * 64
+NROWS = NA + NM + NS + NC + NU
 _MERGED = [0, 1, 2, 3, 4, 5, -9, -9, 5, 1, 1, 0]
 _RAYS = [(1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)]
 _JUMPS = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)]
@@ -193,6 +195,8 @@ def attack_features(own, offsets, heights):
     dev, nb = own.device, len(offsets)
     board = torch.repeat_interleave(torch.arange(nb, device=dev), torch.diff(offsets, append=offsets.new_tensor([len(own)])))
     piece = own < NK * 128
+    still = ~piece & (own < NK * 128 + NU)
+    unmoved, ub = own[still] - NK * 128, board[still]
     f, board = own[piece], board[piece]
     y, x = (f >> 3) & 7, f & 7
     code = torch.tensor([k * 2 + e for k in _MERGED for e in (0, 1)], device=dev)[f >> 6]
@@ -287,6 +291,10 @@ def attack_features(own, offsets, heights):
             b = torch.cat([b, on])
             f = torch.cat([f, NA + NM + NS + row * 64 + y * 8 + x])
             other = torch.cat([other, NA + NM + NS + (row ^ 2) * 64 + (heights[on] - 1 - y) * 8 + x])
+    b = torch.cat([b, ub])
+    f = torch.cat([f, NA + NM + NS + NC + unmoved])
+    sq = unmoved & 63
+    other = torch.cat([other, NA + NM + NS + NC + ((unmoved >> 6) ^ 1) * 64 + (heights[ub] - 1 - (sq >> 3)) * 8 + (sq & 7)])
     b, order = torch.sort(b)
     n = torch.bincount(b, minlength=nb)
     maps = (cover.view(12, nb, 144)[:, :, inside], lines.view(3, 2, nb, 144)[:, :, :, inside], grid.view(nb, 144)[:, inside], royals.view(2, nb, 144)[:, :, inside])
@@ -479,7 +487,6 @@ class Net(torch.nn.Module):
         self.heads = 1
         self.rel = torch.nn.EmbeddingBag(NR, max(racc, 1), mode='sum')  # unused when racc is 0
         self.rb = torch.nn.Parameter(torch.full((max(racc, 1),), 0.1))
-        self.ft = torch.nn.EmbeddingBag(NB, acc, mode='sum')
         self.b1 = torch.nn.Parameter(torch.zeros(acc))
         self.att = torch.nn.EmbeddingBag(NROWS, acc, mode='sum')
         self.l2 = torch.nn.Linear(2 * acc, emb)
@@ -489,10 +496,9 @@ class Net(torch.nn.Module):
         self.register_buffer('dense_mul', torch.as_tensor(dense_mul, dtype=torch.float32))
         self.out_scale = out_scale
         with torch.no_grad():
-            self.ft.weight.normal_(0, 0.02)
             self.rel.weight.normal_(0, 0.05)
             self.b1.fill_(0.1)
-            # Attack and link weights start at zero: pieces and boards are read alone until they train.
+            # Attack and link weights start at zero.
             self.att.weight.zero_()
             self.link.weight.zero_()
             self.link.bias.zero_()
@@ -536,9 +542,8 @@ class Net(torch.nn.Module):
             self.thr.weight.zero_()
 
     def forward(self, b):
-        s_own, s_other = self.ft(b['own'], b['offsets']), self.ft(b['other'], b['offsets'])
         fo, ft, off, maps = attack_features(b['own'], b['offsets'], b['height'])
-        s_own, s_other = s_own + self.att(fo, off), s_other + self.att(ft, off)
+        s_own, s_other = self.att(fo, off), self.att(ft, off)
         if hasattr(self, 'thr'):
             s_own = s_own + self.thr(b['town'], b['town_off'])
             s_other = s_other + self.thr(b['tother'], b['tother_off'])
@@ -574,7 +579,6 @@ class Net(torch.nn.Module):
         """Keep the weights inside what the engine's integers hold (i8 at scale 64 after the
         first layer; first-layer accumulators inside i16)."""
         with torch.no_grad():
-            self.ft.weight.clamp_(-FT_MAX, FT_MAX)
             self.att.weight.clamp_(-1, 1)    # i8 at scale ONE
             for m in ('zone', 'thr'):
                 if hasattr(self, m):
@@ -585,11 +589,10 @@ class Net(torch.nn.Module):
                 w.clamp_(-127 / 64, 127 / 64)
 
     def quantize(self):
-        """The engine's integer model (src/engine/nnue.rs, KNNUE014), as numpy arrays."""
+        """The engine's integer model (src/engine/nnue.rs, KNNUE017), as numpy arrays."""
         g = lambda t: t.detach().cpu().double().numpy()
         r = lambda a: np.floor(a + 0.5).astype(np.int64)
         q = {
-            'ft_w': r(g(self.ft.weight) * ONE).astype(np.int16),
             'ft_b': r(g(self.b1) * ONE).astype(np.int16),
             'att_w': r(g(self.att.weight) * ONE).astype(np.int8),
             'l2_w': np.clip(r(g(self.l2.weight).T * 64), -128, 127).astype(np.int8),
@@ -612,19 +615,18 @@ class Net(torch.nn.Module):
         return qbytes(self.quantize())
 
 
-FT_MAX = 1.9       # |first-layer weight|: 128 features * 1.9 + bias stays inside i16 at scale ONE
+FT_MAX = 1.9       # |bias of the first layer|, and |zone or threat weight|
 ONE = 127          # nnue::ONE
 SHIFT = 6          # nnue::SHIFT
 HEAD_SHIFT = 8     # nnue::HEAD_SHIFT
 FIX = 16           # nnue::FIX
-MAX_FEATURES = 128  # nnue::MAX_BOARD_FEATURES
 
 
 def qbytes(q):
     assert not q.get('pool_max'), 'max pooling has no engine format'
     out = bytearray(MAGIC)
-    out += struct.pack('<12I', NB, NROWS, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], NL)
-    for k in ('ft_w', 'ft_b', 'att_w', 'l2_w', 'l2_b', 'link_w', 'link_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
+    out += struct.pack('<11I', NROWS, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], NL)
+    for k in ('ft_b', 'att_w', 'l2_w', 'l2_b', 'link_w', 'link_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
         out += np.ascontiguousarray(q[k]).astype(q[k].dtype.newbyteorder('<')).tobytes()
     out += struct.pack('<i', q['out_q'])
     return bytes(out)
@@ -637,18 +639,15 @@ def shr_round(x, bits):
 def qforward(q, b):
     """The engine's integer evaluation of batch `b` (numpy, exact): what Rust computes."""
     acc, emb, hid = q['acc'], q['emb'], q['hidden']
-    ftw = q['ft_w'].reshape(NB, acc).astype(np.int64)
-    own, other, offsets = b['own'].numpy(), b['other'].numpy(), b['offsets'].numpy()
-    nb = len(offsets)
-    bounds = np.append(offsets, len(own))
+    nb = len(b['offsets'])
     fo, ft, fb, *maps = attack_features(b['own'], b['offsets'], b['height'])
     fo, ft, fb = fo.numpy(), ft.numpy(), fb.numpy()
     fb, attw = np.append(fb, len(fo)), q['att_w'].reshape(NROWS, acc).astype(np.int64)
     out_e = np.zeros((nb, emb), dtype=np.int64)
     for k in range(nb):
         a = []
-        for feats, att in ((own[bounds[k]:bounds[k + 1]], fo), (other[bounds[k]:bounds[k + 1]], ft)):
-            s = q['ft_b'].astype(np.int64) + ftw[feats].sum(0) + attw[att[fb[k]:fb[k + 1]]].sum(0)
+        for att in (fo, ft):
+            s = q['ft_b'].astype(np.int64) + attw[att[fb[k]:fb[k + 1]]].sum(0)
             assert np.all(np.abs(s) <= 32767), 'accumulator past i16'
             a.append(np.clip(s, 0, ONE))
         a = np.concatenate(a)
@@ -702,7 +701,8 @@ def load(path):
         net.add_zone()
     if c.get('thr'):
         net.add_threats()
-    net.load_state_dict(c['state'])
+    # (Older checkpoints hold piece rows as well, zero in the last nets that had them.)
+    net.load_state_dict({k: v for k, v in c['state'].items() if k != 'ft.weight'})
     return net
 
 
