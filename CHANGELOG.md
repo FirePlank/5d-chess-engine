@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- The network now learns from how match games went on instead of also copying the engine's own scores of those positions
+
 ## [3.1.1] - 2026-12-25
 
 **About 16 Elo better than 3.1.0** (+15.6 ± 6.9, 6,630 games).
