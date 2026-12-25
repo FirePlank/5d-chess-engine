@@ -14,6 +14,7 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
+- Opening an active timeline fewer than 10 turns back now counts slightly against the side that does it, most for the shortest trips: the search used to rate such moves better than they turned out in games (+9.3 ± 7.0)
 - About 5% more positions per second with one timeline and 2% with two, with the same search: less copying in the network, cheaper table lookups, and no work on captures or check tests whose result is not needed
 
 ## [3.1.0] - 2026-12-25
