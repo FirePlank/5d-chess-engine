@@ -2764,7 +2764,7 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 ///   index of its first relation feature in `out.rel`;
 /// - `out.brd`: per latest board, u32 record, u16 role (low byte) and board height (high byte),
 ///   u16 feature count n, u64 offset in `out.ft1` (u16 units) of its n features from the side to
-///   move's view;
+///   move's view (the other view is `nnue::other_view` of each);
 /// - `out.lnk`: per row of `out.brd`, u8 active timeline (rank) * 8 + half-turns back, 255 for
 ///   boards of inactive timelines and timelines past the 31st (`nnue::linked`);
 /// - `out.ft1`: u16 board features; `out.rel`: u16 relation features (`nnue::relation_features`).
@@ -3135,15 +3135,16 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
         }
         let first = u(&idx, 16 * r, 8) as usize;
         let end = if r + 1 < total { u(&idx, 16 * (r + 1), 8) as usize } else { boards_total };
-        let mut feats: Vec<(u8, Vec<u16>)> = Vec::new();
+        let mut feats: Vec<(u8, Vec<u16>, Vec<u16>)> = Vec::new();
         // (prefix.lnk: line * 8 + half-turns back, 255 none.)
         let at: Vec<_> = (first..end).map(|b| lnk.get(b).filter(|&&x| x != 255).map(|&x| ((x >> 3) as usize, (x & 7) as usize))).collect();
         for b in first..end {
             let (rh, k, off) = (u(&brd, 16 * b + 4, 2), u(&brd, 16 * b + 6, 2), u(&brd, 16 * b + 8, 8));
             let own: Vec<u16> = (0..k).map(|j| feat(off + j)).collect();
-            feats.push(((rh & 0xff) as u8, own));
+            let other = if one_view { own.iter().map(|&f| kairos::engine::nnue::other_view(f, (rh >> 8) as i32)).collect() } else { (0..k).map(|j| feat(off + k + j)).collect() };
+            feats.push(((rh & 0xff) as u8, own, other));
         }
-        let refs: Vec<(u8, &[u16])> = feats.iter().map(|(r, o)| (*r, &o[..])).collect();
+        let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
         writeln!(out, "{}", m.evaluate_features((u(&brd, 16 * first + 4, 2) >> 8) as i32, &refs, &at, &d, None)).unwrap();
     }
 }
