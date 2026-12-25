@@ -228,10 +228,6 @@ const REP_WATCH: usize = 3;
 /// (100 = 4800).
 const BEHIND_COST: i32 = 2160;
 const BEHIND_TURN: i32 = 192;
-/// What opening an active timeline a few turns back costs the side that does it (see
-/// `branch_cost`), and how much less per turn it goes back.
-const BRANCH_COST: i32 = 1800;
-const BRANCH_TURN: i32 = 180;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -1678,24 +1674,6 @@ impl AlphaBeta {
         }
         let own = if c { -holds.signum() } else { holds.signum() };
         own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
-    }
-
-    /// What the action that led to `s` cost its side when it opened an active timeline that holds
-    /// the present: such short trips back did worse in games than the search scored them (54%
-    /// said, 46% won at 1-4 turns back; 50% and 47% at 5-9; none from 10 on), at any number of
-    /// timelines, and not only while the present is behind (`present_behind`).
-    fn branch_cost(s: &State) -> i32 {
-        let (present, c) = s.get_present();
-        let (amin, amax) = s.get_active_range();
-        // The timelines of the side that just moved.
-        let mut own = if c { 1..=amax } else { amin..=-1 };
-        // One is new when its only board is the one the opponent has to play now.
-        let opened = own.any(|l| s.get_timeline_end(l) == (present, c) && s.get_timeline_start(l) == (present, c));
-        if !opened {
-            return 0;
-        }
-        let newest = (amin..=amax).map(|l| s.get_timeline_end(l).0).max().unwrap_or(present);
-        (BRANCH_COST - BRANCH_TURN * (newest - present)).max(0)
     }
 
     /// Whether a piece other than a king can still move: one on a timeline's latest board,
@@ -4178,12 +4156,7 @@ impl AlphaBeta {
             }
             self.known_check = kc;
         }
-        let cost = Self::branch_cost(s);
-        let shift = |b: i32| if b.abs() < MATE - 1000 { b - cost } else { b };
-        let mut v = self.negamax_here(s, depth, ply, shift(alpha), shift(beta), pv);
-        if v.abs() < MATE - 1000 {
-            v += cost;
-        }
+        let v = self.negamax_here(s, depth, ply, alpha, beta, pv);
         if watch {
             self.rep.pop();
         }
