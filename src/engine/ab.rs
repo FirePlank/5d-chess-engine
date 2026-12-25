@@ -1784,12 +1784,6 @@ impl AlphaBeta {
         PhysStatic { base, history: history as u32, follow: follow_key(mover, m), capture: victim != NO_PIECE, physical_check: has_physical_check(b, !s.get_present().1) }
     }
 
-    /// `quiet_value` averaged over the semimoves of a quiet action.
-    fn quiet_stat(&self, s: &State, act: &MoveSeq, cont: [u32; 2]) -> i32 {
-        let black = s.get_present().1;
-        act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / act.len().max(1) as i32
-    }
-
     /// Quiet ordering value of a quiet semimove: its butterfly history plus its continuation
     /// history under the node's rows `cont`.
     #[inline]
@@ -3547,13 +3541,6 @@ impl AlphaBeta {
         part
     }
 
-    /// Whether a semimove of the last action `cursor` found was seen to give check when it was
-    /// ordered (see `CheckDetector`: standing and discovered checks through time are not).
-    fn plays_check(cursor: &BestFirstCursor) -> bool {
-        let scores = cursor.scores();
-        cursor.last_point().iter().enumerate().any(|(n, &c)| c != 0 && scores.get(n).and_then(|a| a.get(c as usize)).is_none_or(|&v| v & 1 == 1))
-    }
-
     fn weak_on_boards(cursor: &BestFirstCursor, per_board: u32) -> bool {
         let scores = cursor.scores();
         let (mut ranks, mut boards) = (0u32, 0u32);
@@ -4563,9 +4550,6 @@ impl AlphaBeta {
         }
         // The star's single moves' scores (fail-soft, below alpha when they failed low).
         let mut singles: Vec<((usize, Index), i32)> = Vec::new();
-        // Whether the ordering sees every check here (`plays_check`): a futile action it calls no
-        // check is tested in full until one agrees, and a standing check through time shows then.
-        let mut flags_hold: Option<bool> = None;
         let mut generated = 0usize;
         // Actions pruned unsearched (futile, SEE, weak boards): they count toward the cap.
         let mut pruned = 0usize;
@@ -4588,11 +4572,6 @@ impl AlphaBeta {
             let (amin, amax) = s.get_active_range();
             (amax - amin + 1).max(3)
         };
-        // What a quiet action of this history can reach at most, as the `index`-th searched.
-        let futile_value = |e: i32, index: usize, stat: i32| {
-            let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
-            e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3
-        };
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
         // The action cap stopped the loop with actions left (see the lone checks below).
@@ -4610,12 +4589,12 @@ impl AlphaBeta {
                     break;
                 }
                 // (ordering score, action, weak on boards, from the star, moves off the best)
-                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, bool, i32)> = Vec::with_capacity(BATCH);
+                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, i32)> = Vec::with_capacity(BATCH);
                 let size = if last { 0 } else { batch_size };
                 if !last {
                     batch_size = (2 * batch_size).min(BATCH);
                 }
-                while batch.len() < size && searched + pruned + batch.len() < cap.max(1) {
+                while batch.len() < size {
                     if self.check_abort() {
                         break 'search Some(0);
                     }
@@ -4665,30 +4644,14 @@ impl AlphaBeta {
                                 skipped = true;
                                 continue;
                             }
-                            // Futile (see below) whatever its order in the batch: most quiet
-                            // actions at the last plies are, and need no scoring or playing.
-                            if let Some(e) = fut_eval
-                                && flags_hold == Some(true) && searched >= 1 && !threat && best > -(MATE - 1000)
-                                && act.iter().all(|m| m.from.tl() == m.to.tl())
-                                && !Self::is_tactical(s, &act) && !Self::plays_check(&nb.cursor)
-                                && !act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy()))) {
-                                let fut = futile_value(e, searched + batch.len(), self.quiet_stat(s, &act, nb.order.cont));
-                                if fut <= alpha && Self::king_pressure(s, &act).is_empty() {
-                                    pruned += 1;
-                                    best = best.max(fut);
-                                    all_proven = false;
-                                    continue;
-                                }
-                            }
                             // The rank that counts as weak grows with the depth left, so a deeper
                             // search reaches every action (no depth at which one is out of sight).
                             let weak = !pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
-                            let checks = Self::plays_check(&nb.cursor);
                             let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
-                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, checks, sloss));
+                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, sloss));
                         }
                     }
                 }
@@ -4722,7 +4685,7 @@ impl AlphaBeta {
                             continue;
                         }
                     }
-                    let (sc, act, weak, in_star, off, cpart, checks, sloss) = item;
+                    let (sc, act, weak, in_star, off, cpart, sloss) = item;
                     if searched + pruned + if last { 0 } else { put_off.len() } >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         capped = true;
@@ -4782,7 +4745,13 @@ impl AlphaBeta {
                     // The quiet action's history (butterfly and continuation, averaged over its
                     // semimoves): a reduction a ply smaller or larger per HIST_LMR_DIV (Stockfish's
                     // statScore).
-                    let stat = if quiet { self.quiet_stat(s, &act, nb.order.cont) } else { 0 };
+                    let stat = if quiet && !act.is_empty() {
+                        let black = s.get_present().1;
+                        let cont = nb.order.cont;
+                        act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / act.len() as i32
+                    } else {
+                        0
+                    };
                     let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
@@ -4847,12 +4816,9 @@ impl AlphaBeta {
                     // still bounds it.
                     if let Some(e) = fut_eval
                         && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) {
-                        let fut = futile_value(e, index, stat);
-                        let ic = fut <= alpha && *child_check.get_or_insert_with(|| self.in_check(s));
-                        if fut <= alpha && !checks && flags_hold != Some(false) {
-                            flags_hold = Some(!ic);
-                        }
-                        if fut <= alpha && !ic {
+                        let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        let fut = e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3;
+                        if fut <= alpha && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                             s.unmake(mark);
                             pruned += 1;
                             best = best.max(fut);
