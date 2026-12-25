@@ -4453,11 +4453,6 @@ impl AlphaBeta {
 
         let mut nb = self.bufs.pop().unwrap_or_default();
         nb.order.cont = self.cont_rows(s, ply);
-        // Most nodes try no null move, and most null searches are quiescence, which leaves no
-        // refutation: the capture that wins the opponent most on each board to play stands in.
-        if null_threat.is_empty() && known_check != Some(true) {
-            self.capture_threats(s, &mut null_threat);
-        }
         let null_esc = null_threat.clone();
         // A piece worth a minor or more is threatened: quiet actions that leave it are suspect.
         let big_threat = null_threat.iter().any(|&(_, _, v)| v >= 400);
@@ -5159,29 +5154,6 @@ impl AlphaBeta {
         let (g, m) = super::local::best_capture(s.board(l, t, c), c, height, if lone { &self.local_vals1 } else { &self.local_vals });
         self.gain_memo[i] = (k, g, m);
         (g, m)
-    }
-
-    /// The opponent's best capture on each board the side to move has to play, were it to pass
-    /// there, if it wins material: (timeline, square, the piece's value).
-    fn capture_threats(&mut self, s: &State, out: &mut Vec<(i32, i32, i32)>) {
-        let (amin, amax) = s.get_active_range();
-        let height = s.get_board_size().1;
-        let lone = amin == amax && s.get_board_size() == (8, 8);
-        for l in s.mandatory_lines() {
-            let (t, c) = s.get_timeline_end(l);
-            // (`board_capture`'s key, for the other side.)
-            let k = (s.multiverse().key_of(l, t, c) ^ (lone as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (height as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ 0xA24B_AED4_963E_E407) | 1;
-            let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
-            let b = s.board(l, t, c);
-            if self.gain_memo[i].0 != k {
-                let (g, m) = super::local::best_capture(b, !c, height, if lone { &self.local_vals1 } else { &self.local_vals });
-                self.gain_memo[i] = (k, g, m);
-            }
-            if let Some((_, to)) = self.gain_memo[i].2 {
-                let to = to as i32;
-                out.push((l, to, piece_value(b.kind(to))));
-            }
-        }
     }
 
     /// The best capture on the only board the side to move has to play, if it wins material.
