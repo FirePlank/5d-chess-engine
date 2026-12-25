@@ -94,6 +94,13 @@ const SING_MARGIN: i32 = 100;
 const SING_LINE_CAP: u8 = 3;
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
+/// Board-rank pruning (`board_ranks`): from this many actions searched, a quiet action that
+/// plays two or more boards and gives no check is skipped at non-PV nodes when the ranks of
+/// its moves in their boards' orders sum to this much per board or more. (Measured at
+/// many-timeline nodes: such actions are four in ten of those searched there and give 0.3% of
+/// their cutoffs.)
+const BOARD_RANK_MIN_INDEX: usize = 12;
+const RANK_PER_BOARD: u32 = 7;
 /// A combination of moves on several boards whose every move, played alone with the best moves
 /// elsewhere (in the star, see `AlphaBeta::star`), scored this far below alpha is reduced a
 /// ply more.
@@ -3503,6 +3510,8 @@ impl AlphaBeta {
             .collect()
     }
 
+    /// Whether the last action `cursor` found plays two or more boards and its moves' ranks in
+    /// their boards' orders sum to `RANK_PER_BOARD` per board or more.
     /// The checking semimoves of the last action `cursor` found (marked by their ordering
     /// scores' lowest bit), when it also plays other boards; empty otherwise.
     /// The largest exchange loss (`exchange_loss` on its result board) of the last action's
@@ -3543,6 +3552,21 @@ impl AlphaBeta {
     fn plays_check(cursor: &BestFirstCursor) -> bool {
         let scores = cursor.scores();
         cursor.last_point().iter().enumerate().any(|(n, &c)| c != 0 && scores.get(n).and_then(|a| a.get(c as usize)).is_none_or(|&v| v & 1 == 1))
+    }
+
+    fn weak_on_boards(cursor: &BestFirstCursor, per_board: u32) -> bool {
+        let scores = cursor.scores();
+        let (mut ranks, mut boards) = (0u32, 0u32);
+        for (n, &c) in cursor.last_point().iter().enumerate() {
+            // Coordinate 0 is the null move (a board left unplayed).
+            if c == 0 {
+                continue;
+            }
+            let Some(&v) = scores.get(n).and_then(|a| a.get(c as usize)) else { return false };
+            boards += 1;
+            ranks += scores[n].iter().filter(|&&x| x > v).count() as u32;
+        }
+        boards >= 2 && ranks >= per_board * boards
     }
 
     fn is_tactical(s: &State, act: &MoveSeq) -> bool {
@@ -4231,7 +4255,8 @@ impl AlphaBeta {
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
         // the static evaluation that let the null move be tried misses it. The node's actions
-        // are then not reduced: the few that stop the mate may rank anywhere.
+        // are then neither reduced nor skipped by board rank: the few that stop the mate may
+        // rank anywhere.
         let mut threat = false;
         let mut near = false;
         let mut null_threat: Vec<(i32, i32, i32)> = Vec::new();
@@ -4542,7 +4567,7 @@ impl AlphaBeta {
         // check is tested in full until one agrees, and a standing check through time shows then.
         let mut flags_hold: Option<bool> = None;
         let mut generated = 0usize;
-        // Actions pruned unsearched (futile, SEE): they count toward the cap.
+        // Actions pruned unsearched (futile, SEE, weak boards): they count toward the cap.
         let mut pruned = 0usize;
         let mut exhausted = false;
         // An action was left unsearched (the action cap, or a TT action that failed validation).
@@ -4584,8 +4609,8 @@ impl AlphaBeta {
                     capped = true;
                     break;
                 }
-                // (ordering score, action, from the star, moves off the best)
-                let mut batch: Vec<(i32, MoveSeq, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, bool, i32)> = Vec::with_capacity(BATCH);
+                // (ordering score, action, weak on boards, from the star, moves off the best)
+                let mut batch: Vec<(i32, MoveSeq, bool, bool, Vec<(usize, Index)>, Vec<(usize, Index)>, bool, i32)> = Vec::with_capacity(BATCH);
                 let size = if last { 0 } else { batch_size };
                 if !last {
                     batch_size = (2 * batch_size).min(BATCH);
@@ -4655,12 +4680,15 @@ impl AlphaBeta {
                                     continue;
                                 }
                             }
+                            // The rank that counts as weak grows with the depth left, so a deeper
+                            // search reaches every action (no depth at which one is out of sight).
+                            let weak = !pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
                             let checks = Self::plays_check(&nb.cursor);
                             let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
-                            batch.push((self.action_score(s, &act, ply) + bm, act, in_star, off, cpart, checks, sloss));
+                            batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, checks, sloss));
                         }
                     }
                 }
@@ -4694,7 +4722,7 @@ impl AlphaBeta {
                             continue;
                         }
                     }
-                    let (sc, act, in_star, off, cpart, checks, sloss) = item;
+                    let (sc, act, weak, in_star, off, cpart, checks, sloss) = item;
                     if searched + pruned + if last { 0 } else { put_off.len() } >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         capped = true;
@@ -4793,6 +4821,13 @@ impl AlphaBeta {
                             r += (quiet && big_threat && !escape) as i32;
                             r = r.clamp(0, depth - 2);
                         }
+                    }
+                    // (Nor is a move that newly attacks an exposed king skipped by board rank.)
+                    if weak && !pressure && !threat && reducible && index >= BOARD_RANK_MIN_INDEX && !*child_check.get_or_insert_with(|| self.in_check(s)) {
+                        s.unmake(mark);
+                        pruned += 1;
+                        skipped = true;
+                        continue;
                     }
                     // SEE pruning (Stockfish): a quiet action hanging a moved piece by more than a
                     // margin growing with its reduced depth (squared), giving no check, is not
