@@ -4459,11 +4459,11 @@ impl AlphaBeta {
         if let Some(k) = self.killers.get_mut(ply + 2) {
             *k = Default::default();
         }
-        if !pv && !excl_node && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH + 1 || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
+        if !pv && !excl_node && beta.abs() < MATE - 1000 && (depth <= RFP_DEPTH || depth >= NMP_MIN_DEPTH) && !known_check.unwrap_or_else(|| self.in_check(s)) {
             // Right after a move that created a timeline: half the margin (no pruning there
             // lost -29.5; the new timeline's lines are mostly bad for the side that made it).
             let fresh = ply > 0 && ply <= MAX_PLY && self.lines_at[ply] > self.lines_at[ply - 1];
-            if depth <= RFP_DEPTH + 1 {
+            if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
                 // The evaluation sums over boards: its error grows with the timelines in play.
                 let (amin, amax) = s.get_active_range();
@@ -4477,9 +4477,7 @@ impl AlphaBeta {
                 // (in fractions of a ply, by HIST_LMR_DIV as in late-move reductions).
                 let ps = if ply > 0 { self.parent_stat[ply].clamp(-HIST_LMR_DIV, 2 * HIST_LMR_DIV) } else { 0 };
                 let plies = ((depth - improving as i32) * HIST_LMR_DIV + ps).max(0);
-                // A ply deeper where the opponent threatens no capture.
-                if e - RFP_MARGIN * plies / HIST_LMR_DIV * tl / 3 / (1 + fresh as i32) >= beta
-                    && (depth <= RFP_DEPTH || self.capture_threat(s) == 0) {
+                if e - RFP_MARGIN * plies / HIST_LMR_DIV * tl / 3 / (1 + fresh as i32) >= beta {
                     return e;
                 }
             }
@@ -5473,27 +5471,6 @@ impl AlphaBeta {
         let (g, m) = super::local::best_capture(s.board(l, t, c), c, height, if lone { &self.local_vals1 } else { &self.local_vals });
         self.gain_memo[i] = (k, g, m);
         (g, m)
-    }
-
-    /// What the opponent could win by captures on the boards the side to move has to play, were it
-    /// to pass there: the most on any one of them.
-    fn capture_threat(&mut self, s: &State) -> i32 {
-        let (amin, amax) = s.get_active_range();
-        let height = s.get_board_size().1;
-        let lone = amin == amax && s.get_board_size() == (8, 8);
-        let mut most = 0;
-        for l in s.mandatory_lines() {
-            let (t, c) = s.get_timeline_end(l);
-            // (`board_capture`'s key, for the other side.)
-            let k = (s.multiverse().key_of(l, t, c) ^ (lone as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (height as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ 0xA24B_AED4_963E_E407) | 1;
-            let i = (k >> (64 - GAIN_MEMO_BITS)) as usize;
-            if self.gain_memo[i].0 != k {
-                let (g, m) = super::local::best_capture(s.board(l, t, c), !c, height, if lone { &self.local_vals1 } else { &self.local_vals });
-                self.gain_memo[i] = (k, g, m);
-            }
-            most = most.max(self.gain_memo[i].1);
-        }
-        most
     }
 
     /// The best capture on the only board the side to move has to play, if it wins material.
