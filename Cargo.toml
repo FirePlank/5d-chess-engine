@@ -1,6 +1,6 @@
 [package]
 name = "kairos"
-version = "3.0.0"
+version = "3.0.2"
 edition = "2024"
 description = "A 5D Chess With Multiverse Time Travel engine"
 license = "GPL-3.0-only"

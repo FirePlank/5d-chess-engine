@@ -17,10 +17,19 @@ pub type Values = [i32; 128];
 /// Best material gain `c` can force on `b` (c to move) with captures and promotions only,
 /// both sides free to stop at any point; never negative.
 pub fn capture_gain(b: &Board, c: bool, height: i32, vals: &Values) -> i32 {
-    search(b, c, 0, i32::MAX / 2, LOCAL_DEPTH, height, vals)
+    best_capture(b, c, height, vals).0
 }
 
-fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, vals: &Values) -> i32 {
+/// `capture_gain` and the capture or promotion that starts it (its squares), if it gains.
+pub fn best_capture(b: &Board, c: bool, height: i32, vals: &Values) -> (i32, Option<(u8, u8)>) {
+    let mut first = None;
+    let gain = search(b, c, 0, i32::MAX / 2, LOCAL_DEPTH, height, vals, &mut first);
+    (gain, first)
+}
+
+/// `first`: set to the best capture's squares.
+#[allow(clippy::too_many_arguments)]
+fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, vals: &Values, first: &mut Option<(u8, u8)>) -> i32 {
     if depth == 0 || beta <= 0 {
         return 0;
     }
@@ -89,9 +98,10 @@ fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, va
         if has_physical_check(&nb, c) {
             continue;
         }
-        let v = gain - search(&nb, !c, gain - beta, gain - alpha, depth - 1, height, vals);
+        let v = gain - search(&nb, !c, gain - beta, gain - alpha, depth - 1, height, vals, &mut None);
         if v > best {
             best = v;
+            *first = Some((from as u8, to as u8));
             if v > alpha {
                 alpha = v;
                 if v >= beta {

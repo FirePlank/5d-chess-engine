@@ -14,6 +14,31 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
+- Quiet moves that cannot bring the score back up are dropped as soon as they are generated, before they are scored and played: 2% to 6% more positions per second, and fewer of them to the same depth (+10.2 ± 7.0)
+
+### Removed
+
+- The rule that skipped late quiet moves on several boards when each ranked low on its own board
+
+## [3.0.2] - 2026-12-25
+
+**About 15 Elo better than 3.0.1** (+14.7 ± 7.0, 6,636 games).
+
+### Changed
+
+- With one board to play, the capture that wins the most is searched before the moves that worked in similar positions: about 5% fewer positions searched to the same depth
+- The network got one more gentle pass that trains with its weights rounded the way the engine stores them, so the rounding no longer costs accuracy (+7.8 ± 6.5)
+
+### Removed
+
+- Nineteen search rules from October to December that no longer gain anything with the current network: parts of the move histories, of the late move reductions, of the pruning margins and of the quiescence search
+
+## [3.0.1] - 2026-12-24
+
+**About 18 Elo better than 3.0.0** (+17.7 ± 7.0, 6,734 games).
+
+### Changed
+
 - The network is averaged with one more pass at a third of the learning rate over 26 million positions, 14 million of them from older games but never trained on before (+11.2 ± 7.0)
 - The network is averaged half and half with a run of three passes over 20 million positions that started from the 3.0.0 network (+7.1 ± 7.0)
 - The network is averaged, two thirds to one, with a second such run on other positions of the older games
@@ -252,7 +277,9 @@ The first packaged release. Development began on 2026-10-15; everything before t
 - The standard game with full 5D rules on boards up to 8x8 and all fairy pieces, over 5DUCI: clocks with increment and delay, `MultiPV`, `Threads`, `Hash`, an optional opening book (`OwnBook`) and strength levels 1 to 8 (`Skill Level`)
 - An evaluation made of a neural network (75%) and handcrafted terms (25%)
 
-[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.0.2...HEAD
+[3.0.2]: https://github.com/FirePlank/5d-chess-engine/compare/v3.0.1...v3.0.2
+[3.0.1]: https://github.com/FirePlank/5d-chess-engine/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.9.0...v3.0.0
 [2.9.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/FirePlank/5d-chess-engine/compare/v2.7.0...v2.8.0
