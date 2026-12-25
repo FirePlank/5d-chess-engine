@@ -86,6 +86,10 @@ const GAIN_MEMO_BITS: u32 = 12;
 const MATED_MEMO_BITS: u32 = 14;
 /// Slots of `AlphaBeta::lone_memo`, log2.
 const LONE_MEMO_BITS: u32 = 14;
+/// Quiescence's sacrifice travels (first level, where the side to move has an f-sac signature
+/// travel): actions looked at in node order, and searched.
+const QT_GEN: usize = 8;
+const QT_CAP: usize = 1;
 /// Ordering bonus of a quiet move of a piece the null move's refutation captures.
 const NULL_THREAT_ESCAPE: i32 = 2000;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
@@ -460,6 +464,8 @@ const SEE_QUIET_MIN: i32 = 100;
 
 /// Capture history below which a new capture set is reduced a ply (see `negamax`).
 const CAP_LMR: i32 = 4000;
+/// Capture history per ply of late-move reduction of a repeated capture set.
+const CAP_HIST_LMR_DIV: i32 = 5000;
 
 const NARROW_TIME: f64 = 1.7;
 
@@ -957,9 +963,15 @@ pub struct AlphaBeta {
     tt: Arc<TtTable>,
     history: Vec<i32>,
     killers: Vec<[Option<MoveSeq>; 2]>,
+    /// Per ply, the last action that cut with a mate score: a mating attack recurs across
+    /// sibling subtrees (it ignores the other boards' moves), and two ordinary cutoffs push it
+    /// out of the killers.
+    mate_killers: Vec<Option<MoveSeq>>,
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
+    /// The move that cut on the entry's board before `board_cuts`' (valid while its key matches).
+    board_cuts2: Vec<FullMove>,
     /// Per ply: the last evasion that failed high in quiescence (tried before building).
     qkillers: Vec<Option<MoveSeq>>,
     /// The quiescence killer before `qkillers`' one (another action), per ply.
@@ -990,6 +1002,16 @@ pub struct AlphaBeta {
     cont_history: Vec<i16>,
     /// Per ply: the follow-up key (`action_key`) of the action searched from that ply.
     prev_keys: Vec<u16>,
+    /// Per ply: the butterfly-history slots of the quiet action searched from that ply (empty
+    /// for a tactical one, a null move or the root's parent), rewarded when its reply fails low.
+    prior_quiet: Vec<Vec<usize>>,
+    /// Per ply: the late-move reduction the node is being searched with (0: none).
+    hind_r: Vec<i32>,
+    /// Per ply: the history score (`stat` of the main loop) of the quiet action that led to
+    /// the node, 0 after anything else (Stockfish's `(ss - 1)->statScore`).
+    parent_stat: Vec<i32>,
+    /// Per ply: the node's ttPv flag (a fail-low child inherits it).
+    pv_flag: Vec<bool>,
     /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
     /// Timelines in the multiverse at each ply's node (`lines_at[ply - 1]` is the parent's).
@@ -1576,10 +1598,12 @@ impl AlphaBeta {
             local_vals1: super::local::values_lone(&hce),
             hce,
             tt,
-            history: vec![0; 4 << 16],
+            history: vec![0; 8 << 16],
             hist_chk: 0,
             killers: vec![[None, None]; MAX_PLY + 1],
+            mate_killers: vec![None; MAX_PLY + 1],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
+            board_cuts2: vec![FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }; BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             qkillers2: vec![None; MAX_PLY + 1],
             nodes: 0,
@@ -1595,6 +1619,10 @@ impl AlphaBeta {
             cap_history: vec![0; 2 << 16],
             cont_history: vec![0; 4 << (2 * KEY_BITS)],
             prev_keys: vec![NO_KEY; MAX_PLY + 2],
+            prior_quiet: vec![Vec::new(); MAX_PLY + 2],
+            hind_r: vec![0; MAX_PLY + 3],
+            parent_stat: vec![0; MAX_PLY + 3],
+            pv_flag: vec![false; MAX_PLY + 3],
             node_eval: vec![i32::MIN; MAX_PLY + 3],
             lines_at: vec![0; MAX_PLY + 3],
             tacticals: vec![TriedCaptures::default(); MAX_PLY + 1],
@@ -2333,6 +2361,68 @@ impl AlphaBeta {
             }
         }
         None
+    }
+
+    /// Quiescence's checking travels: of the first `QT_GEN` actions in node order (checks come
+    /// first), at most `QT_CAP` that move a piece across time or timelines and give check, each
+    /// answered by the evasion search. The best score when one beats `alpha`, else None.
+    fn q_sac_travels(&mut self, s: &mut State, ply: usize, mut alpha: i32, beta: i32, qd: i32) -> Option<i32> {
+        let mut nb = self.bufs.pop().unwrap_or_default();
+        nb.order.cont = NO_CONT;
+        let ss = nb.info.rebuild(s, true);
+        let first = Self::without_future(s, &nb.info, &ss);
+        {
+            let NodeBufs { info, cursor, order, .. } = &mut *nb;
+            self.start_actions(s, info, cursor, order, first, true);
+        }
+        let mut best: Option<i32> = None;
+        let (mut generated, mut tried) = (0, 0);
+        while generated < QT_GEN && tried < QT_CAP {
+            let next = {
+                let NodeBufs { info, cursor, order, .. } = &mut *nb;
+                cursor.next_with(info, s, &mut |o, sc| self.branch_order(s, info, order, o, sc))
+            };
+            let act = match next {
+                Err(NeedBranch) => {
+                    nb.info.materialize_branch(s);
+                    continue;
+                }
+                Ok(None) => {
+                    if interrupted() {
+                        self.aborted = true;
+                    }
+                    break;
+                }
+                Ok(Some(act)) => act,
+            };
+            generated += 1;
+            if !act.iter().any(|m| m.from.tl() != m.to.tl()) {
+                continue;
+            }
+            let mark = Self::make(s, &act);
+            if !self.in_check(s) {
+                s.unmake(mark);
+                continue;
+            }
+            tried += 1;
+            let v = -self.qsearch(s, ply + 1, -beta, -alpha, qd - 1, Some(true));
+            s.unmake(mark);
+            if self.aborted {
+                break;
+            }
+            if v > alpha {
+                alpha = v;
+                best = Some(v);
+                self.pv_update(ply, &act);
+                if v >= beta {
+                    break;
+                }
+            }
+        }
+        self.bufs.push(nb);
+        // (A quiet node claims no proof, as without these travels.)
+        self.proven = false;
+        if self.aborted { None } else { best }
     }
 
     /// Finds a mate in one by a lone travel (every other board passing). Each candidate is
@@ -3844,6 +3934,12 @@ impl AlphaBeta {
     /// `known_check`: whether `s` is in check, when the caller already knows.
     /// Evasions that raise alpha inside the window extend the PV table (mates end in them);
     /// in a null window none can, so only PV windows pay for it.
+    /// 1 << 18 where two or more boards must be played: the butterfly history's quarter for
+    /// such nodes (a move's worth there depends on the other boards' moves).
+    fn multi_board_bit(s: &State) -> usize {
+        ((s.mandatory_lines().nth(1).is_some()) as usize) << 18
+    }
+
     fn qsearch(&mut self, s: &mut State, ply: usize, alpha: i32, beta: i32, qd: i32, known_check: Option<bool>) -> i32 {
         let watch = !self.rep.is_empty();
         if watch && self.rep_enter(s, ply, known_check) {
@@ -3911,7 +4007,7 @@ impl AlphaBeta {
             return 0;
         }
         let in_check = known_check.unwrap_or_else(|| self.in_check(s));
-        self.hist_chk = (in_check as usize) << 17;
+        self.hist_chk = (in_check as usize) << 17 | Self::multi_board_bit(s);
         let leaf = qd <= 0 || ply >= MAX_PLY;
         // Royal captures are threatened: standing pat is unsound, so search evasions (the
         // static evaluation only matters at the depth limit).
@@ -3923,6 +4019,7 @@ impl AlphaBeta {
             if stand >= beta {
                 return stand;
             }
+            alpha = alpha.max(stand);
             // Moves on different boards don't interact (barring jumps between boards), so
             // the pending captures resolve board by board and their gains add up.
             let present = s.get_present();
@@ -3949,6 +4046,15 @@ impl AlphaBeta {
                 _ => gain * 5 / 4,
             };
             let resolved = (stand + scaled).clamp(-EVAL_MAX, EVAL_MAX);
+            // At the first level, a checking sacrifice by time travel (an f7/f2 sac) is searched
+            // with the evasions that answer it: such an attack at the horizon is invisible to
+            // the static evaluation and the capture gains.
+            if qd == QDEPTH && resolved < beta && ply + 2 < MAX_PLY && !super::sac::signature_travels(s).is_empty() {
+                if let Some(v) = self.q_sac_travels(s, ply, alpha.max(resolved), beta, qd) {
+                    return v;
+                }
+                self.proven = false;
+            }
             return resolved;
         }
         // A position already proven mated (`mated_memo`).
@@ -4261,7 +4367,7 @@ impl AlphaBeta {
         // The action that led here answered a check (the parent's bit).
         let evaded = self.hist_chk >> 17 & 1 != 0;
         let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
-        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17);
+        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17) | Self::multi_board_bit(s);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
         let beta = beta.min(MATE - ply as i32 - 1);
@@ -4287,15 +4393,25 @@ impl AlphaBeta {
                     Bound::Empty => false,
                 };
                 if cut {
-                    return Ok((sc, e.proven));
+                    // A fail high's remembered action (rewarded below as a cutoff's would be).
+                    let cutter = (sc >= beta && !e.action.is_empty()).then(|| e.action.clone());
+                    return Ok((sc, e.proven, cutter));
                 }
             }
             Err((if e.action.is_empty() { None } else { Some(e.action.clone()) }, e.was_pv))
         });
         let mut tt_was_pv = false;
         match probe {
-            Some(Ok((sc, proven))) => {
+            Some(Ok((sc, proven, cutter))) => {
                 self.proven = proven;
+                // Stockfish: a TT cutoff by a quiet action rewards it in the quiet histories,
+                // as a searched cutoff would (no malus: nothing else was searched here).
+                if let Some(a) = cutter
+                    && ply <= MAX_PLY
+                    && !Self::is_tactical(s, &a)
+                {
+                    self.tt_cut_reward(s, &a, depth, ply);
+                }
                 return sc;
             }
             Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
@@ -4310,8 +4426,21 @@ impl AlphaBeta {
         // On a PV now or once (Stockfish's ttPv): stored with the node's entry, and its late
         // actions are reduced a ply less (a former PV node is where the best line may return).
         let tt_pv = pv || tt_was_pv;
+        if ply <= MAX_PLY + 2 {
+            self.pv_flag[ply] = tt_pv;
+        }
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
+        // Hindsight extension (Stockfish): the parent reduced this node by 3+ plies, yet the
+        // reduced action did not worsen the side that played it (this side's static evaluation
+        // is no better than it was at the parent): the reduction was likely wrong, a ply back.
+        let depth = if ply > 0 && !pv && self.hind_r[ply] >= 3 && self.node_eval[ply - 1] != i32::MIN && !excl_node
+            && !known_check.unwrap_or_else(|| self.in_check(s))
+            && self.static_eval(s) <= -self.node_eval[ply - 1] {
+            depth + 1
+        } else {
+            depth
+        };
         let before_iir = depth;
         let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
@@ -4342,7 +4471,13 @@ impl AlphaBeta {
                 // Improving (the evaluation above its value two plies up, same side to move):
                 // the margin of one ply less (Stockfish).
                 let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
-                if e - RFP_MARGIN * (depth - improving as i32) * tl / 3 / (1 + fresh as i32) >= beta {
+                // The opponent's action that led here, by its history (Stockfish's
+                // `(ss - 1)->statScore` in the margin): a quiet action that keeps cutting
+                // elsewhere gets up to two plies more margin, a refuted one up to a ply less
+                // (in fractions of a ply, by HIST_LMR_DIV as in late-move reductions).
+                let ps = if ply > 0 { self.parent_stat[ply].clamp(-HIST_LMR_DIV, 2 * HIST_LMR_DIV) } else { 0 };
+                let plies = ((depth - improving as i32) * HIST_LMR_DIV + ps).max(0);
+                if e - RFP_MARGIN * plies / HIST_LMR_DIV * tl / 3 / (1 + fresh as i32) >= beta {
                     return e;
                 }
             }
@@ -4371,6 +4506,7 @@ impl AlphaBeta {
                 let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
+                self.prior_quiet[ply].clear();
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
                 self.sing_exts[ply + 1] = self.sing_exts[ply];
                 self.sac_exts[ply + 1] = self.sac_exts[ply];
@@ -4406,6 +4542,7 @@ impl AlphaBeta {
                 let known_low = self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && mate_from_tt(e.score, ply) < pb).unwrap_or(false);
                 if !known_low && pb < MATE - 1000 {
                     self.prev_keys[ply] = remembered_key(s, &ta);
+                    self.note_prior(s, &ta, ply, self.prev_keys[ply] != NO_KEY);
                     if let Some(mark) = Self::make_checked(s, &ta) {
                         let v = -self.negamax(s, depth - 4, ply + 1, -pb, -pb + 1, false);
                         s.unmake(mark);
@@ -4471,6 +4608,12 @@ impl AlphaBeta {
         if excl_node && let Some(x) = &self.excluded {
             pre_tried.push(x.clone());
         }
+        // The mate killer (see `mate_killers`) after the TT action.
+        if ply <= MAX_PLY && !excl_node
+            && let Some(a) = self.mate_killers[ply].clone()
+            && !remembered.iter().any(|r| same_moves(r, &a)) {
+                remembered.push(a);
+            }
         // The capture that wins most on the only board to play, before the killers: with one board
         // the refutation is mostly a capture, which the killers (moves of sibling nodes) rarely are.
         if ply <= MAX_PLY && !excl_node && known_check != Some(true)
@@ -4499,6 +4642,7 @@ impl AlphaBeta {
                 continue;
             }
             self.prev_keys[ply] = remembered_key(s, &act);
+            self.note_prior(s, &act, ply, self.prev_keys[ply] != NO_KEY);
             let Some(mark) = Self::make_legal(s, &act, tt_action.as_ref() == Some(&act)) else { continue };
             if bkey != 0 {
                 self.tt.set_busy(bkey, true);
@@ -4534,6 +4678,9 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.on_cutoff(s, &act, depth, ply);
+                if best >= MATE - 1000 && ply <= MAX_PLY {
+                    self.mate_killers[ply] = Some(act.clone());
+                }
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -4601,6 +4748,7 @@ impl AlphaBeta {
                 continue;
             }
             self.prev_keys[ply] = action_key(s, &act);
+            self.note_prior(s, &act, ply, true);
             let mark = Self::make(s, &act);
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             let v = self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv);
@@ -4624,6 +4772,9 @@ impl AlphaBeta {
             if alpha >= beta {
                 self.bufs.push(nb);
                 self.on_cutoff(s, &act, depth, ply);
+                if best >= MATE - 1000 && ply <= MAX_PLY {
+                    self.mate_killers[ply] = Some(act.clone());
+                }
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -4666,7 +4817,7 @@ impl AlphaBeta {
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
         // Each mandatory board's remembered cutting move (`board_cuts`): an action playing it
         // there is ordered earlier within its batch, by BOARD_MOVE_BONUS per such board.
-        let board_moves = self.board_moves(s);
+        let (board_moves, board_moves2) = self.board_moves(s);
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
@@ -4754,7 +4905,8 @@ impl AlphaBeta {
                             let weak = !pv && Self::weak_on_boards(&nb.cursor, RANK_PER_BOARD + depth.max(0) as u32);
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
-                            let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
+                            let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS
+                                + act.iter().filter(|m| board_moves2.contains(m)).count() as i32 * BOARD_MOVE_BONUS2;
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
                             batch.push((self.action_score(s, &act, ply) + bm, act, weak, in_star, off, cpart, sloss));
                         }
@@ -4846,6 +4998,7 @@ impl AlphaBeta {
                         continue;
                     }
                     self.prev_keys[ply] = action_key(s, &act);
+                    self.note_prior(s, &act, ply, true);
                     // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
                     // The quiet action's history (butterfly and continuation, averaged over its
                     // semimoves): a reduction a ply smaller or larger per HIST_LMR_DIV (Stockfish's
@@ -4889,6 +5042,10 @@ impl AlphaBeta {
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1;
+                            } else if !in_star && !pv && off.len() >= 2 && off.iter().any(|c| singles.iter().any(|(k, w)| k == c && *w <= -(MATE - 1000))) {
+                                // A combination holding a move that was mated alone: one board
+                                // losing to a mate loses the game (mates combine as a minimum).
+                                r += 1;
                             }
                             // Earlier actions here were mostly refuted (their replies cut):
                             // a late one likely is too.
@@ -4899,11 +5056,18 @@ impl AlphaBeta {
                                 r = 0;
                             }
                             r -= (stat / HIST_LMR_DIV).clamp(-2, 2);
+                            // A repeated capture set: by its capture history (as `stat` for quiets).
+                            r -= (cap_stat.unwrap_or(0) / CAP_HIST_LMR_DIV).clamp(-2, 2);
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
                             r += (quiet && tt_cap) as i32;
+                            // An escape from the null move's threat is reduced a ply less.
+                            r -= escape as i32;
                             // A quiet action ignoring a big threat is reduced a ply more.
                             r += (quiet && big_threat && !escape) as i32;
-                            r = r.clamp(0, depth - 2);
+                            // (To a quiescence search only where the formula alone reaches the
+                            // whole depth, as at the root.)
+                            let deep = lmr(depth, index) - 1 >= depth - 1;
+                            r = r.clamp(0, if deep { depth - 1 } else { depth - 2 });
                         }
                     }
                     // (Nor is a move that newly attacks an exposed king skipped by board rank.)
@@ -4944,13 +5108,16 @@ impl AlphaBeta {
                     let mut v;
                     let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                     self.known_check = child_check;
+                    self.parent_stat[ply + 1] = stat;
                     if bkey != 0 {
                         self.tt.set_busy(bkey, true);
                     }
                     if searched == 0 {
                         v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
                     } else {
+                        self.hind_r[ply + 1] = r;
                         v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false);
+                        self.hind_r[ply + 1] = 0;
                         if !self.aborted && v > alpha && r > 0 {
                             self.known_check = child_check;
                             v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
@@ -4960,6 +5127,7 @@ impl AlphaBeta {
                             v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, true);
                         }
                     }
+                    self.parent_stat[ply + 1] = 0;
                     if bkey != 0 {
                         self.tt.set_busy(bkey, false);
                         if !self.aborted && v <= alpha && v.abs() < MATE - 1000 {
@@ -5000,6 +5168,9 @@ impl AlphaBeta {
                     }
                     if alpha >= beta {
                         self.on_cutoff(s, &act, depth, ply);
+                        if best >= MATE - 1000 && ply <= MAX_PLY {
+                            self.mate_killers[ply] = Some(act.clone());
+                        }
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -5022,6 +5193,7 @@ impl AlphaBeta {
             let lone = self.lone_check_captures(s, &nb.info, &pre_tried, &lone_seen);
             for act in lone {
                 self.prev_keys[ply] = action_key(s, &act);
+                self.note_prior(s, &act, ply, true);
                 let mark = Self::make(s, &act);
                 let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                 let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
@@ -5044,6 +5216,9 @@ impl AlphaBeta {
                 }
                 if alpha >= beta {
                     self.on_cutoff(s, &act, depth, ply);
+                    if best >= MATE - 1000 && ply <= MAX_PLY {
+                        self.mate_killers[ply] = Some(act.clone());
+                    }
                     let proven = mate_proven(best, best_proven, false);
                     self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                     self.proven = proven;
@@ -5066,6 +5241,9 @@ impl AlphaBeta {
                     self.pv_update(ply, &act);
                 }
                 self.tt_store(key, depth, Bound::Exact, mate_to_tt(v, ply), true, &act, tt_pv);
+                if ply <= MAX_PLY {
+                    self.mate_killers[ply] = Some(act);
+                }
                 self.proven = true;
                 return v;
             }
@@ -5139,6 +5317,7 @@ impl AlphaBeta {
                             break 'widen None;
                         }
                         self.prev_keys[ply] = action_key(s, &act);
+                        self.note_prior(s, &act, ply, true);
                         let mark = Self::make(s, &act);
                         let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
                         let v = self.search_child(s, mark, false, child_depth, ply, alpha, beta, pv);
@@ -5161,6 +5340,9 @@ impl AlphaBeta {
                         }
                         if alpha >= beta {
                             self.on_cutoff(s, &act, depth, ply);
+                            if best >= MATE - 1000 && ply <= MAX_PLY {
+                                self.mate_killers[ply] = Some(act.clone());
+                            }
                             let proven = mate_proven(best, best_proven, false);
                             self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                             self.proven = proven;
@@ -5215,12 +5397,26 @@ impl AlphaBeta {
         } else {
             Bound::Exact
         };
+        // Stockfish: every reply failed low, so the quiet action that led here was good for
+        // the side that played it: its moves get a cutoff's bonus in the butterfly history.
+        if bound == Bound::Upper && ply > 0 && !excl_node {
+            let bonus = (150 * depth - 90).clamp(0, 1600);
+            let slots = std::mem::take(&mut self.prior_quiet[ply - 1]);
+            for &i in &slots {
+                let h = &mut self.history[i];
+                *h += bonus - *h * bonus / HISTORY_MAX;
+            }
+            self.prior_quiet[ply - 1] = slots;
+        }
         let proven = mate_proven(best, best_proven, all_proven);
         // A fail-low with actions the action cap left unsearched bounds nothing: one of those
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
         // deeper searches of this node.
         if bound != Bound::Upper || (exhausted && !skipped) {
-            self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv);
+            // Stockfish: a fail-low node under a ttPv parent is remembered as one, so the next
+            // iteration reduces it a ply less (the refuted parent's line may come through it).
+            let inherit = bound == Bound::Upper && ply > 0 && self.pv_flag.get(ply - 1).copied().unwrap_or(false);
+            self.tt_store(key, depth, bound, mate_to_tt(best, ply), proven, &best_action, tt_pv || inherit);
         } else if self.smp && !pv && !excl_node && best.abs() < MATE - 1000 {
             self.tt.store_fail_low(key, asked, best, self.thread_id);
         }
@@ -5248,6 +5444,12 @@ impl AlphaBeta {
                 // The board's `board_key`, kept by the multiverse.
                 let k = s.multiverse().key_of(m.from.l(), m.from.t(), player);
                 let i = k as usize & (BOARD_CUTS - 1);
+                let old = self.board_cuts[i];
+                if old.0 == k && old.1 != *m {
+                    self.board_cuts2[i] = old.1;
+                } else if old.0 != k {
+                    self.board_cuts2[i] = FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) };
+                }
                 self.board_cuts[i] = (k, *m);
             }
         }
@@ -5367,6 +5569,33 @@ impl AlphaBeta {
         }
     }
 
+    /// Notes the butterfly-history slots of `act`, searched from `ply`, if it is quiet (`valid`:
+    /// its boards exist, false for a remembered action that failed that check).
+    fn note_prior(&mut self, s: &State, act: &MoveSeq, ply: usize, valid: bool) {
+        let mut slots = std::mem::take(&mut self.prior_quiet[ply]);
+        slots.clear();
+        if valid && !Self::is_tactical(s, act) {
+            slots.extend(act.iter().map(|m| history_index(s, m) | self.hist_chk));
+        }
+        self.prior_quiet[ply] = slots;
+    }
+
+    /// A transposition-table cutoff by quiet action `act`: `on_cutoff`'s bonus to its semimoves
+    /// in the butterfly and continuation histories.
+    fn tt_cut_reward(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
+        let bonus = (150 * depth - 90).clamp(0, 1600);
+        for m in act {
+            let h = &mut self.history[history_index(s, m) | self.hist_chk];
+            *h += bonus - *h * bonus / HISTORY_MAX;
+        }
+        let cont = self.cont_rows(s, ply);
+        if cont != NO_CONT {
+            for m in act {
+                self.cont_update(cont, follow_key(mover_victim(s, m).0, m), bonus);
+            }
+        }
+    }
+
     /// Gravity update (as `on_cutoff`'s) of the continuation history of follow-up key `key`
     /// under rows `cont`, each row's share by its weight.
     fn cont_update(&mut self, cont: [u32; 2], key: u16, b: i32) {
@@ -5384,10 +5613,12 @@ impl AlphaBeta {
     /// of the last action that cut on that exact board (`board_cuts`), else the killers' move
     /// from it. With several boards a whole killer is rarely legal again (a filler move on one
     /// board changes it), while each board recurs all over the tree with the same refutation.
-    /// The remembered cutting move (`board_cuts`) of each mandatory board that has one.
-    fn board_moves(&self, s: &State) -> Vec<FullMove> {
+    /// The remembered cutting move (`board_cuts`) of each mandatory board that has one, and the
+    /// board's cutting move before it (`board_cuts2`).
+    fn board_moves(&self, s: &State) -> (Vec<FullMove>, Vec<FullMove>) {
         let player = s.get_present().1;
         let mut out = Vec::new();
+        let mut second = Vec::new();
         for l in s.mandatory_lines() {
             let (t, _) = s.get_timeline_end(l);
             if s.get_board_ptr(l, t, player).is_none() {
@@ -5398,9 +5629,13 @@ impl AlphaBeta {
             let e = self.board_cuts[i];
             if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
                 out.push(e.1);
+                let e2 = self.board_cuts2[i];
+                if e2.from.l() == l && e2.from.t() == t && e2 != e.1 {
+                    second.push(e2);
+                }
             }
         }
-        out
+        (out, second)
     }
 
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
@@ -5848,6 +6083,7 @@ impl AlphaBeta {
         for k in self.killers.iter_mut() {
             *k = [None, None];
         }
+        self.mate_killers.iter_mut().for_each(|k| *k = None);
         self.qkillers.iter_mut().for_each(|k| *k = None);
         self.qkillers2.iter_mut().for_each(|k| *k = None);
         // History carries over between searches at half weight: the last move's statistics
@@ -6355,6 +6591,7 @@ impl AlphaBeta {
                         }
                         let act_nodes0 = self.nodes;
                         self.prev_keys[0] = action_key(&work, act);
+                        self.prior_quiet[0].clear();
                         let mark = Self::make(&mut work, act);
                         let child_depth = self.root_child_depth(&work, act, depth);
                         // A late action that beat the best at full depth with a null window.
@@ -6679,6 +6916,7 @@ impl AlphaBeta {
         for (k, (_, act)) in roots.iter().enumerate() {
             let bar = if top.len() >= want { top[want - 1] } else { -INF };
             self.prev_keys[0] = action_key(work, act);
+            self.prior_quiet[0].clear();
             let mark = Self::make(work, act);
             let child_depth = self.root_child_depth(&work, act, depth);
             let mut exact = true;
@@ -7297,6 +7535,8 @@ mod tests {
 
 /// Ordering bonus per board on which an action plays that board's remembered cutting move.
 const BOARD_MOVE_BONUS: i32 = 3000;
+/// The same for the board's cutting move before that (a second killer per board).
+const BOARD_MOVE_BONUS2: i32 = 2000;
 /// Entries of `AlphaBeta::board_cuts` (a power of two).
 const BOARD_CUTS: usize = 1 << 16;
 
