@@ -772,10 +772,12 @@ impl TermSource for Direct {
     }
 }
 
-/// Board terms memoized by board contents (direct-mapped; a hit is an exact board match).
+/// Board terms memoized by board (direct-mapped; a hit is a full key match).
 pub struct TermCache {
     size: (i32, i32),
-    slots: Vec<(Board, bool, BoardTerms)>,
+    /// Each slot's `board_key` with the lowest bit set; 0 for none.
+    keys: Vec<u64>,
+    slots: Vec<BoardTerms>,
     /// Each slot's standard-chess terms, once asked for (`chess`).
     chess: Vec<Option<BoardChess>>,
     past: Vec<(u64, [i32; 2])>,
@@ -785,7 +787,8 @@ impl Default for TermCache {
     fn default() -> Self {
         TermCache {
             size: (0, 0),
-            slots: vec![(Board::default(), false, BoardTerms::ZERO); 1 << 12],
+            keys: vec![0; 1 << 12],
+            slots: vec![BoardTerms::ZERO; 1 << 12],
             chess: vec![None; 1 << 12],
             past: vec![(0, [0; 2]); 1 << 14],
         }
@@ -793,8 +796,7 @@ impl Default for TermCache {
 }
 
 impl TermCache {
-    /// The slot of the board with `board_key` `key` (an entry still matches only the very
-    /// board, so the key only places it).
+    /// The slot of the board with `board_key` `key`.
     #[inline]
     fn slot(&self, key: u64) -> usize {
         (key.wrapping_mul(0x9e3779b97f4a7c15) >> 52) as usize & (self.slots.len() - 1)
@@ -805,12 +807,12 @@ impl TermCache {
     fn fill(&mut self, b: &Board, key: u64, w: i32, h: i32) -> usize {
         if self.size != (w, h) {
             self.size = (w, h);
-            self.slots.iter_mut().for_each(|e| e.1 = false);
+            self.keys.fill(0);
         }
         let i = self.slot(key);
-        let e = &mut self.slots[i];
-        if !e.1 || e.0 != *b {
-            *e = (*b, true, board_terms(b, w, h));
+        if self.keys[i] != key | 1 {
+            self.keys[i] = key | 1;
+            self.slots[i] = board_terms(b, w, h);
             self.chess[i] = None;
         }
         i
@@ -830,13 +832,13 @@ impl TermSource for TermCache {
     #[inline]
     fn terms(&mut self, b: &Board, key: u64, w: i32, h: i32) -> &BoardTerms {
         let i = self.fill(b, key, w, h);
-        &self.slots[i].2
+        &self.slots[i]
     }
     #[inline]
     fn terms_chess(&mut self, b: &Board, key: u64, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
         let i = self.fill(b, key, w, h);
         let bc = chess.then(|| *self.chess[i].get_or_insert_with(|| chess::board_chess(b, w, h)));
-        (bc, &self.slots[i].2)
+        (bc, &self.slots[i])
     }
 }
 

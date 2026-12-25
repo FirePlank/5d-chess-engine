@@ -499,6 +499,15 @@ struct TtSlot {
 }
 
 impl TtSlot {
+    /// The key of the entry, read without the lock (from a slot being written it may be torn: it
+    /// only tells which slots are worth locking).
+    #[inline]
+    fn peek(&self) -> u64 {
+        // SAFETY: the entry is always initialized (all-zero bytes are an empty one); volatile, as
+        // another thread may be writing it.
+        unsafe { std::ptr::addr_of!((*self.entry.get()).key).read_volatile() }
+    }
+
     /// Take the slot's lock, waiting for another thread to let go of it (it is held only to
     /// copy one entry): a probe or store skipping a held slot could miss the position or put a
     /// second entry for it in the bucket.
@@ -684,6 +693,11 @@ impl TtTable {
     fn probe<R>(&self, key: u64, f: impl FnOnce(&TtEntry) -> R) -> Option<R> {
         let mut f = Some(f);
         for slot in self.bucket(key) {
+            // (The four slots are four cache lines: locking each before the next is read would
+            // wait for them one after another.)
+            if slot.peek() != key {
+                continue;
+            }
             slot.acquire();
             // SAFETY: the lock gives this thread exclusive access to the entry.
             let e = unsafe { &mut *slot.entry.get() };
@@ -4177,8 +4191,6 @@ impl AlphaBeta {
         self.tacticals[ply].0.clear();
         // The action that led here answered a check (the parent's bit).
         let evaded = self.hist_chk >> 17 & 1 != 0;
-        let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
-        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
         let beta = beta.min(MATE - ply as i32 - 1);
@@ -4218,6 +4230,9 @@ impl AlphaBeta {
             Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
             None => {}
         }
+        // (Not needed for the cutoff above.)
+        let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
+        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17);
         // The depth this node was asked for: the one another thread's visit is asked for too.
         let asked = depth;
         if self.smp && !pv && !excl_node && let Some(v) = self.tt.fail_low(key, asked, self.thread_id) && v <= alpha {
