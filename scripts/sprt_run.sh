@@ -36,6 +36,8 @@ NAME=$1 BASE_SHA=$2 PATCH=$3 GAMES=$4 TC=${5:-tc 10+0.1} E0=${6:-0} E1=${7:-5}
 R=${ROOT:-$(git rev-parse --show-toplevel)}; W="$R/../5d-sprt-branch"
 [ "$PATCH" = "-" ] || PATCH=$(realpath "$PATCH")
 mkdir -p "$R/games/sprt"
+# A git network call, retried for 15 minutes.
+net() { for _ in $(seq 60); do "$@" && return; sleep 15; done; return 1; }
 # A gh call retried (60 s timeout each, a hung TLS handshake included) for up to GH_RETRY_S.
 ghr() {
   local o end=$(( $(date +%s) + ${GH_RETRY_S:-1800} )) n=0
@@ -51,7 +53,7 @@ REPO=$(ghr gh repo view --json nameWithOwner -q .nameWithOwner)
 if [ -n "${RUN_ID:-}" ]; then
   ID=$RUN_ID; SHA=$(ghr gh run view "$ID" --json headSha -q .headSha)
 else
-  git -C "$R" fetch -q origin
+  net git -C "$R" fetch -q origin
   if [ ! -d "$W" ]; then
     if git -C "$R" ls-remote --exit-code --heads origin sprt > /dev/null; then
       git -C "$R" worktree add -q -B sprt "$W" origin/sprt
@@ -60,7 +62,7 @@ else
     fi
   fi
   cd "$W"
-  git ls-remote --exit-code --heads origin sprt > /dev/null && git reset -q --hard origin/sprt
+  ! git rev-parse -q --verify origin/sprt > /dev/null || git reset -q --hard origin/sprt
   git merge -q --no-edit -m "merge main into sprt" "$BASE_SHA"
   if ! git diff --quiet "$BASE_SHA" HEAD -- . ':!.github/sprt.json'; then
     echo "sprt branch differs from $BASE_SHA outside .github/sprt.json; record or revert the last test first" >&2
