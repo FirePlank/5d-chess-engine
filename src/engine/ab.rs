@@ -228,6 +228,8 @@ const REP_WATCH: usize = 3;
 /// (100 = 4800).
 const BEHIND_COST: i32 = 2160;
 const BEHIND_TURN: i32 = 192;
+/// `present_behind`: what a trip back that is nearly over costs its side.
+const OLD_TRIP_COST: i32 = 1500;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 1800;
@@ -1665,6 +1667,9 @@ impl AlphaBeta {
     /// scores, in games where it was also made to travel more often (100 = 75% of the points):
     /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9. Travels of 15 turns and more did better than
     /// scored, but a bonus for them only brings on worse ones.
+    ///
+    /// With two timelines, a trip that has gone on for 6 turns or more and is within 7 turns of
+    /// catching up did worse still: 42% said, 33% won, in five matches alike.
     fn present_behind(s: &State) -> i32 {
         let (present, c) = s.get_present();
         let (amin, amax) = s.get_active_range();
@@ -1677,7 +1682,10 @@ impl AlphaBeta {
             }
         }
         let own = if c { -holds.signum() } else { holds.signum() };
-        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
+        let behind = newest - present;
+        let (lo, hi) = s.get_lines_range();
+        let old = hi - lo == 1 && (1..=7).contains(&behind) && present - s.get_timeline_start(lo + hi).0 >= 6;
+        own * ((BEHIND_TURN * behind - BEHIND_COST).min(0) - if old { OLD_TRIP_COST } else { 0 })
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
