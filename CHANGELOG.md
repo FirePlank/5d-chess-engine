@@ -15,6 +15,7 @@ The bold line under a release is one direct match against the release before it,
 ### Changed
 
 - Quiet moves that cannot bring the score back up are dropped as soon as they are generated, before they are scored and played: 2% to 6% more positions per second, and fewer of them to the same depth (+10.2 ± 7.0)
+- Late moves are searched a step deeper when the position right after them looks good enough, and less deep when it looks far too weak
 
 ### Removed
 
