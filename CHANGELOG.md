@@ -16,6 +16,10 @@ The bold line under a release is one direct match against the release before it,
 
 - Quiet moves that cannot bring the score back up are dropped as soon as they are generated, before they are scored and played: 2% to 6% more positions per second, and fewer of them to the same depth (+10.2 ± 7.0)
 
+### Removed
+
+- The rule that skipped late quiet moves on several boards when each ranked low on its own board
+
 ## [3.0.2] - 2026-12-25
 
 **About 15 Elo better than 3.0.1** (+14.7 ± 7.0, 6,636 games).
