@@ -14,7 +14,7 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
-- The network now learns from how match games went on instead of also copying the engine's own scores of those positions
+- The network now learns mostly from how match games went on (three quarters) and less from the engine's own scores of those positions (a quarter, was half) (+9.0 ± 6.8)
 
 ## [3.1.1] - 2026-12-25
 
