@@ -783,6 +783,31 @@ impl Rows {
     const NONE: Rows = Rows { n: 0, f: [[0; 1152]; 2] };
 }
 
+/// The features (`square_features`) of a board's changed squares by view.
+struct Squares {
+    n: usize,
+    f: [[u16; MAX_BOARD_FEATURES]; 2],
+}
+
+impl Squares {
+    const NONE: Squares = Squares { n: 0, f: [[0; MAX_BOARD_FEATURES]; 2] };
+
+    /// The features of `b` (height `h`) on the squares `at`.
+    fn set(&mut self, b: &Board, h: i32, at: Bitboard) {
+        self.n = 0;
+        let mut f = [0u16; 2];
+        for sq in marked_pos(at) {
+            // (As many for either view.)
+            let mut k = 0;
+            for v in 0..2 {
+                k = square_features(b, h, v == 1, sq, &mut f);
+                self.f[v][self.n..self.n + k].copy_from_slice(&f[..k]);
+            }
+            self.n += k;
+        }
+    }
+}
+
 const MAGIC: &[u8; 8] = b"KNNUE014";
 /// The file's header after `MAGIC` (as u32), which has to match.
 const LAYOUT: [usize; 12] = [NB, NROWS, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
@@ -1032,6 +1057,7 @@ impl Model {
         }
     }
 
+    #[cfg(not(target_feature = "avx2"))]
     #[inline]
     fn sub_row(&self, f: u16, acc: &mut [i16]) {
         let row = &self.ft_w[f as usize * ACC..(f as usize + 1) * ACC];
@@ -1063,7 +1089,7 @@ impl Model {
         on.push_safety(self, !0, &on.safety(&cover), h, &mut rows);
         let (checks, moves) = on.checks(&cover);
         Attacks::push_checks(self, &checks, &[0; 16], h, &mut rows);
-        self.attack_rows(&rows, &rows, 0, acc);
+        self.attack_rows(&rows, acc);
         moves
     }
 
@@ -1082,38 +1108,23 @@ impl Model {
         let _ = f;
     }
 
-    /// Adds the attack rows `new` to both views' accumulators and takes away the first `n` of `old`.
-    fn attack_rows(&self, new: &Rows, old: &Rows, n: usize, acc: &mut [i16]) {
+    /// Adds the attack rows `new` to both views' accumulators.
+    fn attack_rows(&self, new: &Rows, acc: &mut [i16]) {
         let row = |f: u16| self.att_w[f as usize * ACC..][..ACC].iter();
         for (v, a) in acc.chunks_exact_mut(ACC).enumerate() {
             for &f in &new.f[v][..new.n] {
                 a.iter_mut().zip(row(f)).for_each(|(a, &w)| *a = a.wrapping_add(w as i16));
             }
-            for &f in &old.f[v][..n] {
-                a.iter_mut().zip(row(f)).for_each(|(a, &w)| *a = a.wrapping_sub(w as i16));
-            }
         }
     }
 
-    /// `acc`, both views' accumulators of `prev`, turned into those of `b`: the squares whose
-    /// contents differ lose their old features and gain the new ones.
-    fn update_board(&self, prev: &Board, b: &Board, h: i32, acc: &mut [i16], [old, new]: &mut [Rows; 2]) -> Moves {
+    /// Both views' accumulators of `b` into place `to` of `accs`, from those of `prev` at `from`: the
+    /// squares whose contents differ lose their old features and gain the new ones.
+    fn update_board(&self, prev: &Board, b: &Board, h: i32, (accs, from, to): (&mut [i16], usize, usize), [gone, come]: &mut [Squares; 2], [old, new]: &mut [Rows; 2]) -> Moves {
         let (pa, ba) = (prev.raw_bbs(), b.raw_bbs());
         let changed = pa.iter().zip(&ba).fold(0, |m, (x, y)| m | (x ^ y));
-        let mut f = [0u16; 2];
-        for sq in marked_pos(changed) {
-            for v in 0..2 {
-                let a = &mut acc[v * ACC..(v + 1) * ACC];
-                let n = square_features(prev, h, v == 1, sq, &mut f);
-                for &x in &f[..n] {
-                    self.sub_row(x, a);
-                }
-                let n = square_features(b, h, v == 1, sq, &mut f);
-                for &x in &f[..n] {
-                    self.add_row(x, a);
-                }
-            }
-        }
+        gone.set(prev, h, changed);
+        come.set(b, h, changed);
         // The attacks that came or went, or whose attacker or target changed: only those of
         // pieces that changed, or that reach a changed square (a line opens or closes on one).
         let (was, now) = (Attacks::of(prev), Attacks::of(b));
@@ -1162,8 +1173,63 @@ impl Model {
         let ((a, _), (b, moves)) = (was.checks(&was_cover), now.checks(&now_cover));
         Attacks::push_checks(self, &a, &b, h, old);
         Attacks::push_checks(self, &b, &a, h, new);
-        self.attack_rows(new, old, old.n, acc);
+        for v in 0..2 {
+            let (from, to) = ((2 * from + v) * ACC, (2 * to + v) * ACC);
+            self.turn(accs, from, to, [&come.f[v][..come.n], &gone.f[v][..gone.n]], [&new.f[v][..new.n], &old.f[v][..old.n]]);
+        }
         moves
+    }
+
+    /// The accumulator at `to` of `accs`: that at `from` with the board rows and the attack rows
+    /// added that come first in `squares` and `attacks`, and those that come second taken away.
+    #[inline]
+    fn turn(&self, accs: &mut [i16], from: usize, to: usize, squares: [&[u16]; 2], attacks: [&[u16]; 2]) {
+        #[cfg(target_feature = "avx2")]
+        {
+            const N: usize = ACC / 16;
+            assert!(from + ACC <= accs.len() && to + ACC <= accs.len());
+            // SAFETY: AVX2 is enabled at compile time; the slices taken below hold whole rows. The
+            // accumulator stays in registers from its first row to its last.
+            unsafe {
+                use std::arch::x86_64::*;
+                let mut a: [__m256i; N] = std::array::from_fn(|k| _mm256_loadu_si256(accs.as_ptr().add(from + 16 * k).cast()));
+                for (i, list) in squares.into_iter().enumerate() {
+                    for &f in list {
+                        let row = self.ft_w[f as usize * ACC..][..ACC].as_ptr();
+                        for (k, a) in a.iter_mut().enumerate() {
+                            let w = _mm256_loadu_si256(row.add(16 * k).cast());
+                            *a = if i == 0 { _mm256_add_epi16(*a, w) } else { _mm256_sub_epi16(*a, w) };
+                        }
+                    }
+                }
+                for (i, list) in attacks.into_iter().enumerate() {
+                    for &f in list {
+                        let row = self.att_w[f as usize * ACC..][..ACC].as_ptr();
+                        for (k, a) in a.iter_mut().enumerate() {
+                            let w = _mm256_cvtepi8_epi16(_mm_loadu_si128(row.add(16 * k).cast()));
+                            *a = if i == 0 { _mm256_add_epi16(*a, w) } else { _mm256_sub_epi16(*a, w) };
+                        }
+                    }
+                }
+                for (k, &a) in a.iter().enumerate() {
+                    _mm256_storeu_si256(accs.as_mut_ptr().add(to + 16 * k).cast(), a);
+                }
+            }
+        }
+        #[cfg(not(target_feature = "avx2"))]
+        {
+            accs.copy_within(from..from + ACC, to);
+            let acc = &mut accs[to..to + ACC];
+            squares[0].iter().for_each(|&f| self.add_row(f, acc));
+            squares[1].iter().for_each(|&f| self.sub_row(f, acc));
+            let row = |f: u16| self.att_w[f as usize * ACC..][..ACC].iter();
+            for &f in attacks[0] {
+                acc.iter_mut().zip(row(f)).for_each(|(a, &w)| *a = a.wrapping_add(w as i16));
+            }
+            for &f in attacks[1] {
+                acc.iter_mut().zip(row(f)).for_each(|(a, &w)| *a = a.wrapping_sub(w as i16));
+            }
+        }
     }
 
     /// The embedding of a board for side to move `stm`, before the clamp, from its accumulators
@@ -1275,7 +1341,7 @@ impl Model {
                     continue;
                 }
                 roles[k] = bi.role;
-                seen.push(Line::new(bi.role, bi.board, &cache.moves(i)));
+                seen.push(Line::new(bi.role, bi.board, &cache.slots[i].moves));
                 // (Copied now: a later board may take the slot over.)
                 add_row(&mut work[k * 3 * e..][..e], cache.row(i, stm));
                 for d in 1..lines.min(3) {
@@ -1374,29 +1440,42 @@ impl Model {
     }
 }
 
-/// Boards by contents (direct-mapped; a hit is an exact match): both views' accumulators and,
+/// What `Cache` keeps of a board besides its accumulators.
+#[derive(Clone)]
+struct Slot {
+    moves: Moves,
+    /// The embedding (before the clamp) for white and for black to move.
+    rows: [[i16; EMB]; 2],
+}
+
+/// The up to `PAST_BACK` boards before a timeline's last one, taken together (positions of a
+/// branch share them). (In one place, as they are read together.)
+#[derive(Clone)]
+struct Past {
+    /// A hash of their keys, the side to move and which rows of `told` are computed; 0 for none.
+    tag: u64,
+    /// The boards, the last one first.
+    targets: [Targets; PAST_BACK as usize],
+    /// The pooled embeddings of the near and of the far ones.
+    pools: [i16; 2 * EMB],
+    /// What they tell linked boards 0, 1 and 2 or more timelines away.
+    told: [i32; 3 * EMB],
+    /// `Walk::back` of the up to `WALK_BACK` boards before the last one.
+    walks: [Walk; 2],
+}
+
+/// Boards by key (direct-mapped; a hit is a full key match): both views' accumulators and,
 /// once asked for, the embedding for each side to move.
 pub struct Cache {
-    /// Per slot, together so a hit reads one stretch of memory: a word with the board height
-    /// (low half) and flags (bit 32: in use; bits 33, 34: embedding for white, black to move
-    /// computed), the board's `raw_bbs`, and its `Moves` (`quiet`, then `foe`).
-    slots: Vec<u64>,
-    /// Per slot, the embedding (before the clamp) for white and for black to move.
-    rows: Vec<i16>,
-    /// The up to `PAST_BACK` boards before a timeline's last one, taken together (positions of a
-    /// branch share them). `pools`: 2 rows of `emb` per entry, the pooled embeddings of the near
-    /// and of the far ones. `told`: 3 rows, what they tell linked boards 0, 1 and 2 or more
-    /// timelines away. `targets`: the boards, the last one first.
-    /// `walks`: `Walk::back` of the up to `WALK_BACK` boards before the last one. `tags`: a hash of their keys, the side to move and which of the 3 rows
-    /// are computed; 0 for none.
-    pools: Vec<i16>,
-    told: Vec<i32>,
-    targets: Vec<[Targets; PAST_BACK as usize]>,
-    walks: Vec<[Walk; 2]>,
-    tags: Vec<u64>,
+    /// Per slot, its board's `key`, the lowest bits flags (bit 0: in use; bits 1, 2: embedding for
+    /// white, black to move computed).
+    keys: Vec<u64>,
+    slots: Vec<Slot>,
     accs: Vec<i16>,
+    pasts: Vec<Past>,
     /// Scratch for `Model::update_board`.
     rows_scratch: Box<[Rows; 2]>,
+    squares: Box<[Squares; 2]>,
     /// Scratch for the linked timelines' rows.
     work: Vec<i32>,
     lines: Vec<Line>,
@@ -1405,50 +1484,36 @@ pub struct Cache {
 impl Cache {
     const BITS: u32 = 13;
     const PAST_BITS: u32 = 11;
-    /// Words per slot of `slots`.
-    const STRIDE: usize = 23;
-    const USED: u64 = 1 << 32;
+    const FLAGS: u64 = 7;
 
     pub fn new() -> Cache {
-        Cache { slots: Vec::new(), rows: Vec::new(), pools: Vec::new(), told: Vec::new(), targets: Vec::new(), walks: Vec::new(), tags: Vec::new(), accs: Vec::new(), lines: Vec::new(), rows_scratch: Box::new([Rows::NONE; 2]), work: Vec::new() }
+        Cache { keys: Vec::new(), slots: Vec::new(), accs: Vec::new(), pasts: Vec::new(), rows_scratch: Box::new([Rows::NONE; 2]), squares: Box::new([Squares::NONE; 2]), work: Vec::new(), lines: Vec::new() }
     }
 
     /// Forget every entry (another model, or a new one).
     pub fn clear(&mut self) {
-        self.slots.iter_mut().step_by(Self::STRIDE).for_each(|f| *f = 0);
-        self.tags.fill(0);
+        self.keys.fill(0);
+        self.pasts.iter_mut().for_each(|p| p.tag = 0);
     }
 
-    /// The slot of the board at (`l`, `t`, `c`) of `s`: from the board key the multiverse keeps
-    /// (an entry still matches only the very board, so the key only places it).
+    /// The key of the board at (`l`, `t`, `c`) of `s`, of height `h`, without flags, and its slot.
     #[inline]
-    fn slot(s: &State, l: i32, t: i32, c: bool) -> usize {
-        (s.multiverse().key_of(l, t, c).wrapping_mul(0x9e3779b97f4a7c15) >> (64 - Self::BITS)) as usize
+    fn key(s: &State, l: i32, t: i32, c: bool, h: i32) -> (u64, usize) {
+        let k = s.multiverse().key_of(l, t, c).wrapping_add(h as u64).wrapping_mul(0x9e3779b97f4a7c15);
+        (k & !Self::FLAGS, (k >> (64 - Self::BITS)) as usize)
     }
 
-    /// Whether slot `i` holds board `b` of height `h`.
+    /// Whether slot `i` holds the board with `key` `k`.
     #[inline]
-    fn holds(&self, i: usize, b: &Board, h: i32) -> bool {
-        let e = &self.slots[i * Self::STRIDE..(i + 1) * Self::STRIDE];
-        let meta = e[0];
-        let mut diff = 0;
-        for (x, y) in e[1..13].iter().zip(b.raw_bbs()) {
-            diff |= x ^ y;
-        }
-        meta & Self::USED != 0 && meta as u32 == h as u32 && diff == 0
+    fn holds(&self, i: usize, k: u64) -> bool {
+        let e = self.keys[i];
+        e & !Self::FLAGS == k && e & 1 != 0
     }
 
     /// The embedding of slot `i` for side to move `stm`.
     #[inline]
     fn row(&self, i: usize, stm: bool) -> &[i16] {
-        &self.rows[(2 * i + stm as usize) * EMB..][..EMB]
-    }
-
-    /// The moves of the board in slot `i`.
-    #[inline]
-    fn moves(&self, i: usize) -> Moves {
-        let e = &self.slots[i * Self::STRIDE + 13..][..10];
-        Moves { quiet: std::array::from_fn(|s| std::array::from_fn(|k| e[s * 4 + k])), foe: [e[8], e[9]] }
+        &self.slots[i].rows[stm as usize]
     }
 
     /// The `pools` and `told` rows of timeline `l`'s past, and the boards they hold. `links`: how
@@ -1461,12 +1526,11 @@ impl Cache {
         let tag = keys.iter().fold(kind + 1, |a, k| (a ^ k).wrapping_mul(0x9e3779b97f4a7c15).rotate_left(29)) | 1;
         let i = (tag >> (64 - Self::PAST_BITS)) as usize;
         let e = EMB;
-        if self.tags[i] != tag {
+        if self.pasts[i].tag != tag {
             let mut pools = [0i32; 2 * EMB];
             let mut told = [0i32; 3 * EMB];
             let past = past_of(s, l);
-            self.targets[i].copy_from_slice(&past[..PAST_BACK as usize]);
-            self.walks[i] = Walk::back(&past, c as usize);
+            let wc = c;
             let (mut t, mut c) = (t, c);
             for back in 1..=n {
                 (t, c) = if c { (t, false) } else { (t - 1, true) };
@@ -1476,70 +1540,55 @@ impl Cache {
                     m.tell(self.row(j, stm), d * 5 + back, &mut told[d * e..(d + 1) * e]);
                 }
             }
-            for (o, &x) in self.pools[i * 2 * e..(i + 1) * 2 * e].iter_mut().zip(&pools) {
-                *o = x as i16;
-            }
-            self.told[i * 3 * e..(i + 1) * 3 * e].copy_from_slice(&told[..3 * e]);
-            self.tags[i] = tag;
+            let p = &mut self.pasts[i];
+            p.tag = tag;
+            p.targets.copy_from_slice(&past[..PAST_BACK as usize]);
+            p.pools = pools.map(|x| x as i16);
+            p.told = told;
+            p.walks = Walk::back(&past, wc as usize);
         }
-        ((&self.pools[i * 2 * e..(i + 1) * 2 * e], &self.told[i * 3 * e..(i + 1) * 3 * e]), &self.targets[i][..n], &self.walks[i])
+        let p = &self.pasts[i];
+        ((&p.pools, &p.told), &p.targets[..n], &p.walks)
     }
 
     /// The slot holding board `b` of `s`, at (`l`, `t`, `c`) (boards of height `h`), its row for side to move
     /// `stm` computed. Another board of the position may take it over.
     fn board(&mut self, m: &Model, s: &State, b: &Board, (l, t, c): (i32, i32, bool), h: i32, stm: bool) -> usize {
         let n = 1usize << Self::BITS;
-        if self.slots.is_empty() {
-            self.slots = vec![0; n * Self::STRIDE];
-            self.rows = vec![0; n * 2 * EMB];
-            self.pools = vec![0; (2 * EMB) << Self::PAST_BITS];
-            self.told = vec![0; (3 * EMB) << Self::PAST_BITS];
-            self.targets = vec![[Targets::NONE; PAST_BACK as usize]; 1 << Self::PAST_BITS];
-            self.walks = vec![[Walk::none(); 2]; 1 << Self::PAST_BITS];
-            self.tags = vec![0; 1 << Self::PAST_BITS];
+        if self.keys.is_empty() {
+            self.keys = vec![0; n];
+            self.slots = vec![Slot { moves: Moves::default(), rows: [[0; EMB]; 2] }; n];
+            self.pasts = vec![Past { tag: 0, targets: [Targets::NONE; PAST_BACK as usize], pools: [0; 2 * EMB], told: [0; 3 * EMB], walks: [Walk::none(); 2] }; 1 << Self::PAST_BITS];
             self.accs = vec![0; n * 2 * ACC];
         }
-        let i = Self::slot(s, l, t, c);
-        if !self.holds(i, b, h) {
+        let (key, i) = Self::key(s, l, t, c, h);
+        if !self.holds(i, key) {
             let _prof = crate::misc::prof::scope(21);
-            {
-                let _ft = crate::misc::prof::scope(24);
-                let mut acc = [0i16; 2 * ACC];
-                let acc = &mut acc[..2 * ACC];
-                // From the nearest earlier board of its timeline that is cached (only leaves are
-                // evaluated, so the one just before often is not): boards a few moves apart
-                // differ on a few squares.
-                let (mut from, (mut t, mut c)) = (None, (t, c));
-                for _ in 0..UPDATE_BACK {
-                    (t, c) = if c { (t, false) } else { (t - 1, true) };
-                    let Some(p) = s.get_board_ptr(l, t, c) else { break };
-                    let j = Self::slot(s, l, t, c);
-                    if self.holds(j, p, h) {
-                        from = Some((p, j));
-                        break;
-                    }
+            let _ft = crate::misc::prof::scope(24);
+            // From the nearest earlier board of its timeline that is cached (only leaves are
+            // evaluated, so the one just before often is not): boards a few moves apart
+            // differ on a few squares.
+            let (mut from, (mut t, mut c)) = (None, (t, c));
+            for _ in 0..UPDATE_BACK {
+                (t, c) = if c { (t, false) } else { (t - 1, true) };
+                let Some(p) = s.get_board_ptr(l, t, c) else { break };
+                let (k, j) = Self::key(s, l, t, c, h);
+                if self.holds(j, k) {
+                    from = Some((p, j));
+                    break;
                 }
-                let moves = match from {
-                    Some((p, j)) => {
-                        acc.copy_from_slice(&self.accs[j * 2 * ACC..(j + 1) * 2 * ACC]);
-                        m.update_board(p, b, h, acc, &mut self.rows_scratch)
-                    }
-                    None => m.refresh_board(b, h, acc),
-                };
-                self.accs[i * 2 * ACC..(i + 1) * 2 * ACC].copy_from_slice(acc);
-                let e = &mut self.slots[i * Self::STRIDE..(i + 1) * Self::STRIDE];
-                e[0] = Self::USED | h as u32 as u64;
-                e[1..13].copy_from_slice(&b.raw_bbs());
-                e[13..21].copy_from_slice(moves.quiet.as_flattened());
-                e[21..23].copy_from_slice(&moves.foe);
             }
+            self.slots[i].moves = match from {
+                Some((p, j)) => m.update_board(p, b, h, (&mut self.accs, j, i), &mut self.squares, &mut self.rows_scratch),
+                None => m.refresh_board(b, h, &mut self.accs[i * 2 * ACC..(i + 1) * 2 * ACC]),
+            };
+            self.keys[i] = key | 1;
         }
-        let bit = 1u64 << (33 + stm as u32);
-        if self.slots[i * Self::STRIDE] & bit == 0 {
+        let bit = 2u64 << stm as u32;
+        if self.keys[i] & bit == 0 {
             let _l2 = crate::misc::prof::scope(25);
-            let row = &mut self.rows[(2 * i + stm as usize) * EMB..][..EMB];
-            m.embed(&self.accs[i * 2 * ACC..(i + 1) * 2 * ACC], stm, row);
-            self.slots[i * Self::STRIDE] |= bit;
+            m.embed(&self.accs[i * 2 * ACC..(i + 1) * 2 * ACC], stm, &mut self.slots[i].rows[stm as usize]);
+            self.keys[i] |= bit;
         }
         i
     }
@@ -1626,13 +1675,14 @@ mod kernels {
             } else {
                 // The non-zero groups first, without branching on each (zeros come and go
                 // unpredictably), then only those in order.
-                let mut nz = [0u16; 2 * super::ACC / 4];
-                let mut n = 0;
-                for (c, x) in a.chunks_exact(4).enumerate() {
-                    *nz.get_unchecked_mut(n) = c as u16;
-                    n += (u32::from_le_bytes([x[0], x[1], x[2], x[3]]) != 0) as usize;
+                for (b, x) in a.chunks_exact(32).enumerate() {
+                    let v = _mm256_loadu_si256(x.as_ptr().cast());
+                    let mut nz = !_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, _mm256_setzero_si256()))) as u32 & 0xff;
+                    while nz != 0 {
+                        group(8 * b + nz.trailing_zeros() as usize, &mut acc);
+                        nz &= nz - 1;
+                    }
                 }
-                nz[..n].iter().for_each(|&c| group(c as usize, &mut acc));
             }
             for k in 0..N {
                 let s = _mm256_loadu_si256(sum.as_ptr().add(8 * k) as *const __m256i);

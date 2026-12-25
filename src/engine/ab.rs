@@ -228,6 +228,10 @@ const REP_WATCH: usize = 3;
 /// (100 = 4800).
 const BEHIND_COST: i32 = 2160;
 const BEHIND_TURN: i32 = 192;
+/// What opening an active timeline a few turns back costs the side that does it (see
+/// `branch_cost`), and how much less per turn it goes back.
+const BRANCH_COST: i32 = 1800;
+const BRANCH_TURN: i32 = 180;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -499,6 +503,15 @@ struct TtSlot {
 }
 
 impl TtSlot {
+    /// The key of the entry, read without the lock (from a slot being written it may be torn: it
+    /// only tells which slots are worth locking).
+    #[inline]
+    fn peek(&self) -> u64 {
+        // SAFETY: the entry is always initialized (all-zero bytes are an empty one); volatile, as
+        // another thread may be writing it.
+        unsafe { std::ptr::addr_of!((*self.entry.get()).key).read_volatile() }
+    }
+
     /// Take the slot's lock, waiting for another thread to let go of it (it is held only to
     /// copy one entry): a probe or store skipping a held slot could miss the position or put a
     /// second entry for it in the bucket.
@@ -684,6 +697,11 @@ impl TtTable {
     fn probe<R>(&self, key: u64, f: impl FnOnce(&TtEntry) -> R) -> Option<R> {
         let mut f = Some(f);
         for slot in self.bucket(key) {
+            // (The four slots are four cache lines: locking each before the next is read would
+            // wait for them one after another.)
+            if slot.peek() != key {
+                continue;
+            }
             slot.acquire();
             // SAFETY: the lock gives this thread exclusive access to the entry.
             let e = unsafe { &mut *slot.entry.get() };
@@ -1665,6 +1683,24 @@ impl AlphaBeta {
         }
         let own = if c { -holds.signum() } else { holds.signum() };
         own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
+    }
+
+    /// What the action that led to `s` cost its side when it opened an active timeline that holds
+    /// the present: such short trips back did worse in games than the search scored them (54%
+    /// said, 46% won at 1-4 turns back; 50% and 47% at 5-9; none from 10 on), at any number of
+    /// timelines, and not only while the present is behind (`present_behind`).
+    fn branch_cost(s: &State) -> i32 {
+        let (present, c) = s.get_present();
+        let (amin, amax) = s.get_active_range();
+        // The timelines of the side that just moved.
+        let mut own = if c { 1..=amax } else { amin..=-1 };
+        // One is new when its only board is the one the opponent has to play now.
+        let opened = own.any(|l| s.get_timeline_end(l) == (present, c) && s.get_timeline_start(l) == (present, c));
+        if !opened {
+            return 0;
+        }
+        let newest = (amin..=amax).map(|l| s.get_timeline_end(l).0).max().unwrap_or(present);
+        (BRANCH_COST - BRANCH_TURN * (newest - present)).max(0)
     }
 
     /// Whether a piece other than a king can still move: one on a timeline's latest board,
@@ -4153,7 +4189,12 @@ impl AlphaBeta {
             }
             self.known_check = kc;
         }
-        let v = self.negamax_here(s, depth, ply, alpha, beta, pv);
+        let cost = Self::branch_cost(s);
+        let shift = |b: i32| if b.abs() < MATE - 1000 { b - cost } else { b };
+        let mut v = self.negamax_here(s, depth, ply, shift(alpha), shift(beta), pv);
+        if v.abs() < MATE - 1000 {
+            v += cost;
+        }
         if watch {
             self.rep.pop();
         }
@@ -4188,8 +4229,6 @@ impl AlphaBeta {
         self.tacticals[ply].0.clear();
         // The action that led here answered a check (the parent's bit).
         let evaded = self.hist_chk >> 17 & 1 != 0;
-        let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
-        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17);
         // Mate distance pruning: no line from here mates sooner than a mate already in hand,
         // nor is mated later than mated right now (Stockfish, Apeiron).
         let beta = beta.min(MATE - ply as i32 - 1);
@@ -4229,6 +4268,9 @@ impl AlphaBeta {
             Some(Err((a, wp))) => (tt_action, tt_was_pv) = (a, wp),
             None => {}
         }
+        // (Not needed for the cutoff above.)
+        let known_check = Some(known_check.unwrap_or_else(|| self.in_check(s)));
+        self.hist_chk = (known_check == Some(true)) as usize * (1 << 17);
         // The depth this node was asked for: the one another thread's visit is asked for too.
         let asked = depth;
         if self.smp && !pv && !excl_node && let Some(v) = self.tt.fail_low(key, asked, self.thread_id) && v <= alpha {
@@ -7107,7 +7149,8 @@ mod tests {
             e.multipv = multipv;
             let stop = std::sync::atomic::AtomicBool::new(false);
             let best = e.find_best_move(&s, &Limits { depth: Some(12), ..Default::default() }, &stop, &mut |_| {}).unwrap();
-            assert!(e.last_score.abs() < 1000, "score {}", e.last_score);
+            // (A draw, less what opening a timeline costs: `branch_cost`.)
+            assert!(e.last_score.abs() <= BRANCH_COST, "score {}", e.last_score);
             assert!(best.moves().iter().any(|m| m.fm.to_string() == "(2T2)b1(3T2)a1"), "{:?}", best);
         }
     }
