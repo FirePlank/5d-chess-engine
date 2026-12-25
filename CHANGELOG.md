@@ -19,7 +19,7 @@ The bold line under a release is one direct match against the release before it,
 
 ### Removed
 
-- Thirteen search rules from October to December that no longer gain anything with the current network: parts of the move histories, of the late move reductions and of the quiescence search
+- Nineteen search rules from October to December that no longer gain anything with the current network: parts of the move histories, of the late move reductions, of the pruning margins and of the quiescence search
 
 ## [3.0.1] - 2026-12-24
 
