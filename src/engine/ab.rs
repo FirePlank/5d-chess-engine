@@ -63,7 +63,7 @@ const WASTED_GEN: usize = 4;
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
-const LMP: [usize; 5] = [0, 15, 24, 33, 42];
+const LMP: [usize; 5] = [0, 12, 20, 27, 34];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 3;
 /// Root actions considered.
@@ -83,7 +83,7 @@ const LONE_MEMO_BITS: u32 = 14;
 /// Ordering bonus of a quiet move of a piece the null move's refutation captures.
 const NULL_THREAT_ESCAPE: i32 = 2000;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
-const IIR_DEPTH: i32 = 4;
+const IIR_DEPTH: i32 = 3;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
 const SING_DEPTH: i32 = 4;
 const SING_MARGIN: i32 = 100;
@@ -185,16 +185,16 @@ const ASP_MAX_TRIES: i32 = 4;
 /// completed depths.
 const BOUND_INFO_MS: u128 = 1000;
 
-/// Late move reduction for the `index`-th action at `depth`: 1 + ln(depth) ln(index) / 3.
+/// Late move reduction for the `index`-th action at `depth`: 0.9 + ln(depth) ln(index) / 3.
 #[inline]
 fn lmr(depth: i32, index: usize) -> i32 {
-    (1.0 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) as i32
+    (0.9 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) as i32
 }
 /// Ordering bonus of a checking semimove (above every capture).
 const CHECK_BONUS: i32 = 30_000;
 /// A search whose chosen root action took more than this share of an iteration's nodes, with
 /// the best action stable, starts no next depth past this share of the usual time.
-const ROOT_EFFORT_HIGH: f64 = 0.8;
+const ROOT_EFFORT_HIGH: f64 = 0.86;
 const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// Reverse futility pruning: at non-PV nodes up to this depth, return the static eval when
 /// it beats beta by RFP_MARGIN per ply.
@@ -203,16 +203,16 @@ const RFP_DEPTH: i32 = 2;
 const RAZOR_BASE: i32 = 5600;
 const RAZOR_SQ: i32 = 3200;
 /// ProbCut's margin over beta.
-const PROBCUT_MARGIN: i32 = 2700;
+const PROBCUT_MARGIN: i32 = 3200;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
-const FUT_BASE: i32 = 480;
+const FUT_BASE: i32 = 800;
 const FUT_PER_PLY: i32 = 1200;
 const RFP_MARGIN: i32 = 200;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
 /// eval is at least beta, search the pass with depth reduced by (NMP_R + NMP_PER_PLY * depth) / 64.
 const NMP_MIN_DEPTH: i32 = 2;
 const NMP_R: i32 = 150;
-const NMP_PER_PLY: i32 = 21;
+const NMP_PER_PLY: i32 = 25;
 /// A null move search that fails low by less than this: a real move likely holds beta, and the
 /// node is searched a ply shallower (Stockfish).
 const NMP_NEAR: i32 = 300;
@@ -3930,7 +3930,7 @@ impl AlphaBeta {
             // gains most, five or more least; a lone 8x8 timeline in between.
             let scaled = match amax - amin + 1 {
                 _ if lone => gain * 3 / 2,
-                2 => gain * 2,
+                2 => gain * 7 / 4,
                 3 | 4 => gain * 3 / 2,
                 _ => gain * 5 / 4,
             };
@@ -4270,7 +4270,6 @@ impl AlphaBeta {
         let tt_pv = pv || tt_was_pv;
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
-        let before_iir = depth;
         let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
@@ -4332,10 +4331,7 @@ impl AlphaBeta {
                 if self.aborted {
                     return 0;
                 }
-                // Near the root, a reduced null probe straight into quiescence
-                // can hide a forcing reply. Let normal search verify the cutoff.
-                let verify = beta < 0 && ply <= 3 && depth < before_iir && depth - 1 - r <= 0;
-                if v >= beta && !verify {
+                if v >= beta {
                     // Never a mate score (beta is not one): nothing to prove.
                     self.proven = false;
                     return if v > MATE - 1000 { beta } else { v };
@@ -5266,8 +5262,8 @@ impl AlphaBeta {
         // `HISTORY_MAX` and move less the closer they are to it.
         // Stockfish's shape: linear in depth, and the quiet actions that failed to cut lose more
         // than the cutting one gains (1168/795).
-        let bonus = (150 * depth - 90).clamp(0, 1600);
-        let malus = (bonus * 1168 / 795).min(2400);
+        let bonus = (190 * depth - 90).clamp(0, 1600);
+        let malus = (bonus * 115 / 100).min(2400);
         let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
         for m in act {
             gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
@@ -6591,10 +6587,10 @@ impl AlphaBeta {
                 });
                 let instability = if branches { instability * BRANCH_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
-                // started past 0.65 of the target.
+                // started past 0.73 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
                 let settled = if effort > ROOT_EFFORT_HIGH && changes < 0.5 { ROOT_EFFORT_SCALE } else { 1.0 };
-                if elapsed * 1000.0 > p.target(falling, instability) * 0.65 * settled {
+                if elapsed * 1000.0 > p.target(falling, instability) * 0.73 * settled {
                     if elapsed * 1000.0 >= p.free as f64 {
                         break;
                     }
