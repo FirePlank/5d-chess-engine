@@ -15,6 +15,8 @@ The bold line under a release is one direct match against the release before it,
 ### Changed
 
 - The network was trained further on 1,061,000 newly scored positions from inside searches, and half of the positions in which no king can castle are shown to it mirrored left to right, all boards of the position together. A last pass counted the positions from inside searches once instead of twice
+- The browser build evaluates positions with fewer instructions, so it searches 3 to 7% more positions per second
+- With several threads on Windows, no two of them share a processor core while there are cores enough, for about 3% more positions per second
 
 ## [3.1.2] - 2026-12-26
 

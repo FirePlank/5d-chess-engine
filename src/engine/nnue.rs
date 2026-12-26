@@ -850,7 +850,7 @@ pub struct Model {
     out_w: Vec<i32>,
     out_b: Vec<i32>,
     out_q: i32,
-    /// `l2_w` by groups of 4 inputs: [input / 4][emb][4] (one `maddubs` group per output).
+    /// `l2_w` by groups of inputs: [input / GROUP][emb][GROUP] (one `maddubs` group per output).
     l2_c: Vec<i8>,
     /// `head_w` by pairs of inputs: [input / 2][hidden][2] (one `madd` pair per output).
     head_p: Vec<i16>,
@@ -896,13 +896,16 @@ fn sub(sum: &mut [i32], row: &[i32]) {
     }
 }
 
-/// `w` ([k][inputs][outputs], input-major) by groups of 4 inputs: [k][inputs / 4][outputs][4].
-fn by_4_inputs(w: &[i8], inputs: usize, outputs: usize) -> Vec<i8> {
+/// How many inputs' weights for an output `kernels::chunks4` takes together.
+const GROUP: usize = if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) { 2 } else { 4 };
+
+/// `w` ([k][inputs][outputs], input-major) by groups of inputs: [k][inputs / GROUP][outputs][GROUP].
+fn by_groups(w: &[i8], inputs: usize, outputs: usize) -> Vec<i8> {
     let mut c = vec![0; w.len()];
     for (w, c) in w.chunks_exact(inputs * outputs).zip(c.chunks_exact_mut(inputs * outputs)) {
         for i in 0..inputs {
             for j in 0..outputs {
-                c[((i / 4) * outputs + j) * 4 + i % 4] = w[i * outputs + j];
+                c[((i / GROUP) * outputs + j) * GROUP + i % GROUP] = w[i * outputs + j];
             }
         }
     }
@@ -1008,8 +1011,8 @@ impl Model {
     /// The kernels' weight layouts (`l2_c`, `head_p`) from the file's.
     fn with_layouts(mut self) -> Model {
         let hd = HIDDEN;
-        self.l2_c = by_4_inputs(&self.l2_w, 2 * ACC, EMB);
-        self.link_c = by_4_inputs(&self.link_w, EMB, EMB);
+        self.l2_c = by_groups(&self.l2_w, 2 * ACC, EMB);
+        self.link_c = by_groups(&self.link_w, EMB, EMB);
         self.head_p = vec![0; self.head_w.len()];
         let size = INPUTS * hd;
         for k in 0..BUCKETS {
@@ -1154,7 +1157,33 @@ impl Model {
                 }
             }
         }
-        #[cfg(not(target_feature = "avx2"))]
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            // As much of the accumulator at once as stays in registers from its first row to its last.
+            const N: usize = 8;
+            const { assert!(ACC.is_multiple_of(8 * N)) };
+            assert!(from + ACC <= accs.len() && to + ACC <= accs.len());
+            for part in (0..ACC).step_by(8 * N) {
+                // SAFETY: the slices taken here hold whole rows.
+                unsafe {
+                    use std::arch::wasm32::*;
+                    let mut a: [v128; N] = std::array::from_fn(|k| v128_load(accs.as_ptr().add(from + part + 8 * k).cast()));
+                    for (i, list) in rows.into_iter().enumerate() {
+                        for &f in list {
+                            let row = self.att_w[f as usize * ACC..][..ACC].as_ptr().add(part);
+                            for (k, a) in a.iter_mut().enumerate() {
+                                let w = i16x8_load_extend_i8x8(row.add(8 * k));
+                                *a = if i == 0 { i16x8_add(*a, w) } else { i16x8_sub(*a, w) };
+                            }
+                        }
+                    }
+                    for (k, &a) in a.iter().enumerate() {
+                        v128_store(accs.as_mut_ptr().add(to + part + 8 * k).cast(), a);
+                    }
+                }
+            }
+        }
+        #[cfg(not(any(target_feature = "avx2", all(target_arch = "wasm32", target_feature = "simd128"))))]
         {
             accs.copy_within(from..from + ACC, to);
             let acc = &mut accs[to..to + ACC];
@@ -1700,40 +1729,31 @@ mod kernels {
             }
         }
     }
-    /// `chunks4` with wasm SIMD, `N` blocks of 4 outputs. A block's 16 weight bytes hold 4
-    /// inputs for each of its outputs: widened to i16 and dotted with the inputs twice over,
-    /// each half gives every output's two input pairs in adjacent lanes, added at the end.
+    /// `chunks4` with wasm SIMD, `N` blocks of 4 outputs, on weights by pairs of inputs
+    /// (`GROUP`): 8 weight bytes hold a pair's for 4 outputs, widened to i16 and dotted
+    /// with it, so one register a block holds the sums.
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     fn chunks4_wasm<const N: usize>(a: &[u8], w: &[i8], sum: &mut [i32]) {
         use core::arch::wasm32::*;
         let e = sum.len();
-        assert!(e == 4 * N && w.len() >= a.len() / 4 * e * 4);
-        let mut lo = [i32x4_splat(0); N];
-        let mut hi = [i32x4_splat(0); N];
-        for (c, x) in a.chunks_exact(4).enumerate() {
-            if u32::from_le_bytes([x[0], x[1], x[2], x[3]]) == 0 {
-                continue;
+        assert!(e == 4 * N && a.len().is_multiple_of(16) && w.len() >= a.len() * e);
+        // SAFETY: whole blocks of 16 inputs, each pair's 2 * e weights, 4 * N outputs (above).
+        unsafe {
+            let mut acc: [v128; N] = std::array::from_fn(|k| v128_load(sum.as_ptr().add(4 * k).cast()));
+            for (b, x) in a.chunks_exact(16).enumerate() {
+                // The pairs that are not zero, without branching on each.
+                let mut nz = !i16x8_bitmask(i16x8_eq(v128_load(x.as_ptr().cast()), i16x8_splat(0)));
+                while nz != 0 {
+                    let i = nz.trailing_zeros() as usize;
+                    nz &= nz - 1;
+                    let xv = u32x4_splat(x[2 * i] as u32 | (x[2 * i + 1] as u32) << 16);
+                    let g = w.as_ptr().add((8 * b + i) * 2 * e);
+                    for (k, s) in acc.iter_mut().enumerate() {
+                        *s = i32x4_add(*s, i32x4_dot_i16x8(xv, i16x8_load_extend_i8x8(g.add(8 * k))));
+                    }
+                }
             }
-            let (x0, x1, x2, x3) = (x[0] as u16, x[1] as u16, x[2] as u16, x[3] as u16);
-            let xv = u16x8(x0, x1, x2, x3, x0, x1, x2, x3);
-            let g = &w[c * e * 4..(c + 1) * e * 4];
-            for k in 0..N {
-                // SAFETY: 16 bytes at 16 * k lie in `g` (4 * N outputs of 4 bytes each).
-                let wv = unsafe { (g.as_ptr().add(16 * k) as *const v128).read_unaligned() };
-                lo[k] = i32x4_add(lo[k], i32x4_dot_i16x8(xv, i16x8_extend_low_i8x16(wv)));
-                hi[k] = i32x4_add(hi[k], i32x4_dot_i16x8(xv, i16x8_extend_high_i8x16(wv)));
-            }
-        }
-        for k in 0..N {
-            let t = i32x4_add(i32x4_shuffle::<0, 2, 4, 6>(lo[k], hi[k]), i32x4_shuffle::<1, 3, 5, 7>(lo[k], hi[k]));
-            for (j, s) in sum[4 * k..4 * k + 4].iter_mut().enumerate() {
-                *s += match j {
-                    0 => i32x4_extract_lane::<0>(t),
-                    1 => i32x4_extract_lane::<1>(t),
-                    2 => i32x4_extract_lane::<2>(t),
-                    _ => i32x4_extract_lane::<3>(t),
-                };
-            }
+            acc.iter().enumerate().for_each(|(k, &s)| v128_store(sum.as_mut_ptr().add(4 * k).cast(), s));
         }
     }
 
@@ -1743,30 +1763,21 @@ mod kernels {
         use core::arch::wasm32::*;
         let h = sum.len();
         assert!(h == 4 * N && w.len() >= x.len() / 2 * h * 2);
-        let mut acc = [i32x4_splat(0); N];
-        for (p, v) in x.chunks_exact(2).enumerate() {
-            let both = (v[0] as u16 as u32) | (v[1] as u16 as u32) << 16;
-            if both == 0 {
-                continue;
+        // SAFETY: each pair's 2 * h weights and 4 * N outputs are in their slices (above).
+        unsafe {
+            let mut acc: [v128; N] = std::array::from_fn(|k| v128_load(sum.as_ptr().add(4 * k).cast()));
+            for (p, v) in x.chunks_exact(2).enumerate() {
+                let both = (v[0] as u16 as u32) | (v[1] as u16 as u32) << 16;
+                if both == 0 {
+                    continue;
+                }
+                let xv = u32x4_splat(both);
+                let g = w.as_ptr().add(p * h * 2);
+                for (k, s) in acc.iter_mut().enumerate() {
+                    *s = i32x4_add(*s, i32x4_dot_i16x8(xv, v128_load(g.add(8 * k).cast())));
+                }
             }
-            let xv = u32x4_splat(both);
-            let g = &w[p * h * 2..(p + 1) * h * 2];
-            for k in 0..N {
-                // SAFETY: 8 weights at 8 * k lie in `g` (4 * N outputs of 2 weights each).
-                let wv = unsafe { (g.as_ptr().add(8 * k) as *const v128).read_unaligned() };
-                acc[k] = i32x4_add(acc[k], i32x4_dot_i16x8(xv, wv));
-            }
-        }
-        for k in 0..N {
-            let t = acc[k];
-            for (j, s) in sum[4 * k..4 * k + 4].iter_mut().enumerate() {
-                *s += match j {
-                    0 => i32x4_extract_lane::<0>(t),
-                    1 => i32x4_extract_lane::<1>(t),
-                    2 => i32x4_extract_lane::<2>(t),
-                    _ => i32x4_extract_lane::<3>(t),
-                };
-            }
+            acc.iter().enumerate().for_each(|(k, &s)| v128_store(sum.as_mut_ptr().add(4 * k).cast(), s));
         }
     }
 }
