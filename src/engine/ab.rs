@@ -232,9 +232,6 @@ const BEHIND_TURN: i32 = 192;
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 1800;
 const BRANCH_TURN: i32 = 180;
-/// What `material_excess` takes off for each knight, bishop or rook ahead, and for a queen.
-const PIECE_EXCESS: i32 = 700;
-const QUEEN_EXCESS: i32 = 1400;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -1653,25 +1650,13 @@ impl AlphaBeta {
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
         };
-        let v = v + Self::present_behind(s) - Self::material_excess(&sd, s.get_present().1);
+        let v = v + Self::present_behind(s);
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
             e.eval = v;
             e.flags |= KNOWN_EVAL;
         });
         v
-    }
-
-    /// How much the network overrates being pieces ahead with one timeline in play, for the side to
-    /// move: at equal scores the side ahead won less often (213,000 positions of games it was not
-    /// trained on: 0.19 +- 0.06 logits a piece, 0.38 +- 0.21 a queen). With more timelines the
-    /// gap is small.
-    fn material_excess(sd: &hce::Sides, black: bool) -> i32 {
-        if sd.active != 1 {
-            return 0;
-        }
-        let ahead = |i: usize| sd.side[black as usize][hce::si::MAT_A + i] - sd.side[!black as usize][hce::si::MAT_A + i];
-        PIECE_EXCESS * (ahead(2) + ahead(3) + ahead(4)) + QUEEN_EXCESS * ahead(5)
     }
 
     /// What the evaluation misses while the present is behind the newest boards, for the side to
