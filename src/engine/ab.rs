@@ -3930,7 +3930,7 @@ impl AlphaBeta {
             // By active timelines, as measured against searches from these leaves: two
             // timelines credit the gains most, five or more about as one.
             let scaled = match amax - amin + 1 {
-                _ if lone => gain * 3 / 2,
+                _ if lone => gain * 5 / 4,
                 2 => gain * 2,
                 3 | 4 => gain * 3 / 2,
                 _ => gain * 5 / 4,
