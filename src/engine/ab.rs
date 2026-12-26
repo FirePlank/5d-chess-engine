@@ -3925,12 +3925,11 @@ impl AlphaBeta {
             }
             // (The gains of many boards are summed: kept within the evaluation range, never a
             // mate score.)
-            // (Five quarters: the gains miss the follow-up captures the side to move gets.)
-            // (Three halves with several timelines: their leaves' searches credit the gains more.)
-            // By active timelines, as measured against searches from these leaves: two
-            // timelines credit the gains most, five or more about as one.
+            // Scaled up, as the gains miss the follow-up captures the side to move gets: by active
+            // timelines, as measured against searches from these leaves. Two timelines credit the
+            // gains most, five or more least; a lone 8x8 timeline in between.
             let scaled = match amax - amin + 1 {
-                _ if lone => gain * 5 / 4,
+                _ if lone => gain * 3 / 2,
                 2 => gain * 2,
                 3 | 4 => gain * 3 / 2,
                 _ => gain * 5 / 4,
