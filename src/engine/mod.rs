@@ -9,7 +9,6 @@ pub mod local;
 pub mod sac;
 mod skill;
 pub mod time;
-pub mod tn;
 pub mod uci;
 
 /// Linear scale of recorded scores (SPRT records' "eval_scale"): `s * 100 / REPORT_SCALE` for

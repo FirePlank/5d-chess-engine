@@ -182,9 +182,6 @@ jobs:
         if: steps.cfg.outputs.base != 'self'
         run: cp cppbin/5dchess bins/old-kairos
 
-      - name: Both sides are the new engine
-        run: cp bins/new-kairos bins/old-kairos
-
       - uses: actions/upload-artifact@v4
         with:
           name: bins
