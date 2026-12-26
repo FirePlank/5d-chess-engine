@@ -70,6 +70,10 @@ impl Board {
     pub const fn umove(&self) -> Bitboard {
         self.umove_mask
     }
+    /// Marks the pieces on `at` as the ones that have not moved.
+    pub fn set_umove(&mut self, at: Bitboard) {
+        self.umove_mask = at;
+    }
     #[inline(always)]
     pub const fn white(&self) -> Bitboard {
         self.bbs[WHITE]
