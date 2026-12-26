@@ -5551,6 +5551,57 @@ fn raise_thread_priority() {
     }
 }
 
+/// Keeps the calling search thread, one of `threads`, off the second hardware thread of every core
+/// while there are cores enough: Windows often runs two of them on one core with others idle, and
+/// both are then a third slower. (It still chooses the core, so several engines share them.)
+fn one_thread_a_core(threads: usize) {
+    #[cfg(windows)]
+    {
+        type Handle = *mut std::ffi::c_void;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> Handle;
+            fn GetCurrentProcess() -> Handle;
+            fn GetSystemCpuSetInformation(info: *mut CpuSet, len: u32, needed: *mut u32, process: Handle, flags: u32) -> i32;
+            fn SetThreadSelectedCpuSets(thread: Handle, ids: *const u32, n: u32) -> i32;
+        }
+        /// SYSTEM_CPU_SET_INFORMATION: one hardware thread.
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CpuSet {
+            size: u32,
+            kind: u32,
+            id: u32,
+            group: u16,
+            logical: u8,
+            core: u8,
+            cache: u8,
+            node: u8,
+            efficiency: u8,
+            flags: u8,
+            reserved: u32,
+            tag: u64,
+        }
+        const SIZE: u32 = std::mem::size_of::<CpuSet>() as u32;
+        // SAFETY: Win32 calls on the current process and thread, with buffers of the sizes given.
+        unsafe {
+            let mut needed = 0;
+            GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut needed, GetCurrentProcess(), 0);
+            let mut all = vec![CpuSet::default(); needed.div_ceil(SIZE) as usize];
+            // (Anything unexpected: the threads stay where Windows puts them.)
+            if all.is_empty() || GetSystemCpuSetInformation(all.as_mut_ptr(), all.len() as u32 * SIZE, &mut needed, GetCurrentProcess(), 0) == 0 || all.iter().any(|c| c.size != SIZE) {
+                return;
+            }
+            let mut cores = std::collections::HashSet::new();
+            let first: Vec<u32> = all.iter().filter(|c| cores.insert((c.group, c.core))).map(|c| c.id).collect();
+            let few = threads > 1 && threads <= first.len() && first.len() < all.len();
+            SetThreadSelectedCpuSets(GetCurrentThread(), first.as_ptr(), if few { first.len() as u32 } else { 0 });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = threads;
+}
+
 impl Helper {
     fn spawn(thread_id: usize) -> Option<Helper> {
         let (tx, rx) = std::sync::mpsc::channel::<HelperMsg>();
@@ -5594,6 +5645,7 @@ impl Helper {
                                 e.known.clear();
                                 e.nnue_cache.clear();
                             }
+                            one_thread_a_core(counters.len() + 1);
                             e.begin_search(&stop, None, None);
                             e.nodes_out = &counters[thread_id - 1].0;
                             let interrupt = interrupt_on(&stop, None);
@@ -6095,6 +6147,7 @@ impl AlphaBeta {
         }
 
         raise_thread_priority();
+        one_thread_a_core(self.threads);
         // A helper that cannot start is done without (the search stays correct).
         while self.helpers.len() < self.threads - 1 {
             match Helper::spawn(self.helpers.len() + 1) {
