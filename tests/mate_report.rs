@@ -38,9 +38,9 @@ fn true_mates_are_reported() {
     // Back-rank mate in 1 (Ra8).
     let lines = search("G 1 size 8x8 odd fen [6k1/5p*p*p*/8/8/8/8/8/R5K1:0:1:w]", 3);
     assert!(lines.iter().all(|l| score(l) == ("mate".into(), 1)), "{:?}", lines);
-    // Mate in 2 through time (Bc6 Kb8 Bxb7), found from depth 5.
+    // Mate in 2 through time (Bc6 Kb8 Bxb7), found from depth 4.
     let lines = search("G 1 size 8x8 odd fen [k*7/p*n6/K*7/8/8/8/6B/8:0:1:w]", 6);
-    assert!(lines[4..].iter().all(|l| score(l) == ("mate".into(), 2)), "{:?}", lines);
+    assert!(lines[3..].iter().all(|l| score(l) == ("mate".into(), 2)), "{:?}", lines);
     // The mated side: after Bc6 only Kb8 is legal, and Bxb7 mates.
     let lines = search("G 1 size 8x8 odd fen [k*7/p*n6/K*7/8/8/8/6B/8:0:1:w] moves (0T1)g2c6 submit", 4);
     assert!(lines[1..].iter().all(|l| score(l) == ("mate".into(), -1)), "{:?}", lines);
