@@ -684,12 +684,13 @@ struct Progress {
 
 /// `new_first`: whether NEW plays the side to move first in the opening position. On an
 /// error (an engine failed), `prog` holds the game as far as it got.
-fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_first: bool, prog: &mut Progress) -> Result<GameRecord, String> {
+fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_first: bool, tune: u64, prog: &mut Progress) -> Result<GameRecord, String> {
     *prog = Progress { history: op.moves.clone(), ..Progress::default() };
     let mut s = position_from_uci(&op.position)?;
     s.set_promotion_options(PromotionOptions(op.promo));
     apply_uci_moves(&mut s, &op.moves)?;
-    for p in procs.iter_mut().flatten() {
+    for (i, p) in procs.iter_mut().flatten().enumerate() {
+        p.send(&format!("setoption name Tune value {}:{}", tune, ["+", "-"][i]))?;
         p.send("5ducinewgame")?;
         p.send("isready")?;
         p.wait_for("readyok", Duration::from_secs(30))?;
@@ -1027,6 +1028,7 @@ fn main() {
                     let o = &book[order[k % order.len()]];
                     [o, o]
                 };
+                let tune = (seed as u64) * 1_000_000 + k as u64;
                 let mut results = Vec::new();
                 for new_first in [true, false] {
                     let op = ops[!new_first as usize];
@@ -1044,7 +1046,7 @@ fn main() {
                             return;
                         }
                         let mut prog = Progress::default();
-                        match play_game(&cfg, &mut procs, op, new_first, &mut prog) {
+                        match play_game(&cfg, &mut procs, op, new_first, tune, &mut prog) {
                             Ok(rec) => {
                                 results.push(rec);
                                 break;
@@ -1116,7 +1118,7 @@ fn main() {
                         });
                         let _ = writeln!(
                             f,
-                            "{{\"game\":{},\"pair\":{},\"new_first\":{},\"score\":{},\"reason\":\"{}\",\"actions\":{},\"position\":\"{}\",\"book\":{},\"moves\":\"{}\",\"eval_scale\":{},\"evals\":[{}],\"depths\":[{}],\"pv_played\":[{}],\"promo\":{}{}}}",
+                            "{{\"tune\":{tune},\"game\":{},\"pair\":{},\"new_first\":{},\"score\":{},\"reason\":\"{}\",\"actions\":{},\"position\":\"{}\",\"book\":{},\"moves\":\"{}\",\"eval_scale\":{},\"evals\":[{}],\"depths\":[{}],\"pv_played\":[{}],\"promo\":{}{}}}",
                             2 * k + gi,
                             k,
                             gi == 0,
