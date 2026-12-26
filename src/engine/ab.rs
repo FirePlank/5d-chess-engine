@@ -4198,15 +4198,9 @@ impl AlphaBeta {
         v
     }
 
-    fn negamax_inner(&mut self, s: &mut State, mut depth: i32, ply: usize, mut alpha: i32, beta: i32, pv: bool) -> i32 {
+    fn negamax_inner(&mut self, s: &mut State, depth: i32, ply: usize, mut alpha: i32, beta: i32, pv: bool) -> i32 {
         let known_check = self.known_check.take();
         self.pv_clear(ply);
-        // The best of the very many actions of three or more moves is often one that was misjudged:
-        // a line does not end on the root side's own such action, the reply is searched too. (Lines
-        // that did expected 8% more of the points than the games brought, lines with it 2%.)
-        if depth <= 0 && ply & 1 == 1 && s.last_moves() >= 3 {
-            depth = 1;
-        }
         if depth <= 0 {
             return self.qsearch_here(s, ply, alpha, beta, QDEPTH, known_check);
         }
