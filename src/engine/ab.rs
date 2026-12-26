@@ -63,9 +63,9 @@ const WASTED_GEN: usize = 4;
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
-const LMP: [usize; 5] = [0, 15, 24, 33, 42];
+const LMP: [usize; 5] = [0, 20, 32, 44, 56];
 /// Multiplier for the PV-node action cap.
-const PV_CAP_MULT: usize = 3;
+const PV_CAP_MULT: usize = 4;
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
 /// Actions generated (and sorted by action score) at a time at interior nodes: the first
@@ -91,7 +91,7 @@ const SING_MARGIN: i32 = 100;
 /// after an f7 sac (nearly half the TT actions there test singular) and carried a depth-10
 /// search to ply 16, past the point where both timelines must be played again: that depth never
 /// finished (20M nodes), while capped it ends in under 1M nodes and sees the attack (+1.6).
-const SING_LINE_CAP: u8 = 4;
+const SING_LINE_CAP: u8 = 3;
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
 /// Late-move reductions: a ply more or less per this much the static evaluation after the action
@@ -194,7 +194,7 @@ fn lmr(depth: i32, index: usize) -> i32 {
 const CHECK_BONUS: i32 = 30_000;
 /// A search whose chosen root action took more than this share of an iteration's nodes, with
 /// the best action stable, starts no next depth past this share of the usual time.
-const ROOT_EFFORT_HIGH: f64 = 0.8;
+const ROOT_EFFORT_HIGH: f64 = 0.9;
 const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// Reverse futility pruning: at non-PV nodes up to this depth, return the static eval when
 /// it beats beta by RFP_MARGIN per ply.
@@ -203,19 +203,19 @@ const RFP_DEPTH: i32 = 2;
 /// Razoring margin below alpha: base plus per depth squared (Stockfish's scale).
 const RAZOR_BASE: i32 = 5600;
 const RAZOR_SQ: i32 = 3200;
-const PROBCUT_MARGIN: i32 = 2700;
+const PROBCUT_MARGIN: i32 = 2000;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 480;
 const FUT_PER_PLY: i32 = 1200;
 const RFP_MARGIN: i32 = 200;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes from this depth, when the static
-/// eval is at least beta, search the pass with depth reduced by (NMP_R + NMP_PER_PLY * depth) / 64.
+/// eval is at least beta, search the pass with depth reduced by NMP_R + depth / NMP_DIV.
 const NMP_MIN_DEPTH: i32 = 2;
-const NMP_R: i32 = 150;
-const NMP_PER_PLY: i32 = 21;
+const NMP_R: i32 = 2;
+const NMP_DIV: i32 = 4;
 /// A null move search that fails low by less than this: a real move likely holds beta, and the
 /// node is searched a ply shallower (Stockfish).
-const NMP_NEAR: i32 = 300;
+const NMP_NEAR: i32 = 1000;
 const DEFAULT_HASH_MB: usize = 64;
 /// The evaluation's divisor when only kings can move. Kings alone can still mate across
 /// timelines (a travel onto a king left in check), but those mates are found by the search and
@@ -230,8 +230,8 @@ const BEHIND_COST: i32 = 2160;
 const BEHIND_TURN: i32 = 192;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
-const BRANCH_COST: i32 = 2500;
-const BRANCH_TURN: i32 = 260;
+const BRANCH_COST: i32 = 1800;
+const BRANCH_TURN: i32 = 180;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -440,7 +440,7 @@ const DEFENCE_STEPS: u32 = 64;
 /// The clock's instability factor when the root is in check at two moves in a row.
 const CHECK_STREAK_TIME: f64 = 1.3;
 /// The clock's instability factor while the best root action creates a timeline.
-const BRANCH_TIME: f64 = 1.42;
+const BRANCH_TIME: f64 = 1.2;
 
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
@@ -1809,7 +1809,7 @@ impl AlphaBeta {
             base += 9000;
         }
         if mover == KING_W || mover == COMMON_KING_W {
-            base -= 900;
+            base -= 200;
         }
         // (A capture's slot is its capture-history index, see `cap_index_of`.)
         let history = if victim != NO_PIECE { cap_index_of(mover, victim, m, s.get_present().1) } else { history_index_of(mover, m, s.get_present().1) };
@@ -4314,7 +4314,7 @@ impl AlphaBeta {
                 }
             }
             if depth >= NMP_MIN_DEPTH && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
-                let r = (NMP_R + NMP_PER_PLY * depth) / 64;
+                let r = NMP_R + depth / NMP_DIV;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
@@ -4343,7 +4343,7 @@ impl AlphaBeta {
                 threat = v < -(MATE - 1000);
                 near = v < beta && v > beta - NMP_NEAR;
             }
-            // ProbCut (Stockfish): the TT's capture, searched three plies shallower, beating beta
+            // ProbCut (Stockfish): the TT's capture, searched four plies shallower, beating beta
             // by a wide margin cuts here (unless a TT entry almost as deep already says it
             // doesn't). The margin is Stockfish's in this evaluation's scale.
             if depth >= 4 && !threat
@@ -4353,7 +4353,7 @@ impl AlphaBeta {
                 if !known_low && pb < MATE - 1000 {
                     self.prev_keys[ply] = remembered_key(s, &ta);
                     if let Some(mark) = Self::make_checked(s, &ta) {
-                        let v = -self.negamax(s, depth - 3, ply + 1, -pb, -pb + 1, false);
+                        let v = -self.negamax(s, depth - 4, ply + 1, -pb, -pb + 1, false);
                         s.unmake(mark);
                         if self.aborted {
                             return 0;
@@ -5236,7 +5236,7 @@ impl AlphaBeta {
             // bonus, the tactical actions searched before it here a larger malus, with gravity
             // (the quiet history's linear shape).
             let bonus = (150 * depth - 90).clamp(0, 1600);
-            let malus = (bonus * 2).min(2400);
+            let malus = (bonus * 1168 / 795).min(2400);
             let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
             let captures = |s: &State, a: &MoveSeq| a.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE).map(|m| cap_index(s, m)).collect::<Vec<_>>();
             for i in captures(s, act) {
@@ -6574,7 +6574,7 @@ impl AlphaBeta {
                 if main {
                     self.prev_move_score = Some(best_score);
                 }
-                let instability = (0.8 + 1.2 * changes).min(2.4);
+                let instability = (0.8 + 0.9 * changes).min(2.0);
                 // Most root actions lose to a mate while the best still holds: a narrow escape
                 // (sudden mates come from such positions), worth more time.
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
