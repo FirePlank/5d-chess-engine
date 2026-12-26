@@ -232,6 +232,10 @@ const BEHIND_TURN: i32 = 192;
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 1800;
 const BRANCH_TURN: i32 = 180;
+/// What an action of three or more moves costs. The best of so many combinations is often one the
+/// search misjudged: when it chose such an action it expected 5 to 8% more of the points than the
+/// games then brought (50,000 cases), against 1% more with one move.
+const COMBO_COST: i32 = 720;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -4178,7 +4182,7 @@ impl AlphaBeta {
             }
             self.known_check = kc;
         }
-        let cost = Self::branch_cost(s);
+        let cost = Self::branch_cost(s) + if s.last_moves() >= 3 { COMBO_COST } else { 0 };
         let shift = |b: i32| if b.abs() < MATE - 1000 { b - cost } else { b };
         let mut v = self.negamax_here(s, depth, ply, shift(alpha), shift(beta), pv);
         if v.abs() < MATE - 1000 {
@@ -7138,8 +7142,8 @@ mod tests {
             e.multipv = multipv;
             let stop = std::sync::atomic::AtomicBool::new(false);
             let best = e.find_best_move(&s, &Limits { depth: Some(12), ..Default::default() }, &stop, &mut |_| {}).unwrap();
-            // (A draw, less what opening a timeline costs: `branch_cost`.)
-            assert!(e.last_score.abs() <= BRANCH_COST, "score {}", e.last_score);
+            // (A draw, less what opening a timeline and many moves cost: `branch_cost`, `COMBO_COST`.)
+            assert!(e.last_score.abs() <= BRANCH_COST + COMBO_COST, "score {}", e.last_score);
             assert!(best.moves().iter().any(|m| m.fm.to_string() == "(2T2)b1(3T2)a1"), "{:?}", best);
         }
     }

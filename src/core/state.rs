@@ -47,6 +47,8 @@ pub struct State {
     /// Board mutations since tracking was enabled, for `unmake`.
     ops: Vec<Op>,
     track: bool,
+    /// Moves made this turn, and in the turn before.
+    moves: [u8; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +63,7 @@ pub struct Mark {
     ops: usize,
     present: i32,
     player: bool,
+    moves: [u8; 2],
 }
 
 /// Timelines split by playability for the player to move.
@@ -81,7 +84,7 @@ impl TimelineStatus {
 impl State {
     pub fn new(m: Multiverse, promotions: PromotionOptions) -> State {
         let (present, player) = m.get_present();
-        State { m, present, player, promotions, ops: Vec::new(), track: false }
+        State { m, present, player, promotions, ops: Vec::new(), track: false, moves: [0; 2] }
     }
 
     #[inline(always)]
@@ -186,7 +189,13 @@ impl State {
 
     #[inline]
     pub fn mark(&self) -> Mark {
-        Mark { ops: self.ops.len(), present: self.present, player: self.player }
+        Mark { ops: self.ops.len(), present: self.present, player: self.player, moves: self.moves }
+    }
+
+    /// How many moves the last action made (0 after a pass).
+    #[inline]
+    pub fn last_moves(&self) -> u8 {
+        self.moves[1]
     }
 
     /// Undo every move and submit since `mark` (requires `enable_undo`).
@@ -199,6 +208,7 @@ impl State {
         }
         self.present = mark.present;
         self.player = mark.player;
+        self.moves = mark.moves;
     }
 
     #[inline]
@@ -348,6 +358,7 @@ impl State {
                 self.present = new_present;
             }
         }
+        self.moves[0] += 1;
         true
     }
 
@@ -406,6 +417,7 @@ impl State {
         }
         self.present = t;
         self.player = c;
+        self.moves = [0, self.moves[0]];
         true
     }
 
