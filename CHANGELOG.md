@@ -12,8 +12,13 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Added
+
+- The search tries two more remembered actions early: the last one that refuted the same opponent action, and the last capture that worked at the same depth of the line
+
 ### Changed
 
+- What the search has learned about quiet moves and captures is kept whole from move to move (was halved), and a quiet move that improves the score without ending the search there is learned from too. When another action holds as well, the remembered best one is searched a ply shallower. Late quiet moves, passing the turn and three other settings were retuned. Together with the two remembered actions: +38.3 ± 10.6
 - Twelve search and clock settings were retuned again from a second match of the same kind. Mainly, still fewer late quiet moves are searched, and more time may be spent on a hard move
 
 ### Removed
