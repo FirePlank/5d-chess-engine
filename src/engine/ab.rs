@@ -219,9 +219,6 @@ const RFP_WORSENING: i32 = 30;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes, when the static eval is at least beta, search the pass with depth reduced by (NMP_R + NMP_PER_PLY * depth) / 64.
 const NMP_R: i32 = 150;
 const NMP_PER_PLY: i32 = 29;
-/// A null move search that fails low by less than this: a real move likely holds beta, and the
-/// node is searched a ply shallower (Stockfish).
-const NMP_NEAR: i32 = 300;
 const DEFAULT_HASH_MB: usize = 64;
 /// The evaluation's divisor when only kings can move. Kings alone can still mate across
 /// timelines (a travel onto a king left in check), but those mates are found by the search and
@@ -3421,9 +3418,6 @@ impl AlphaBeta {
             if victim != NO_PIECE {
                 v += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
             }
-            if m.from.tl() != m.to.tl() && victim == NO_PIECE {
-                v -= 300;
-            }
             // (A move on a board activated by the action's new timeline: see `node_ordering`.)
             sc += if m.from.l() == m.to.l() && activated.contains(&m.from.l()) { v / FILLER_DIV } else { v };
         }
@@ -4276,7 +4270,6 @@ impl AlphaBeta {
         // the static evaluation that let the null move be tried misses it. The node's actions
         // are then not reduced: the few that stop the mate may rank anywhere.
         let mut threat = false;
-        let mut near = false;
         self.cutoff_cnt[ply + 1] = 0;
         if !pv && !excl_node && beta.abs() < MATE - 1000 && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
@@ -4327,7 +4320,6 @@ impl AlphaBeta {
                     return if v > MATE - 1000 { beta } else { v };
                 }
                 threat = v < -(MATE - 1000);
-                near = v < beta && v > beta - NMP_NEAR;
             }
             // ProbCut (Stockfish): the TT's capture, searched three plies shallower, beating beta
             // by a wide margin cuts here (unless a TT entry almost as deep already says it
@@ -4352,7 +4344,6 @@ impl AlphaBeta {
                 }
             }
         }
-        let depth = depth - (near && !threat) as i32;
 
         let mut best = -INF;
         let mut best_action = MoveSeq::new();
@@ -4588,9 +4579,6 @@ impl AlphaBeta {
         let mut batch_size = 1;
         // The captures and promotions searched so far (see `repeats_tactics`).
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
-        // Each mandatory board's remembered cutting move (`board_cuts`): an action playing it
-        // there is ordered earlier within its batch, by BOARD_MOVE_BONUS per such board.
-        let board_moves = self.board_moves(s);
         // The checking semimoves of the multi-board actions searched so far.
         let mut checks_seen: Vec<Vec<(usize, Index)>> = Vec::new();
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
@@ -4695,9 +4683,8 @@ impl AlphaBeta {
                             let off = if star_class >= 0 { Self::off_best(&nb.cursor) } else { Vec::new() };
                             let cpart = Self::check_part(&nb.cursor);
                             let checks = Self::plays_check(&nb.cursor);
-                            let bm = act.iter().filter(|m| board_moves.contains(m)).count() as i32 * BOARD_MOVE_BONUS;
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
-                            batch.push((self.action_score(s, &act, ply) + bm, act, in_star, off, cpart, checks, sloss));
+                            batch.push((self.action_score(s, &act, ply), act, in_star, off, cpart, checks, sloss));
                         }
                     }
                 }
@@ -5325,25 +5312,6 @@ impl AlphaBeta {
     /// of the last action that cut on that exact board (`board_cuts`), else the killers' move
     /// from it. With several boards a whole killer is rarely legal again (a filler move on one
     /// board changes it), while each board recurs all over the tree with the same refutation.
-    /// The remembered cutting move (`board_cuts`) of each mandatory board that has one.
-    fn board_moves(&self, s: &State) -> Vec<FullMove> {
-        let player = s.get_present().1;
-        let mut out = Vec::new();
-        for l in s.mandatory_lines() {
-            let (t, _) = s.get_timeline_end(l);
-            if s.get_board_ptr(l, t, player).is_none() {
-                continue;
-            }
-            let k = s.multiverse().key_of(l, t, player);
-            let i = k as usize & (BOARD_CUTS - 1);
-            let e = self.board_cuts[i];
-            if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
-                out.push(e.1);
-            }
-        }
-        out
-    }
-
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
         let player = s.get_present().1;
         let mut out = MoveSeq::new();
@@ -7299,8 +7267,6 @@ mod tests {
     }
 }
 
-/// Ordering bonus per board on which an action plays that board's remembered cutting move.
-const BOARD_MOVE_BONUS: i32 = 3000;
 /// Entries of `AlphaBeta::board_cuts` (a power of two).
 const BOARD_CUTS: usize = 1 << 16;
 

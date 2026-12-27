@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Removed
+
+- Three search rules that made no difference: the bonus for repeating moves that worked on the same board, the smaller reduction when passing the turn almost caused a cutoff, and the ordering penalty for quiet travels
+
 ## [3.3.0] - 2026-12-27
 
 **About 21 Elo better than 3.2.0** (+21.3 ± 6.9, 6,332 games).
