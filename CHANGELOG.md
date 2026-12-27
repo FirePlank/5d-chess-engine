@@ -22,11 +22,12 @@ The bold line under a release is one direct match against the release before it,
 - How much shallower late moves are searched is counted in fractions of a ply, and is higher where a refutation is expected. Even fewer unlikely quiet moves are searched, more positions that are clearly good already are cut off early, and the penalties for lagging behind the present and for short trips back were retuned. All of it comes from a fourth match that tested 101 settings and ideas at once. Together with the two additions: +7.9 ± 6.9
 - Settings from a fifth match of 100: fewer late quiet moves with several active timelines, a shallower test of whether the best move is the only good one, and about ten smaller changes. Together with the clock change below and three removals, measured in two steps: +8.2 ± 7.0 and +8.9 ± 6.9
 - With more time left than the opponent, a move may take longer, and with less, it takes less. The engine protocol passes the opponent's clock on for this, and the web interface takes it as `otherTime`
+- Settings from a sixth match of 93: a clear refutation teaches the search more, good positions are cut off early less readily when the evaluation has just improved, and about a dozen smaller changes
 
 ### Removed
 
 - The ordering penalty for travels that capture nothing, the minimum depth for passing the turn as a test, and the clearing of remembered quiet moves two plies further down
-- The rules that favoured moving an attacked piece, reduced late moves more where a refutation is expected, and ordered whole actions by the history of their quiet moves.
+- The rules that favoured moving an attacked piece, reduced late moves more where a refutation is expected, and ordered whole actions by the history of their quiet moves
 
 ## [3.2.0] - 2026-12-27
 
