@@ -63,7 +63,7 @@ const WASTED_GEN: usize = 4;
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
-const LMP: [usize; 5] = [0, 6, 10, 14, 18];
+const LMP: [usize; 5] = [0, 7, 11, 15, 19];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 3;
 /// Root actions considered.
@@ -101,7 +101,7 @@ const LMR_EVAL: i32 = 2800;
 const COMBO_MARGIN: i32 = RFP_MARGIN;
 /// Late root actions (by the previous iteration's order) are searched shallower from this
 /// index on, and re-searched at full depth if they beat alpha.
-const ROOT_LMR_MIN_INDEX: usize = 5;
+const ROOT_LMR_MIN_INDEX: usize = 6;
 /// Moves kept on a board an action creating a timeline activates (`future_parts`).
 const ACTIVATED_MOVES: usize = 4;
 /// Ordering weight of such a move: its score divided by this (a tie-break).
@@ -212,10 +212,6 @@ const PROBCUT_MARGIN: i32 = 3800;
 const FUT_BASE: i32 = 800;
 const FUT_PER_PLY: i32 = 1200;
 const RFP_MARGIN: i32 = 200;
-/// How much smaller that margin is while improving, and larger after the opponent's action made
-/// things worse for them (hundredths of a ply).
-const RFP_IMPROVING: i32 = 75;
-const RFP_WORSENING: i32 = 30;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes, when the static eval is at least beta, search the pass with depth reduced by (NMP_R + NMP_PER_PLY * depth) / 64.
 const NMP_R: i32 = 150;
 const NMP_PER_PLY: i32 = 29;
@@ -450,8 +446,6 @@ const BRANCH_TIME: f64 = 1.42;
 
 /// History per ply of late-move reduction (see `stat` in `negamax`).
 const HIST_LMR_DIV: i32 = 10_000;
-/// A cutoff by more than this over beta teaches the histories as one a ply deeper.
-const CLEAR_CUTOFF: i32 = 1000;
 
 /// SEE pruning of quiet actions: the exchange loss allowed per squared ply of reduced depth,
 /// and at least (see `negamax`).
@@ -1005,7 +999,7 @@ pub struct AlphaBeta {
     cont_history: Vec<i16>,
     /// Per ply: the follow-up key (`action_key`) of the action searched from that ply.
     prev_keys: Vec<u16>,
-    /// Per ply: the node's static evaluation (`i32::MIN` in check).
+    /// Per ply: the node's static evaluation, when it reduces late actions (else `i32::MIN`).
     node_eval: Vec<i32>,
     /// The capture-history slots of the tactical actions searched at each ply's node so far, with
     /// how many times (penalized when another one cuts; see `TriedCaptures`).
@@ -1166,10 +1160,10 @@ fn piece_value(pc: Piece) -> i32 {
     match pc {
         PAWN_W => 100,
         BRAWN_W => 150,
-        KNIGHT_W => 380,
+        KNIGHT_W => 400,
         BISHOP_W => 450,
-        ROOK_W => 360,
-        QUEEN_W => 1500,
+        ROOK_W => 330,
+        QUEEN_W => 1400,
         PRINCESS_W => 900,
         UNICORN_W => 250,
         DRAGON_W => 150,
@@ -1814,7 +1808,7 @@ impl AlphaBeta {
     fn phys_static(s: &State, info: &HcInfo, n: usize, i: Index) -> PhysStatic {
         let Entry::Physical { m, b, mover, victim, .. } = info.entry(n, i) else { unreachable!("physical coordinate") };
         let (mover, victim) = (*mover, *victim);
-        let mut base = -18 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
+        let mut base = -15 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
         if victim != NO_PIECE {
             base += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
         }
@@ -1879,9 +1873,9 @@ impl AlphaBeta {
                 let (mover, victim) = (*mover, *victim);
                 // Per-board exchange check on the result board: moves that hang the moved
                 // piece sink on their board, so best-first combinations avoid them.
-                let mut sc = -18 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
+                let mut sc = -15 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
-                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] * 2 / 5;
+                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] / 3;
                 } else {
                     sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
                 }
@@ -1994,7 +1988,7 @@ impl AlphaBeta {
                         if !p.capture {
                             sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
                         } else {
-                            sc += self.cap_history[p.history as usize] * 2 / 5;
+                            sc += self.cap_history[p.history as usize] / 3;
                         }
                         let check = detector.as_mut().is_some_and(|d| p.physical_check || d.reach_check(n, i));
                         if check {
@@ -4281,12 +4275,10 @@ impl AlphaBeta {
         if !pv && !excl_node && beta.abs() < MATE - 1000 && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
-                // Improving (the evaluation above its value two plies up, same side to move): a
-                // smaller margin (Stockfish). Better than the opponent's evaluation a ply up said:
-                // a larger one, as that gain may not last.
-                let above = |k: usize, sign: i32| ply >= k && self.node_eval[ply - k] != i32::MIN && e > sign * self.node_eval[ply - k];
-                let plies = 100 * depth - RFP_IMPROVING * above(2, 1) as i32 + RFP_WORSENING * above(1, -1) as i32;
-                if e - RFP_MARGIN * plies / 100 >= beta {
+                // Improving (the evaluation above its value two plies up, same side to move):
+                // the margin of one ply less (Stockfish).
+                let improving = ply >= 2 && self.node_eval[ply - 2] != i32::MIN && e > self.node_eval[ply - 2];
+                if e - RFP_MARGIN * (depth - improving as i32) >= beta {
                     return e;
                 }
             }
@@ -4359,7 +4351,7 @@ impl AlphaBeta {
         let mut searched = 0usize;
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
-        self.node_eval[ply] = if known_check == Some(false) { self.static_eval(s) } else { i32::MIN };
+        self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             // 8% fewer with each active timeline after the first (up to four): each has its best first.
             let (amin, amax) = s.get_active_range();
@@ -4472,7 +4464,7 @@ impl AlphaBeta {
                 }
             }
             if alpha >= beta {
-                self.on_cutoff(s, &act, depth + (best > beta + CLEAR_CUTOFF) as i32, ply);
+                self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -4544,7 +4536,7 @@ impl AlphaBeta {
             }
             if alpha >= beta {
                 self.bufs.push(nb);
-                self.on_cutoff(s, &act, depth + (best > beta + CLEAR_CUTOFF) as i32, ply);
+                self.on_cutoff(s, &act, depth, ply);
                 let proven = mate_proven(best, best_proven, false);
                 self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                 self.proven = proven;
@@ -4923,7 +4915,7 @@ impl AlphaBeta {
                         }
                     }
                     if alpha >= beta {
-                        self.on_cutoff(s, &act, depth + (best > beta + CLEAR_CUTOFF) as i32, ply);
+                        self.on_cutoff(s, &act, depth, ply);
                         let proven = mate_proven(best, best_proven, false);
                         self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                         self.proven = proven;
@@ -4967,7 +4959,7 @@ impl AlphaBeta {
                     }
                 }
                 if alpha >= beta {
-                    self.on_cutoff(s, &act, depth + (best > beta + CLEAR_CUTOFF) as i32, ply);
+                    self.on_cutoff(s, &act, depth, ply);
                     let proven = mate_proven(best, best_proven, false);
                     self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                     self.proven = proven;
@@ -5084,7 +5076,7 @@ impl AlphaBeta {
                             }
                         }
                         if alpha >= beta {
-                            self.on_cutoff(s, &act, depth + (best > beta + CLEAR_CUTOFF) as i32, ply);
+                            self.on_cutoff(s, &act, depth, ply);
                             let proven = mate_proven(best, best_proven, false);
                             self.tt_store(key, depth, Bound::Lower, mate_to_tt(best, ply), proven, &best_action, tt_pv);
                             self.proven = proven;
@@ -5143,7 +5135,7 @@ impl AlphaBeta {
         // The quiet action that raised the score without cutting learns a smaller bonus.
         if best > alpha0 && !excl_node && best.abs() < MATE - 1000 && !best_action.is_empty() && !Self::is_tactical(s, &best_action) {
             let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
-            self.learn_quiet(s, &best_action, cont, (125 * depth - 75).clamp(0, 1000));
+            self.learn_quiet(s, &best_action, cont, (100 * depth - 60).clamp(0, 1000));
         }
         // A fail-low with actions the action cap left unsearched bounds nothing: one of those
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
@@ -5925,14 +5917,14 @@ impl AlphaBeta {
         }
         let start = Instant::now();
         let plan = TimePlan::new(limits, Self::mandatory_boards(root), root.active_timelines()).map(|mut p| {
-            // A quarter more late in the game and a quarter less early, and 5% more per active
-            // timeline after the second (up to six, 5% less with one).
+            // A quarter more late in the game and a quarter less early, and 8% more per active
+            // timeline after the second (up to six, 8% less with one).
             if p.clock {
                 let (amin, amax) = root.get_active_range();
                 let newest = (amin..=amax).map(|l| root.get_timeline_end(l).0).max().unwrap_or(0) as f64;
                 let late = ((newest - 14.0) / 14.0).clamp(-1.0, 1.0);
                 let lines = ((amax - amin) as f64 - 1.0).min(4.0);
-                p.optimum = ((p.optimum as f64 * (1.0 + 0.25 * late) * (1.0 + 0.05 * lines)) as u64).max(5).min(p.maximum);
+                p.optimum = ((p.optimum as f64 * (1.0 + 0.25 * late) * (1.0 + 0.08 * lines)) as u64).max(5).min(p.maximum);
             }
             p
         });
