@@ -63,7 +63,7 @@ const WASTED_GEN: usize = 4;
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
-const LMP: [usize; 5] = [0, 10, 15, 21, 26];
+const LMP: [usize; 5] = [0, 12, 20, 27, 34];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 3;
 /// Root actions considered.
@@ -203,7 +203,7 @@ const RFP_DEPTH: i32 = 2;
 const RAZOR_BASE: i32 = 5600;
 const RAZOR_SQ: i32 = 3200;
 /// ProbCut's margin over beta.
-const PROBCUT_MARGIN: i32 = 3800;
+const PROBCUT_MARGIN: i32 = 3200;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 800;
 const FUT_PER_PLY: i32 = 1200;
@@ -212,7 +212,7 @@ const RFP_MARGIN: i32 = 200;
 /// eval is at least beta, search the pass with depth reduced by (NMP_R + NMP_PER_PLY * depth) / 64.
 const NMP_MIN_DEPTH: i32 = 2;
 const NMP_R: i32 = 150;
-const NMP_PER_PLY: i32 = 29;
+const NMP_PER_PLY: i32 = 25;
 /// A null move search that fails low by less than this: a real move likely holds beta, and the
 /// node is searched a ply shallower (Stockfish).
 const NMP_NEAR: i32 = 300;
@@ -227,7 +227,7 @@ const REP_WATCH: usize = 3;
 /// `present_behind`: what holding the present costs and how much less per turn it is behind
 /// (100 = 4800).
 const BEHIND_COST: i32 = 2160;
-const BEHIND_TURN: i32 = 230;
+const BEHIND_TURN: i32 = 192;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 2500;
@@ -961,11 +961,6 @@ pub struct AlphaBeta {
     tt: Arc<TtTable>,
     history: Vec<i32>,
     killers: Vec<[Option<MoveSeq>; 2]>,
-    /// Per ply: the last capturing action that cut, tried after the killers.
-    cap_killers: Vec<Option<MoveSeq>>,
-    /// The last action that cut after an opponent's action, by that action's follow-up key and
-    /// the side to move (Stockfish's countermoves), see `counter_slot`.
-    counters: Vec<Option<MoveSeq>>,
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
     board_cuts: Vec<(u64, FullMove)>,
@@ -1560,8 +1555,6 @@ impl AlphaBeta {
             history: vec![0; 4 << 16],
             hist_chk: 0,
             killers: vec![[None, None]; MAX_PLY + 1],
-            cap_killers: vec![None; MAX_PLY + 1],
-            counters: vec![None; 2 << KEY_BITS],
             board_cuts: vec![(0, FullMove { from: crate::core::vec4::Vec4(0), to: crate::core::vec4::Vec4(0) }); BOARD_CUTS],
             qkillers: vec![None; MAX_PLY + 1],
             nodes: 0,
@@ -1816,7 +1809,7 @@ impl AlphaBeta {
             base += 9000;
         }
         if mover == KING_W || mover == COMMON_KING_W {
-            base -= 1400;
+            base -= 900;
         }
         // (A capture's slot is its capture-history index, see `cap_index_of`.)
         let history = if victim != NO_PIECE { cap_index_of(mover, victim, m, s.get_present().1) } else { history_index_of(mover, m, s.get_present().1) };
@@ -4408,9 +4401,6 @@ impl AlphaBeta {
                         }
                         if v < sb {
                             tt_ext = 1;
-                        } else if sc >= beta {
-                            // Another action holds too: this one needs less (Stockfish).
-                            tt_ext = -1;
                         }
                     }
             }
@@ -4435,13 +4425,8 @@ impl AlphaBeta {
                 board_reply = Some(a);
             }
         if ply <= MAX_PLY {
-            let counter = self.counter_slot(s, ply).and_then(|i| self.counters[i].as_ref());
-            let more = self.cap_killers[ply].iter().chain(counter).filter(|_| !excl_node);
-            for k in self.killers[ply].iter().flatten().chain(more) {
-                if tt_action.as_ref() != Some(k) && !remembered.iter().any(|r| same_moves(r, k)) {
-                    remembered.push(k.clone());
-                }
-            }
+            let killers: Vec<MoveSeq> = self.killers[ply].iter().flatten().filter(|k| tt_action.as_ref() != Some(*k) && !remembered.iter().any(|r| same_moves(r, k))).cloned().collect();
+            remembered.extend(killers);
         }
         for (k, act) in remembered.into_iter().enumerate() {
             // Another thread is on it: left to its place among the generated actions.
@@ -4458,7 +4443,7 @@ impl AlphaBeta {
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             // The TT action keeps the node's PV status; killers after it are null-window.
             let v = if k == 0 && tt_action.is_some() && !(excl_node && self.excluded.as_ref() == tt_action.as_ref()) {
-                self.sing_exts[ply + 1] += tt_ext.max(0) as u8;
+                self.sing_exts[ply + 1] += tt_ext as u8;
                 let v = -self.negamax(s, child_depth - 1 + tt_ext, ply + 1, -beta, -alpha, pv);
                 s.unmake(mark);
                 v
@@ -5161,11 +5146,6 @@ impl AlphaBeta {
             Bound::Exact
         };
         let proven = mate_proven(best, best_proven, all_proven);
-        // The quiet action that raised the score without cutting learns a smaller bonus.
-        if best > alpha0 && !excl_node && best.abs() < MATE - 1000 && !best_action.is_empty() && !Self::is_tactical(s, &best_action) {
-            let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
-            self.learn_quiet(s, &best_action, cont, (100 * depth - 60).clamp(0, 1000));
-        }
         // A fail-low with actions the action cap left unsearched bounds nothing: one of those
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
         // deeper searches of this node.
@@ -5247,13 +5227,7 @@ impl AlphaBeta {
     fn on_cutoff(&mut self, s: &State, act: &MoveSeq, depth: i32, ply: usize) {
         self.cutoff_cnt[ply] += 1;
         self.remember_boards(s, act);
-        if let Some(i) = self.counter_slot(s, ply) {
-            self.counters[i] = Some(act.clone());
-        }
         if Self::is_tactical(s, act) {
-            if ply <= MAX_PLY {
-                self.cap_killers[ply] = Some(act.clone());
-            }
             // Capture history (Stockfish, Apeiron, Peras): the cutting action's captures get a
             // bonus, the tactical actions searched before it here a larger malus, with gravity
             // (the quiet history's linear shape).
@@ -5290,8 +5264,10 @@ impl AlphaBeta {
         // than the cutting one gains (1168/795).
         let bonus = (190 * depth - 90).clamp(0, 1600);
         let malus = (bonus * 115 / 100).min(2400);
-        let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
-        self.learn_quiet(s, act, cont, bonus);
+        let gravity = |h: &mut i32, b: i32| *h += b - *h * b.abs() / HISTORY_MAX;
+        for m in act {
+            gravity(&mut self.history[history_index(s, m) | self.hist_chk], bonus);
+        }
         let mut tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
         // The malus goes only to the failed actions' semimoves the cutting action does not
         // share: a filler move on another board, common to both, did not fail. Each once: a
@@ -5300,29 +5276,25 @@ impl AlphaBeta {
         // does not matter.)
         tried.compact();
         let failed: Vec<FullMove> = tried.0.iter().filter(|m| !act.contains(m)).copied().collect();
-        self.learn_quiet(s, &failed, cont, -malus);
+        for m in &failed {
+            gravity(&mut self.history[history_index(s, m) | self.hist_chk], -malus);
+        }
+        // Continuation history, the same way: the cutting action's semimoves up, those of the
+        // quiet actions searched before it down, under the node's follow-up rows.
+        let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
+        if cont != NO_CONT {
+            for m in act {
+                self.cont_update(cont, follow_key(mover_victim(s, m).0, m), bonus);
+            }
+            for m in &failed {
+                self.cont_update(cont, follow_key(mover_victim(s, m).0, m), -malus);
+            }
+        }
         self.quiets[ply.min(MAX_PLY)] = tried;
         if ply <= MAX_PLY && self.killers[ply][0].as_ref() != Some(act) {
             self.killers[ply][1] = self.killers[ply][0].take();
             self.killers[ply][0] = Some(act.clone());
         }
-    }
-
-    /// Gravity update by `b` of the quiet semimoves `moves` of a node: the butterfly history, and
-    /// the continuation history under the node's follow-up rows `cont`.
-    fn learn_quiet(&mut self, s: &State, moves: &[FullMove], cont: [u32; 2], b: i32) {
-        for m in moves {
-            let h = &mut self.history[history_index(s, m) | self.hist_chk];
-            *h += b - *h * b.abs() / HISTORY_MAX;
-            self.cont_update(cont, follow_key(mover_victim(s, m).0, m), b);
-        }
-    }
-
-    /// The slot in `counters` of the action that led to the node at `ply` (none at the root and
-    /// after a null move).
-    fn counter_slot(&self, s: &State, ply: usize) -> Option<usize> {
-        let key = *self.prev_keys.get(ply.checked_sub(1)?)?;
-        (key != NO_KEY).then_some((key as usize) << 1 | s.get_present().1 as usize)
     }
 
     /// Gravity update (as `on_cutoff`'s) of the continuation history of follow-up key `key`
@@ -5646,7 +5618,6 @@ impl Helper {
                             e.cap_history.iter_mut().for_each(|h| *h = 0);
                             e.cont_history.iter_mut().for_each(|h| *h = 0);
                             e.board_cuts.iter_mut().for_each(|c| c.0 = 0);
-                            e.counters.fill(None);
                         }
                         HelperMsg::Search(job) => {
                             let HelperJob { root, roots, roots_complete, max_depth, resumed_depth, multipv, nnue, nnue_blend, rep, start, tt, stop, counters, done, root_checks, root_exclude, root_require } = *job;
@@ -5700,7 +5671,6 @@ impl AlphaBeta {
         self.cap_history.iter_mut().for_each(|h| *h = 0);
         self.cont_history.iter_mut().for_each(|h| *h = 0);
         self.board_cuts.iter_mut().for_each(|c| c.0 = 0);
-        self.counters.fill(None);
         self.prev_move_score = None;
         self.prev_root_check = false;
         for helper in &self.helpers {
@@ -5860,8 +5830,12 @@ impl AlphaBeta {
         for k in self.killers.iter_mut() {
             *k = [None, None];
         }
-        self.qkillers.fill(None);
-        self.cap_killers.fill(None);
+        self.qkillers.iter_mut().for_each(|k| *k = None);
+        // History carries over between searches at half weight: the last move's statistics
+        // still order this one, but this search's own cutoffs soon outweigh them.
+        self.history.iter_mut().for_each(|h| *h /= 2);
+        self.cap_history.iter_mut().for_each(|h| *h /= 2);
+        self.cont_history.iter_mut().for_each(|h| *h /= 2);
     }
 
     /// Search `root` and return the action to play. With `Threads` above 1 this is Lazy SMP:
