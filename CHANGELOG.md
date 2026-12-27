@@ -12,6 +12,19 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Added
+
+- The search remembers the last two actions that refuted each opponent action (was one)
+- More time is spent late in the game and with many active timelines, and less early on
+
+### Changed
+
+- How much shallower late moves are searched is counted in fractions of a ply, and is higher where a refutation is expected. Even fewer unlikely quiet moves are searched, more positions that are clearly good already are cut off early, and the penalties for lagging behind the present and for short trips back were retuned. All of it comes from a fourth match that tested 101 settings and ideas at once. Together with the two additions: +7.9 ± 6.9
+
+### Removed
+
+- The ordering penalty for travels that capture nothing, the minimum depth for passing the turn as a test, and the clearing of remembered quiet moves two plies further down
+
 ## [3.2.0] - 2026-12-27
 
 **About 36 Elo better than 3.1.3** (+35.6 ± 6.9, 6,460 games).
