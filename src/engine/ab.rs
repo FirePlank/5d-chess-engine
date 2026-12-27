@@ -3409,6 +3409,25 @@ impl AlphaBeta {
         self.node_ordering(s, info, true, scratch, orders, scores, fba..fba + 1, BranchOrder::Recorded);
     }
 
+    /// Ordering score of a late action: the evaluation after it, its history, its captures and
+    /// what its moved pieces hang (`loss`).
+    fn eval_score(&mut self, s: &mut State, act: &MoveSeq, loss: i32, cont: [u32; 2]) -> i32 {
+        let black = s.get_present().1;
+        let mut sc = -4 * loss;
+        for m in act {
+            let (mover, victim) = mover_victim(s, m);
+            sc += if victim != NO_PIECE {
+                1700 + self.cap_history[cap_index_of(mover, victim, m, black)] / 6
+            } else {
+                self.quiet_value(mover, m, black, cont) / 10
+            };
+        }
+        let mark = Self::make(s, act);
+        sc -= self.static_eval(s);
+        s.unmake(mark);
+        sc
+    }
+
     fn action_score(&self, s: &State, act: &MoveSeq, ply: usize) -> i32 {
         let mut sc = 0;
         let activated = Self::activated_lines(s);
@@ -4576,7 +4595,10 @@ impl AlphaBeta {
         let mut exhausted = false;
         // An action was left unsearched (the action cap, or a TT action that failed validation).
         let mut skipped = false;
-        let mut batch_size = 1;
+        // Out of check and with one board to play, a whole batch at once is ordered by the evaluation after each action: of
+        // the moves tried before the one that cuts it saves two in three.
+        let by_eval = depth >= LMR_MIN_DEPTH && !node_check && s.mandatory_lines().nth(1).is_none();
+        let mut batch_size = if by_eval { BATCH } else { 1 };
         // The captures and promotions searched so far (see `repeats_tactics`).
         let mut tactics_seen: Vec<Vec<FullMove>> = Vec::new();
         // The checking semimoves of the multi-board actions searched so far.
@@ -4686,6 +4708,11 @@ impl AlphaBeta {
                             let sloss = if pv { 0 } else { Self::see_loss(&nb.cursor, &nb.info, s.get_present().1) };
                             batch.push((self.action_score(s, &act, ply), act, in_star, off, cpart, checks, sloss));
                         }
+                    }
+                }
+                if by_eval && batch.len() > 1 {
+                    for b in &mut batch {
+                        b.0 = self.eval_score(s, &b.1, b.6, nb.order.cont);
                     }
                 }
                 batch.sort_by(|a, b| b.0.cmp(&a.0));
