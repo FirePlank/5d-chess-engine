@@ -393,20 +393,6 @@ impl Multiverse {
     /// (so variants that begin with different numbers of boards stay apart): the boards in
     /// play, whatever move order (earlier boards) led to them.
     #[inline]
-    pub fn future_keys(&self, pv: i32) -> u64 {
-        let mut h = 0;
-        for tl in &self.lines {
-            let n = tl.keys.len() as i32;
-            if n == 0 || tl.start + n - 1 <= pv {
-                continue;
-            }
-            for k in &tl.keys[(pv + 1 - tl.start).max(0) as usize..] {
-                h ^= k;
-            }
-        }
-        h
-    }
-    #[inline]
     pub fn frontier_hash(&self) -> u64 {
         self.lines
             .iter()

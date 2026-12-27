@@ -360,7 +360,7 @@ impl Api {
     }
 
     /// Run the engine on a 5DUCI position, answering from the opening book first if `book`.
-    /// Takes search limits, clock fields (`timeLeft`, `otherTime`, `increment`, `delay`, `delayPerTimeline`)
+    /// Takes search limits, clock fields (`timeLeft`, `increment`, `delay`, `delayPerTimeline`)
     /// and `multiPV` (see README).
     fn search(&mut self, j: &Json, info: &mut dyn FnMut(&str)) -> Result<Json, String> {
         let s = Self::uci_state(j.get("position").str().ok_or("missing position")?)?;
@@ -370,7 +370,6 @@ impl Api {
             nodes: j.get("nodes").int().map(|d| d as u64),
             time_left: j.get("timeLeft").int().map(|d| d as u64),
             increment: j.get("increment").int().map(|d| d as u64),
-            other_time: j.get("otherTime").int().map(|d| d as u64),
             delay: j.get("delay").int().map(|d| d as u64),
             delay_per_timeline: j.get("delayPerTimeline").int().map(|d| d as u64),
             resume: j.get("resume").bool() == Some(true),
