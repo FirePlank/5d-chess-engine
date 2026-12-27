@@ -48,7 +48,7 @@ impl TimePlan {
         }
         let left = (remaining + inc * (MOVES_TO_GO - 1)).saturating_sub(MOVE_OVERHEAD * (MOVES_TO_GO + 2)).max(1);
         let mut optimum = (left as f64 * scale / MOVES_TO_GO as f64) as u64;
-        let mut maximum = (optimum * 4).min((remaining / 3).saturating_sub(MOVE_OVERHEAD));
+        let mut maximum = (optimum * 5).min((remaining / 3).saturating_sub(MOVE_OVERHEAD));
         if inc > 0 && remaining < inc * LOW_CLOCK_INCS {
             // Live on the increment instead of draining the last of the clock.
             let survive = (inc * 9 / 10).saturating_sub(MOVE_OVERHEAD).max(inc / 4);
