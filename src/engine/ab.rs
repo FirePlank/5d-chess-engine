@@ -234,6 +234,9 @@ const BEHIND_TURN: i32 = 270;
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 2000;
 const BRANCH_TURN: i32 = 260;
+/// Taken off the evaluation for having the move. Merged with a set of settings that gained
+/// together; not shown to help by itself (1000 is clearly worse than 0).
+const TO_MOVE_COST: i32 = 500;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -1657,7 +1660,7 @@ impl AlphaBeta {
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
         };
-        let v = v + Self::present_behind(s);
+        let v = v + Self::present_behind(s) - TO_MOVE_COST;
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
             e.eval = v;
