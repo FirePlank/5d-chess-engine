@@ -100,6 +100,8 @@ pub struct Limits {
     /// Remaining clock (ms) and increment for the side to move.
     pub time_left: Option<u64>,
     pub increment: Option<u64>,
+    /// The opponent's remaining clock (ms).
+    pub other_time: Option<u64>,
     /// Simple delay (ms) before the clock runs each turn: a fixed part, and a part per active
     /// timeline of the position (the 5D tournament format: 3 s per active timeline). Unused
     /// delay is lost.

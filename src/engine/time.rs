@@ -14,6 +14,9 @@ const MOVES_TO_GO: u64 = 24;
 const DELAY_MOVES_TO_GO: u64 = 16;
 /// Part of the delay kept back for latency (1/25 = 4%, at least `MOVE_OVERHEAD`).
 const DELAY_SAFETY_DIV: u64 = 25;
+/// How much more of the time an action gets with all of both clocks' time on the own one, and
+/// less with all of it on the opponent's.
+const CLOCK_LEAD: f64 = 0.4;
 /// Below this many increments on the clock, an action gets most of one increment.
 const LOW_CLOCK_INCS: u64 = 6;
 
@@ -42,6 +45,8 @@ impl TimePlan {
         // An action on several boards is several moves' worth of decisions, with a branching
         // factor that multiplies per board.
         let scale = (1.0 + 0.15 * (boards.max(1) - 1) as f64).min(1.6);
+        let lead = limits.other_time.map_or(0.0, |o| (remaining as f64 - o as f64) / ((remaining + o) as f64).max(1.0));
+        let scale = scale * (1.0 + CLOCK_LEAD * lead);
         let delay = limits.delay.unwrap_or(0) + limits.delay_per_timeline.unwrap_or(0) * timelines as u64;
         if delay > 0 {
             return Some(Self::with_delay(remaining, inc, delay, scale));
@@ -131,6 +136,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn clock_lead() {
+        let plan = |own, other| TimePlan::new(&Limits { time_left: Some(own), other_time: other, increment: Some(100), ..Default::default() }, 1, 1).unwrap().optimum;
+        assert_eq!(plan(10_000, Some(10_000)), plan(10_000, None));
+        assert!(plan(10_000, Some(5_000)) > plan(10_000, None) && plan(10_000, Some(20_000)) < plan(10_000, None));
+        assert!(plan(0, Some(0)) >= 5);
     }
 
     #[test]
