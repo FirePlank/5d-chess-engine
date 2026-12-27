@@ -12,6 +12,14 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- Twelve search and clock settings were retuned again from a second match of the same kind. Mainly, still fewer late quiet moves are searched, and more time may be spent on a hard move
+
+### Removed
+
+- The extra search that confirmed a cutoff found by passing the turn near the root
+
 ## [3.1.3] - 2026-12-27
 
 **About 18 Elo better than 3.1.2** (+17.9 ± 6.9, 6,632 games).
