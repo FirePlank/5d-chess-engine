@@ -172,3 +172,16 @@ Score of the side playing the move in our own matches at 10+0.1. Two kinds of ga
 
 | Line | Move | Score | Games |
 |---|---|---|---|
+| 1.e2e4 1.g8f6 | 2.d2d4 | 38% | 525 |
+| 1.g1f3 1.g8f6 2.b1a3 | 2.e7e6 | 43% | 1898 |
+| 1.g1f3 1.g8f6 2.c2c4 | 2.c7c5 | 42% | 840 |
+| 1.g1f3 1.g8f6 2.c2c4 | 2.e7e6 | 37% | 2130 |
+| 1.e2e3 1.g8f6 2.b2b4 2.d7d5 | 3.c1b2 | 35% | 100 |
+| 1.g1f3 1.g8f6 2.c2c4 2.c7c6 | 3.d1b3 | 31% | 183 |
+| 1.g1f3 1.g8f6 2.c2c4 2.c7c5 3.g2g3 | 3.b8c6 | 38% | 1090 |
+| 1.g1f3 1.g8f6 2.c2c4 2.e7e6 3.b1c3 | 3.b7b6 | 31% | 946 |
+| 1.g1f3 1.g8f6 2.e2e3 2.e7e6 3.c2c3 | 3.c7c6 | 39% | 1580 |
+| 1.e2e4 1.g8f6 2.d2d4 2.e7e6 3.c1g5 3.h7h6 | 4.g5h4 | 28% | 146 |
+| 1.g1f3 1.g8f6 2.c2c4 2.c7c5 3.b1c3 3.b8c6 4.g2g3 | 4.g7g6 | 38% | 1188 |
+| 1.g1f3 1.g8f6 2.d2d4 2.d7d5 3.c2c3 3.c7c6 4.c1f4 | 4.c8f5 | 38% | 676 |
+| 1.g1f3 1.g8f6 2.c2c4 2.c7c6 3.d1b3 3.d8b6 4.b3b6 4.a7b6 | 5.d2d3 | 32% | 118 |
