@@ -324,7 +324,6 @@ impl Proc {
         p.send("5duci")?;
         p.wait_for("5duciok", Duration::from_secs(30))?;
         p.send("setoption name debug value false")?;
-        p.send("setoption name OwnBook value true")?;
         for o in options {
             let (k, v) = o.split_once('=').ok_or_else(|| format!("{}: bad option {} (want Name=Value)", name, o))?;
             p.send(&format!("setoption name {} value {}", k.trim(), v.trim()))?;
