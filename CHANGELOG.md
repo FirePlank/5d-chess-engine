@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- Opening book checked again with 3.3.0: 95 moves it rated clearly worse than its own choice are no longer played, 59 are played less often
+
 ### Removed
 
 - Three search rules that made no difference: the bonus for repeating moves that worked on the same board, the smaller reduction when passing the turn almost caused a cutoff, and the ordering penalty for quiet travels
