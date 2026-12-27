@@ -76,15 +76,14 @@ fn know_moves_are_never_chosen() {
         let m = b.choose(&s, seed).unwrap();
         assert!(m.play && (m.lan == "(0T4)e2e3" || m.lan == "(0T4)c2c4"), "{}", m.lan);
     }
-    // White's first move in T0: Nf3 (10), e3 (5) or e4 (2); the other first moves are known,
-    // not played.
+    // White's first move in T0: Nf3 (10) or e3 (5); the other first moves are known, not played.
     let start = position("Standard - Turn Zero", "");
     let mut seen = std::collections::HashMap::new();
     for seed in 0..2000 {
         *seen.entry(b.choose(&start, seed).unwrap().lan.clone()).or_insert(0) += 1;
     }
-    assert_eq!(seen.len(), 3, "{:?}", seen);
-    assert!(seen["(0T1)g1f3"] > seen["(0T1)e2e3"] && seen["(0T1)e2e3"] > seen["(0T1)e2e4"], "{:?}", seen);
+    assert_eq!(seen.len(), 2, "{:?}", seen);
+    assert!(seen["(0T1)g1f3"] > seen["(0T1)e2e3"], "{:?}", seen);
     // A position with only known moves has nothing to play.
     let s = position(
         "Standard - Turn Zero",
@@ -165,10 +164,9 @@ fn london_ng5_study_in_both_variants() {
     for variant in ["Standard - Turn Zero", "Standard"] {
         let b = Book::theory();
         // 8...Bxf4: the study's main line 9. exf4 and its sideline 9. Nxf7!?, which the engine
-        // prefers (re-checked in Turn Zero only: docs/theory/book_recheck_1224.md).
-        let exf4 = if variant == "Standard" { 10 } else { 2 };
+        // prefers: 9. exf4 is known only (docs/theory/book_recheck_1227.md).
         let after_bxf4 = b.probe(&position(variant, &london("(0T8)d6f4 submit"))).expect("8...Bxf4");
-        assert!(after_bxf4.iter().any(|m| m.play && m.weight == exf4 && m.lan == "(0T9)e3f4"), "{}", variant);
+        assert!(after_bxf4.iter().any(|m| !m.play && m.lan == "(0T9)e3f4"), "{}", variant);
         assert!(after_bxf4.iter().any(|m| m.play && m.weight == 3 && m.lan == "(0T9)g5f7"), "{}", variant);
         // Black's 8th moves are known, not played (the study is White's repertoire).
         let after_ng5 = b.probe(&position(variant, &london(""))).expect("8. Ng5");
@@ -273,13 +271,13 @@ fn moves_that_transpose_into_the_book_are_listed_and_played() {
     let b = Book::theory();
     let t = b.transpositions(&s);
     assert!(t.iter().any(|m| m.lan == "(0T2)g1f3" && m.play && m.weight == kairos::engine::book::TRANSPOSE_WEIGHT), "{:?}", t.iter().map(|m| &m.lan).collect::<Vec<_>>());
-    // Its own book moves are not repeated.
+    // Its own book moves (2. Bf4, known only) are not repeated.
     assert!(!t.iter().any(|m| m.lan == "(0T2)c1f4"));
     let mut seen = std::collections::HashSet::new();
     for seed in 0..500 {
         seen.insert(b.choose(&s, seed).unwrap().lan);
     }
-    assert!(seen.contains("(0T2)g1f3") && seen.contains("(0T2)c1f4"), "{:?}", seen);
+    assert!(seen.contains("(0T2)g1f3") && !seen.contains("(0T2)c1f4"), "{:?}", seen);
 }
 
 #[test]
