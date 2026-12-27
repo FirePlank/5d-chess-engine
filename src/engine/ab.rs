@@ -1603,7 +1603,7 @@ impl AlphaBeta {
             root_checks: Arc::default(),
             threads: 1,
             multipv: 1,
-            own_book: false,
+            own_book: true,
             root_exclude: Vec::new(),
             root_require: None,
             mate_verify: MateVerify::Auto,
