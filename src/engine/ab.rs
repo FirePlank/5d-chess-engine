@@ -63,7 +63,7 @@ const WASTED_GEN: usize = 4;
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
-const LMP: [usize; 5] = [0, 8, 12, 17, 21];
+const LMP: [usize; 5] = [0, 7, 11, 15, 19];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 3;
 /// Root actions considered.
@@ -80,8 +80,6 @@ const GAIN_MEMO_BITS: u32 = 12;
 const MATED_MEMO_BITS: u32 = 14;
 /// Slots of `AlphaBeta::lone_memo`, log2.
 const LONE_MEMO_BITS: u32 = 14;
-/// Ordering bonus of a quiet move of a piece the null move's refutation captures.
-const NULL_THREAT_ESCAPE: i32 = 2000;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 3;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -96,7 +94,7 @@ const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
 /// Late-move reductions: a ply more or less per this much the static evaluation after the action
 /// is below or above alpha (see `negamax`).
-const LMR_EVAL: i32 = 2400;
+const LMR_EVAL: i32 = 2800;
 /// A combination of moves on several boards whose every move, played alone with the best moves
 /// elsewhere (in the star, see `AlphaBeta::star`), scored this far below alpha is reduced a
 /// ply more.
@@ -234,8 +232,11 @@ const BEHIND_COST: i32 = 2160;
 const BEHIND_TURN: i32 = 270;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
-const BRANCH_COST: i32 = 2200;
+const BRANCH_COST: i32 = 2000;
 const BRANCH_TURN: i32 = 260;
+/// Taken off the evaluation for having the move. Merged with a set of settings that gained
+/// together; not shown to help by itself (1000 is clearly worse than 0).
+const TO_MOVE_COST: i32 = 500;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -1101,10 +1102,6 @@ pub struct AlphaBeta {
     pv_lens: Vec<usize>,
     /// Fail highs at each ply since the parent's move loop began (Stockfish's `cutoffCnt`).
     cutoff_cnt: Vec<u32>,
-    /// Per ply: whether a cut is expected there (Stockfish's cutNode): below a node where none
-    /// is, and in a reduced search (`next_cut`, set for the child about to be searched).
-    cut: Vec<bool>,
-    next_cut: bool,
     /// `State::repetition_key` of the game's positions (oldest first) followed by those of the
     /// current search path, for the draw by repetition (`docs/repetition_rule.md`). Empty unless
     /// the game is already in a loop (`REP_WATCH`), and then the search does no repetition work.
@@ -1169,7 +1166,7 @@ fn piece_value(pc: Piece) -> i32 {
         KNIGHT_W => 400,
         BISHOP_W => 450,
         ROOK_W => 330,
-        QUEEN_W => 1250,
+        QUEEN_W => 1400,
         PRINCESS_W => 900,
         UNICORN_W => 250,
         DRAGON_W => 150,
@@ -1521,8 +1518,6 @@ struct OrderScratch {
     branch_history: Vec<i32>,
     /// The node's continuation-history rows (`NO_CONT`: none).
     cont: [u32; 2],
-    /// (line, square) of the side to move's pieces the null move's refutation captures.
-    threat: Vec<(i32, i32, i32)>,
     /// Existing axes `start_actions` left unscored: every hypercuboid it started on holds a
     /// single coordinate there (boards the side to move need not play, at interior nodes).
     /// `order_skipped` scores them once a wider space needs them.
@@ -1632,8 +1627,6 @@ impl AlphaBeta {
             pv_rows: vec![Vec::new(); MAX_PLY + 2],
             pv_lens: vec![0; MAX_PLY + 2],
             cutoff_cnt: vec![0; MAX_PLY + 3],
-            cut: vec![false; MAX_PLY + 2],
-            next_cut: false,
             rep: Vec::new(),
         }
     }
@@ -1667,7 +1660,7 @@ impl AlphaBeta {
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
         };
-        let v = v + Self::present_behind(s);
+        let v = v + Self::present_behind(s) - TO_MOVE_COST;
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
             e.eval = v;
@@ -1818,7 +1811,7 @@ impl AlphaBeta {
     fn phys_static(s: &State, info: &HcInfo, n: usize, i: Index) -> PhysStatic {
         let Entry::Physical { m, b, mover, victim, .. } = info.entry(n, i) else { unreachable!("physical coordinate") };
         let (mover, victim) = (*mover, *victim);
-        let mut base = -12 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
+        let mut base = -15 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
         if victim != NO_PIECE {
             base += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
         }
@@ -1826,7 +1819,7 @@ impl AlphaBeta {
             base += 9000;
         }
         if mover == KING_W || mover == COMMON_KING_W {
-            base -= 1400;
+            base -= 1700;
         }
         // (A capture's slot is its capture-history index, see `cap_index_of`.)
         let history = if victim != NO_PIECE { cap_index_of(mover, victim, m, s.get_present().1) } else { history_index_of(mover, m, s.get_present().1) };
@@ -1875,7 +1868,7 @@ impl AlphaBeta {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn coord_score(&self, s: &State, info: &HcInfo, n: usize, i: Index, checks: &mut Option<CheckDetector>, history: Option<i32>, cont: [u32; 2], threat: &[(i32, i32, i32)]) -> i32 {
+    fn coord_score(&self, s: &State, info: &HcInfo, n: usize, i: Index, checks: &mut Option<CheckDetector>, history: Option<i32>, cont: [u32; 2]) -> i32 {
         match info.entry(n, i) {
             Entry::Null => -5,
             Entry::Departing { .. } => 0,
@@ -1883,20 +1876,17 @@ impl AlphaBeta {
                 let (mover, victim) = (*mover, *victim);
                 // Per-board exchange check on the result board: moves that hang the moved
                 // piece sink on their board, so best-first combinations avoid them.
-                let mut sc = -12 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
+                let mut sc = -15 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
-                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] / 4;
+                    sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] / 3;
                 } else {
                     sc += history.unwrap_or_else(|| self.quiet_value(mover, m, s.get_present().1, cont)) / 3;
-                    // Moving a piece the null move showed under attack (Stockfish's old threat
-                    // move, Lunar's threat history): the defence is on those boards.
-                    // (Scaled by the threatened piece: a queen under attack more than a pawn.)
-                    if let Some(&(_, _, v)) = threat.iter().find(|&&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())) {
-                        sc += NULL_THREAT_ESCAPE / 2 + v * NULL_THREAT_ESCAPE / 600;
-                    }
                 }
                 if (mover == PAWN_W || mover == BRAWN_W) && m.to.y() == promotion_rank(s.get_board_size().1, s.get_present().1) {
                     sc += 9000;
+                }
+                if m.from.tl() != m.to.tl() && victim == NO_PIECE {
+                    sc += 250;
                 }
                 let check = checks.as_mut().map(|c| c.gives_check(n, i)).unwrap_or(false);
                 if check {
@@ -1940,7 +1930,6 @@ impl AlphaBeta {
             scores.resize_with(dim, Vec::new);
         }
         let cont = scratch.cont;
-        let threat = std::mem::take(&mut scratch.threat);
         let mut detector = if checks { Some(CheckDetector::new(info, s, scratch)) } else { None };
         // A move on a board an action creating a timeline activates is mostly filler beside the
         // timeline's creation: its score only breaks ties, so the action ranks by its travel.
@@ -1968,7 +1957,7 @@ impl AlphaBeta {
                         hist[i as usize] = self.quiet_value(mover, &m, s.get_present().1, cont);
                     }
                 }
-                sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont, &threat));
+                sc.push(self.coord_score(s, info, n, 0, &mut detector, None, cont));
                 continue;
             }
             sc.resize(u[n].max().map(|i| i as usize + 1).unwrap_or(0), 0);
@@ -2002,7 +1991,7 @@ impl AlphaBeta {
                         if !p.capture {
                             sc += (self.history[p.history as usize | self.hist_chk] + self.cont_score(cont, p.follow)) / 3;
                         } else {
-                            sc += self.cap_history[p.history as usize] / 4;
+                            sc += self.cap_history[p.history as usize] / 3;
                         }
                         let check = detector.as_mut().is_some_and(|d| p.physical_check || d.reach_check(n, i));
                         if check {
@@ -2010,7 +1999,7 @@ impl AlphaBeta {
                         }
                         (sc & !1) | check as i32
                     }
-                    _ => self.coord_score(s, info, n, i, &mut detector, recorded, cont, &threat),
+                    _ => self.coord_score(s, info, n, i, &mut detector, recorded, cont),
                 };
                 let score = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
                 sc[i as usize] = score;
@@ -2025,7 +2014,6 @@ impl AlphaBeta {
         if let Some(d) = detector {
             d.finish(scratch);
         }
-        scratch.threat = threat;
     }
 
     /// Per-axis order of a node's coordinates (diagnostics).
@@ -3381,7 +3369,6 @@ impl AlphaBeta {
         let u = info.get_universe();
         if fba < u.dimension() {
             let cont = scratch.cont;
-            let threat = std::mem::take(&mut scratch.threat);
             let mut detector = Some(CheckDetector::new(info, s, scratch));
             let filler = Self::activated_lines(s).into_iter().filter_map(|l| info.line_to_axis(l)).any(|n| n == fba);
             let sc = &mut scores[fba];
@@ -3389,7 +3376,7 @@ impl AlphaBeta {
             sc.resize(u[fba].max().map(|i| i as usize + 1).unwrap_or(0), 0);
             for i in std::iter::once(0).chain(needed.iter().copied()) {
                 if u[fba].contains(i) {
-                    let score = self.coord_score(s, info, fba, i, &mut detector, None, cont, &threat);
+                    let score = self.coord_score(s, info, fba, i, &mut detector, None, cont);
                     sc[i as usize] = if filler && i != 0 { (score / FILLER_DIV & !1) | (score & 1) } else { score };
                 }
             }
@@ -3400,7 +3387,6 @@ impl AlphaBeta {
             if let Some(d) = detector {
                 d.finish(scratch);
             }
-            scratch.threat = threat;
         }
         cursor.forget();
         cursor.set_branch_pending(false);
@@ -3426,14 +3412,11 @@ impl AlphaBeta {
     fn action_score(&self, s: &State, act: &MoveSeq, ply: usize) -> i32 {
         let mut sc = 0;
         let activated = Self::activated_lines(s);
-        let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
         for m in act {
             let (mover, victim) = mover_victim(s, m);
             let mut v = 0;
             if victim != NO_PIECE {
                 v += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
-            } else {
-                v += self.quiet_value(mover, m, s.get_present().1, cont) / 3 / 4;
             }
             if m.from.tl() != m.to.tl() && victim == NO_PIECE {
                 v -= 300;
@@ -4227,8 +4210,6 @@ impl AlphaBeta {
             // In check the static evaluation means nothing: a draw score, as Stockfish.
             return if known_check.unwrap_or_else(|| self.in_check(s)) { self.value_draw() } else { self.static_eval(s) };
         }
-        self.cut[ply] = !pv && (std::mem::take(&mut self.next_cut) || ply == 0 || !self.cut[ply - 1]);
-        self.next_cut = false;
         self.quiets[ply].0.clear();
         self.tacticals[ply].0.clear();
         // The action that led here answered a check (the parent's bit).
@@ -4293,7 +4274,6 @@ impl AlphaBeta {
         // are then not reduced: the few that stop the mate may rank anywhere.
         let mut threat = false;
         let mut near = false;
-        let mut null_threat: Vec<(i32, i32, i32)> = Vec::new();
         self.cutoff_cnt[ply + 1] = 0;
         if !pv && !excl_node && beta.abs() < MATE - 1000 && !known_check.unwrap_or_else(|| self.in_check(s)) {
             if depth <= RFP_DEPTH {
@@ -4332,12 +4312,6 @@ impl AlphaBeta {
                 self.sac_exts[ply + 1] = self.sac_exts[ply];
                 let v = -self.negamax(s, depth - 1 - r, ply + 1, -beta, -beta + 1, false);
                 self.null_child = null_child;
-                // The refutation's captures: the pieces the opponent threatens (ordering below).
-                if v < beta && !self.aborted
-                    && let Some(ta) = self.tt.probe(s.hash(), |e| e.action.clone())
-                    && remembered_key(s, &ta) != NO_KEY {
-                    null_threat.extend(ta.iter().filter(|m| mover_victim(s, m).1 != NO_PIECE && s.get_timeline_end(m.to.l()) == (m.to.t(), s.get_present().1)).map(|m| (m.to.l(), m.to.xy(), piece_value(mover_victim(s, m).1))));
-                }
                 s.unmake(mark);
                 if self.aborted {
                     return 0;
@@ -4382,7 +4356,11 @@ impl AlphaBeta {
         let (mut best_proven, mut all_proven) = (false, true);
         self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
+            // 8% fewer with each active timeline after the first (up to four): each has its best first.
+            let (amin, amax) = s.get_active_range();
+            let lines = (amax - amin).min(4) as usize;
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or_else(|| LMP[LMP.len() - 1] << (depth as usize + 1 - LMP.len()).min(32));
+            let base = (base * (100 - 8 * lines)).div_ceil(100);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             if pv { base * PV_CAP_MULT } else { base }
@@ -4405,7 +4383,7 @@ impl AlphaBeta {
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
-                        let v = self.negamax_here(s, (depth - 1) / 2, ply, sb - 1, sb, false);
+                        let v = self.negamax_here(s, (depth - 1) * 2 / 5, ply, sb - 1, sb, false);
                         (self.excluded, self.excl_key) = outer;
                         if self.aborted {
                             return 0;
@@ -4500,10 +4478,6 @@ impl AlphaBeta {
 
         let mut nb = self.bufs.pop().unwrap_or_default();
         nb.order.cont = self.cont_rows(s, ply);
-        let null_esc = null_threat.clone();
-        // A piece worth a minor or more is threatened: quiet actions that leave it are suspect.
-        let big_threat = null_threat.iter().any(|&(_, _, v)| v >= 400);
-        nb.order.threat = null_threat;
         let ss = nb.info.rebuild(s, true);
         // At ply 1, search travel_mate's checking travels right after the remembered actions;
         // otherwise they fall past the action cap and their mates go unseen.
@@ -4704,8 +4678,7 @@ impl AlphaBeta {
                             if let Some(e) = fut_eval
                                 && flags_hold == Some(true) && searched >= 1 && !threat && best > -(MATE - 1000)
                                 && act.iter().all(|m| m.from.tl() == m.to.tl())
-                                && !Self::is_tactical(s, &act) && !Self::plays_check(&nb.cursor)
-                                && !act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy()))) {
+                                && !Self::is_tactical(s, &act) && !Self::plays_check(&nb.cursor) {
                                 let fut = futile_value(e, searched + batch.len(), self.quiet_stat(s, &act, nb.order.cont));
                                 if fut <= alpha && Self::king_pressure(s, &act).is_empty() {
                                     pruned += 1;
@@ -4809,12 +4782,10 @@ impl AlphaBeta {
                         continue;
                     }
                     self.prev_keys[ply] = action_key(s, &act);
-                    // Moves a piece the null move's refutation attacks (see NULL_THREAT_ESCAPE).
                     // The quiet action's history (butterfly and continuation, averaged over its
                     // semimoves): a reduction a ply smaller or larger per HIST_LMR_DIV (Stockfish's
                     // statScore).
                     let stat = if quiet { self.quiet_stat(s, &act, nb.order.cont) } else { 0 };
-                    let escape = quiet && !null_esc.is_empty() && act.iter().any(|m| null_esc.iter().any(|&(l, xy, _)| (l, xy) == (m.from.l(), m.from.xy())));
                     let mark = Self::make(s, &act);
                     let mut r = 0;
                     let mut child_check = None;
@@ -4847,12 +4818,8 @@ impl AlphaBeta {
                                 r = 0;
                             }
                             r -= (stat * 1024 / HIST_LMR_DIV).clamp(-2048, 2048);
-                            // Where a cut is expected, a quiet action after the first ones rarely gives it.
-                            r += 1024 * (quiet && self.cut[ply]) as i32;
                             // A quiet action where the TT action is tactical: a ply more (Stockfish).
                             r += 1300 * (quiet && tt_cap) as i32;
-                            // A quiet action ignoring a big threat is reduced a ply more.
-                            r += 1024 * (quiet && big_threat && !escape) as i32;
                             // The evaluation right after the action (the child needs it anyway): of
                             // late actions searched in full, 6-10% beat alpha where it is above
                             // alpha, 0.7% at up to 50 cp below, 0.1% further down.
@@ -4865,7 +4832,7 @@ impl AlphaBeta {
                     // SEE pruning (Stockfish): a quiet action hanging a moved piece by more than a
                     // margin growing with its reduced depth (squared), giving no check, is not
                     // searched; the margin grows with depth, so it converges.
-                    if quiet && !pv && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
+                    if quiet && !pv && !pressure && !threat && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
                         let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
                     } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
@@ -4879,7 +4846,7 @@ impl AlphaBeta {
                     // units). The node's best is raised to the futility value, so a fail-low
                     // still bounds it.
                     if let Some(e) = fut_eval
-                        && quiet && !pressure && !threat && !escape && searched >= 1 && best > -(MATE - 1000) {
+                        && quiet && !pressure && !threat && searched >= 1 && best > -(MATE - 1000) {
                         let fut = futile_value(e, index, stat);
                         let ic = fut <= alpha && *child_check.get_or_insert_with(|| self.in_check(s));
                         if fut <= alpha && !checks && flags_hold != Some(false) {
@@ -4902,9 +4869,7 @@ impl AlphaBeta {
                     if searched == 0 {
                         v = -self.negamax(s, child_depth - 1, ply + 1, -beta, -alpha, pv);
                     } else {
-                        self.next_cut = r > 0;
                         v = -self.negamax(s, child_depth - 1 - r, ply + 1, -alpha - 1, -alpha, false);
-                        self.next_cut = false;
                         if !self.aborted && v > alpha && r > 0 {
                             self.known_check = child_check;
                             v = -self.negamax(s, child_depth - 1, ply + 1, -alpha - 1, -alpha, false);
@@ -5301,7 +5266,7 @@ impl AlphaBeta {
         // `HISTORY_MAX` and move less the closer they are to it.
         // Stockfish's shape: linear in depth, and the quiet actions that failed to cut lose more
         // than the cutting one gains (1168/795).
-        let bonus = (190 * depth - 90).clamp(0, 1600);
+        let bonus = (210 * depth - 90).clamp(0, 1600);
         let malus = (bonus * 115 / 100).min(2400);
         let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
         self.learn_quiet(s, act, cont, bonus);
@@ -5878,7 +5843,6 @@ impl AlphaBeta {
         self.qkillers.fill(None);
         // (The game went on by an action of each side: they are two plies nearer.)
         self.cap_killers.rotate_left(2);
-        self.next_cut = false;
     }
 
     /// Search `root` and return the action to play. With `Threads` above 1 this is Lazy SMP:
@@ -6624,7 +6588,7 @@ impl AlphaBeta {
                 if main {
                     self.prev_move_score = Some(best_score);
                 }
-                let instability = (0.8 + 1.2 * changes).min(2.7);
+                let instability = (0.8 + 1.35 * changes).min(2.7);
                 // Most root actions lose to a mate while the best still holds: a narrow escape
                 // (sudden mates come from such positions), worth more time.
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
