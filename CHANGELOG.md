@@ -14,7 +14,7 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
-- Opening book checked again with 3.3.0: 95 moves it rated clearly worse than its own choice are no longer played, 59 are played less often
+- Opening book checked again with 3.3.0: 95 moves it rated clearly worse than its own choice are no longer played, 59 are played less often. 13 more are out because they score 43% or less in real games
 
 ### Removed
 

@@ -165,3 +165,10 @@ Every recommended action the engine would not play itself, searched at 600k node
 | 1.Nf3 1.Nf6 2.d4 2.d5 3.c3 3.c6 4.Bf4 4.Bf5 5.e3 5.e6 6.Bd3 6.Bxd3 7.Qxd3 7.Bd6 8.Ng5 8.Rf8 9.Qe2 9.Qe7 10.Bxd6 10.Qxd6 11.e4 11.Qf4 12.Nd2 12.Qxg5 13.exd5 13.Qh5 14.Qxh5 14.Nxh5 15.Ne4 15.Kd7 16.dxe6+ 16.fxe6 17.Nc5+ 17.Kc8 18.O-O-O 18.Nf4 19.Rhe1 19.Nd7 20.Ne4 20.Kb8 | (0T21)Nd6 | (0T21)g2g3 | 0.30 | -0.13 | 10 -> 4 |
 | 1.Nf3 1.Nf6 2.d4 2.d5 3.c3 3.c6 4.Bf4 4.Bf5 5.e3 5.e6 6.Bd3 6.Bxd3 7.Qxd3 7.Bd6 8.Ng5 8.Rf8 9.Qe2 9.Qe7 10.Bxd6 10.Qxd6 11.e4 11.Qf4 12.Nd2 12.Qxg5 13.exd5 13.Qxg2 14.Rf1 14.Qg4 15.Qxg4 15.Nxg4 16.Nc4 16.Kd7 17.dxe6+ 17.fxe6 18.Rg1 18.h5 19.Rxg4 19.hxg4 20.Ne5+ 20.Kd8 21.Nc4 21.Kd7 22.Ne5+ 22.Ke8 | (0T23)f4 | (0T23)e1c1 | 0.20 | +0.38 | 10 -> 5 |
 | 1.Nf3 1.Nf6 2.d4 2.d5 3.c3 3.c6 4.Bf4 4.Bf5 5.e3 5.e6 6.Bd3 6.Bxd3 7.Qxd3 7.Bd6 8.Ng5 8.Rf8 9.Qe2 9.Qe7 10.Bxd6 10.Qxd6 11.e4 11.Qf4 12.Nd2 12.Qxg5 13.exd5 13.Qxg2 14.Rf1 14.Qg4 15.Qxg4 15.Nxg4 16.Nc4 16.Kd7 17.dxe6+ 17.fxe6 18.Rg1 18.h5 19.Rxg4 19.hxg4 20.Ne5+ 20.Kd8 21.Nc4 21.Kd7 22.Ne5+ 22.Ke8 | (0T23)f4 | (0T23)e1c1 | 0.20 | +0.38 | 10 -> 5 |
+
+## No longer recommended because of match results (13)
+
+Score of the side playing the move in our own matches at 10+0.1. Two kinds of games count: match games that start right after the move (exact), and games that went through it with the book on. A score of 43% or less is known, not recommended.
+
+| Line | Move | Score | Games |
+|---|---|---|---|
