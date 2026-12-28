@@ -235,11 +235,6 @@ const BEHIND_TURN: i32 = 270;
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 2000;
 const BRANCH_TURN: i32 = 260;
-/// With one active timeline scores are worth this many fifths of the same score with more: by
-/// 4.3 million turns the side ahead wins more often than it says there (82% said, 86% won) and
-/// the side behind less, while from two timelines on both are right, so the side ahead opened
-/// timelines too readily and the side behind too seldom.
-const ONE_LINE: i32 = 6;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -1665,20 +1660,13 @@ impl AlphaBeta {
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
         };
-        let v = Self::one_line(s, v + Self::present_behind(s)).clamp(-EVAL_MAX, EVAL_MAX);
+        let v = v + Self::present_behind(s);
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
             e.eval = v;
             e.flags |= KNOWN_EVAL;
         });
         v
-    }
-
-    /// A score or margin on the scale of `s`'s number of active timelines (see `ONE_LINE`).
-    #[inline]
-    fn one_line(s: &State, v: i32) -> i32 {
-        let (amin, amax) = s.get_active_range();
-        if amin == amax { v * ONE_LINE / 5 } else { v }
     }
 
     /// What the evaluation misses while the present is behind the newest boards, for the side to
@@ -3941,7 +3929,7 @@ impl AlphaBeta {
                 3 | 4 => gain * 3 / 2,
                 _ => gain * 5 / 4,
             };
-            let resolved = (stand + Self::one_line(s, scaled)).clamp(-EVAL_MAX, EVAL_MAX);
+            let resolved = (stand + scaled).clamp(-EVAL_MAX, EVAL_MAX);
             return resolved;
         }
         // A position already proven mated (`mated_memo`).
@@ -4292,7 +4280,7 @@ impl AlphaBeta {
                 // a larger one, as that gain may not last.
                 let above = |k: usize, sign: i32| ply >= k && self.node_eval[ply - k] != i32::MIN && e > sign * self.node_eval[ply - k];
                 let plies = 100 * depth - RFP_IMPROVING * above(2, 1) as i32 + RFP_WORSENING * above(1, -1) as i32;
-                if e - Self::one_line(s, RFP_MARGIN * plies / 100) >= beta {
+                if e - RFP_MARGIN * plies / 100 >= beta {
                     return e;
                 }
             }
@@ -4303,7 +4291,7 @@ impl AlphaBeta {
             // puts the evaluation that far below, and quiescence sees no mate in one.
             if !evaded {
                 let e = self.static_eval(s);
-                if e < beta - 1 - Self::one_line(s, RAZOR_BASE + RAZOR_SQ * depth * depth) {
+                if e < beta - 1 - RAZOR_BASE - RAZOR_SQ * depth * depth {
                     let v = self.qsearch_here(s, ply, beta - 1, beta, QDEPTH, Some(false));
                     if self.aborted {
                         return 0;
@@ -4339,8 +4327,7 @@ impl AlphaBeta {
             // doesn't).
             if depth >= 4 && !threat
                 && let Some(ta) = tt_action.clone() && Self::is_tactical(s, &ta) {
-                let margin = Self::one_line(s, PROBCUT_MARGIN);
-                let pb = beta + margin;
+                let pb = beta + PROBCUT_MARGIN;
                 let known_low = self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && mate_from_tt(e.score, ply) < pb).unwrap_or(false);
                 if !known_low && pb < MATE - 1000 {
                     self.prev_keys[ply] = remembered_key(s, &ta);
@@ -4352,7 +4339,7 @@ impl AlphaBeta {
                         }
                         if v >= pb && v < MATE - 1000 {
                             self.proven = false;
-                            return v - margin;
+                            return v - PROBCUT_MARGIN;
                         }
                     }
                 }
@@ -4389,7 +4376,7 @@ impl AlphaBeta {
                 let info = self.tt.probe(key, |e| (mate_from_tt(e.score, ply), e.depth as i32, e.bound));
                 if let Some((sc, ed, bound)) = info
                     && ed >= depth - 3 && matches!(bound, Bound::Lower | Bound::Exact) && sc.abs() < MATE - 1000 {
-                        let sb = sc - Self::one_line(s, SING_MARGIN * depth);
+                        let sb = sc - SING_MARGIN * depth;
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
@@ -4603,12 +4590,10 @@ impl AlphaBeta {
             let (amin, amax) = s.get_active_range();
             (amax - amin + 1).max(3)
         };
-        // (`Self::one_line` of the margin.)
-        let (fut_tl, fut_div) = if s.active_timelines() == 1 { (fut_tl * ONE_LINE, 15) } else { (fut_tl, 3) };
         // What a quiet action of this history can reach at most, as the `index`-th searched.
         let futile_value = |e: i32, index: usize, stat: i32| {
             let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
-            e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / fut_div
+            e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3
         };
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
@@ -4832,7 +4817,7 @@ impl AlphaBeta {
                             // late actions searched in full, 6-10% beat alpha where it is above
                             // alpha, 0.7% at up to 50 cp below, 0.1% further down.
                             if !ic {
-                                r += ((alpha + self.static_eval(s)) * 1024 / Self::one_line(s, LMR_EVAL)).clamp(-1024, 2048) - 512;
+                                r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
                             }
                             r = (r >> 10).clamp(0, depth - 2);
                         }
