@@ -231,8 +231,6 @@ const REP_WATCH: usize = 3;
 /// (100 = 4800).
 const BEHIND_COST: i32 = 2160;
 const BEHIND_TURN: i32 = 270;
-/// What the holder's score lacks per turn behind past 10 and turn of the present.
-const BEHIND_LEAN: i32 = 12;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 2000;
@@ -1676,7 +1674,7 @@ impl AlphaBeta {
     /// scored, the less so the further back it went. By game results against the engine's own
     /// scores, in games where it was also made to travel more often (100 = 75% of the points):
     /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9. From 12 turns on it does better than
-    /// scored (`BEHIND_LEAN`).
+    /// scored, by about 1300 at 16-20 turns and 2200 at 21-30 (500,000 positions, 2026-12-28).
     fn present_behind(s: &State) -> i32 {
         let (present, c) = s.get_present();
         let (amin, amax) = s.get_active_range();
@@ -1690,26 +1688,7 @@ impl AlphaBeta {
         }
         let own = if c { -holds.signum() } else { holds.signum() };
         let gap = newest - present;
-        // By results against the network's own output (3 million turns), up to three timelines:
-        // the holder does worse than it says up to 10 turns behind and better further back, both
-        // the more so the later the present is. With four or more the network has it right.
-        let active = amax - amin + 1;
-        let lean = if active <= 3 { (BEHIND_LEAN * (gap - 10) * present.min(30)).clamp(-2500, 3000) } else { 0 };
-        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + lean) + Self::opened_more(s, active, c)
-    }
-
-    /// The side that opened two or more timelines more than the other does better than the
-    /// network says, by results (side to move's view).
-    fn opened_more(s: &State, active: i32, c: bool) -> i32 {
-        let ((lo, hi), (l0, h0)) = (s.get_lines_range(), s.get_initial_lines_range());
-        let more = (hi - h0) - (l0 - lo);
-        let more = if c { -more } else { more };
-        let v = match (active, more.abs()) {
-            (2, 2..) => 2900,
-            (4.., 3..) => 1200,
-            _ => 0,
-        };
-        more.signum() * v
+        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (100 * gap - 1100).clamp(0, 2400))
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
