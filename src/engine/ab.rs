@@ -231,10 +231,6 @@ const REP_WATCH: usize = 3;
 /// (100 = 4800).
 const BEHIND_COST: i32 = 2160;
 const BEHIND_TURN: i32 = 270;
-/// `exile`: what each point of the exiled side's pieces is worth (knight and bishop 3, rook 5,
-/// queen 9), and while the other side can't branch (100 = 4800).
-const EXILE_POINT: i32 = 45;
-const EXILE_POINT_LOCKED: i32 = 145;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 2000;
@@ -1664,7 +1660,7 @@ impl AlphaBeta {
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
         };
-        let v = v + Self::present_behind(s) + Self::exile(s, &sd);
+        let v = v + Self::present_behind(s);
         let v = if Self::movable_material(s) { v } else { v / NO_MATERIAL_DIV };
         self.known.store(i, key, |e| {
             e.eval = v;
@@ -1693,28 +1689,6 @@ impl AlphaBeta {
         let own = if c { -holds.signum() } else { holds.signum() };
         let gap = newest - present;
         own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (100 * gap - 1100).clamp(0, 2400))
-    }
-
-    /// What the evaluation misses when one side has moved every king to inactive timelines, for
-    /// the side to move: that side can't be mated there while its pieces still attack. By game
-    /// results the gap grows with those pieces. It is three times as large while the other side is
-    /// locked: its next branch would make a timeline active where it has to move in check, so it
-    /// can't bring the kings back into play.
-    fn exile(s: &State, sd: &hce::Sides) -> i32 {
-        use hce::si::{EXILED, MAT_A};
-        let black = match sd.side[0][EXILED] - sd.side[1][EXILED] {
-            0 => return 0,
-            d => d < 0,
-        };
-        let f = &sd.side[black as usize];
-        let pieces = 3 * (f[MAT_A + 2] + f[MAT_A + 3]) + 5 * f[MAT_A + 4] + 9 * f[MAT_A + 5];
-        // The timeline the other side's next branch would activate.
-        let (amin, amax) = s.get_active_range();
-        let l = if black { amin - 1 } else { amax + 1 };
-        let (lo, hi) = s.get_lines_range();
-        let locked = (lo..=hi).contains(&l) && s.get_timeline_end(l).1 != black && s.pass_checked(l);
-        let v = pieces * if locked { EXILE_POINT_LOCKED } else { EXILE_POINT };
-        if black == s.get_present().1 { v } else { -v }
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
