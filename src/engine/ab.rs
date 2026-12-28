@@ -974,8 +974,7 @@ pub struct AlphaBeta {
     /// Per ply: the last capturing action that cut, tried after the killers.
     cap_killers: Vec<Option<MoveSeq>>,
     /// The last two actions that cut after an opponent's action, by that action's follow-up key and
-    /// the side to move (Stockfish's countermoves), see `counter_slot`. Their turns count from the
-    /// present: the same answer a turn later in the line is the same move on a later board.
+    /// the side to move (Stockfish's countermoves), see `counter_slot`.
     counters: Vec<[Option<MoveSeq>; 2]>,
     /// The semimove of the last cutting action per exact board (`board_key` of the board it
     /// left), see `board_reply`.
@@ -4456,8 +4455,8 @@ impl AlphaBeta {
                 board_reply = Some(a);
             }
         if ply <= MAX_PLY {
-            let counter = self.counter_slot(s, ply).into_iter().flat_map(|i| self.counters[i].iter().flatten()).map(|a| turns_later(a, s.get_present().0)).collect::<Vec<_>>();
-            let more = self.cap_killers[ply].iter().chain(counter.iter()).filter(|_| !excl_node);
+            let counter = self.counter_slot(s, ply).into_iter().flat_map(|i| self.counters[i].iter().flatten());
+            let more = self.cap_killers[ply].iter().chain(counter).filter(|_| !excl_node);
             for k in self.killers[ply].iter().flatten().chain(more) {
                 if tt_action.as_ref() != Some(k) && !remembered.iter().any(|r| same_moves(r, k)) {
                     remembered.push(k.clone());
@@ -5258,10 +5257,9 @@ impl AlphaBeta {
         self.remember_boards(s, act);
         if let Some(i) = self.counter_slot(s, ply) {
             let c = &mut self.counters[i];
-            let act = turns_later(act, -s.get_present().0);
-            if c[0].as_ref() != Some(&act) {
+            if c[0].as_ref() != Some(act) {
                 c.swap(0, 1);
-                c[0] = Some(act);
+                c[0] = Some(act.clone());
             }
         }
         if Self::is_tactical(s, act) {
@@ -7352,13 +7350,3 @@ fn same_moves(a: &MoveSeq, b: &MoveSeq) -> bool {
 /// past them, with none found, it scores as lost without a mate proof. Proving that nothing is
 /// legal takes millions of steps (tens of seconds) in some positions with many timelines.
 const Q_EVASION_STEPS: u32 = 1 << 16;
-
-/// `act` with every board `turns` turns later.
-fn turns_later(act: &MoveSeq, turns: i32) -> MoveSeq {
-    let by = crate::core::vec4::Vec4::tl_of(turns, 0);
-    let mut out = act.clone();
-    for m in out.iter_mut() {
-        *m = FullMove { from: m.from.add(by), to: m.to.add(by) };
-    }
-    out
-}
