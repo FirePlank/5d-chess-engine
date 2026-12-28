@@ -12,6 +12,11 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- A side that travelled so far back that the present is 12 or more turns behind is scored up to
+  0.37 higher; the network was trained to expect that (+8.8 ± 6.3).
+
 ## [3.3.1] - 2026-12-28
 
 **About 9 Elo better than 3.3.0** (+9.1 ± 6.9, 6,390 games).
