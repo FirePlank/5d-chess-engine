@@ -15,6 +15,7 @@ The bold line under a release is one direct match against the release before it,
 ### Changed
 
 - New evaluation network, trained to copy the average answer of five earlier ones (+8.8 ± 6.9)
+- The network's first layer is stored in steps four times finer, with a network trained for it. `EvalFile` loads only networks in this new format (`KNNUE018`)
 - Opening book checked again with 3.3.0: 95 moves it rated clearly worse than its own choice are no longer played, 59 are played less often. 13 more are out because they score 43% or less in real games
 
 ### Removed
