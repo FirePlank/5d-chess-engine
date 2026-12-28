@@ -1686,7 +1686,8 @@ impl AlphaBeta {
             }
         }
         let own = if c { -holds.signum() } else { holds.signum() };
-        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
+        let gap = newest - present;
+        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (100 * gap - 1100).clamp(0, 2400))
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
