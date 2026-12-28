@@ -6651,10 +6651,12 @@ impl AlphaBeta {
                 break;
             }
             if let Some(d) = self.deadline {
-                // Do not start an iteration that cannot finish.
+                // Do not start an iteration that cannot finish: the clock keeps the time. (A fixed
+                // time per action is lost when it is not used, and an unfinished iteration can
+                // still find a better action.)
                 let spent = start.elapsed();
                 let left = d.saturating_duration_since(Instant::now());
-                if left < spent {
+                if left < spent && plan.is_some_and(|p| p.clock) {
                     if spent.as_millis() as u64 >= free {
                         break;
                     }

@@ -12,6 +12,11 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Fixed
+
+- With a fixed time per move, the engine stopped once half of it was gone and lost the rest. It now uses all of
+  it (+55 ± 10 Elo at 0.2 s per move, 3,388 games). Games on a clock are unchanged.
+
 ## [3.3.4] - 2026-12-28
 
 **About 14 Elo better than 3.3.3** (+13.8 ± 6.8, 6,362 games).
