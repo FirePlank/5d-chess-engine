@@ -430,20 +430,6 @@ impl State {
         })
     }
 
-    /// Whether a pass on timeline `l`'s latest board would let the other side take a royal on
-    /// another board from there.
-    pub fn pass_checked(&self, l: i32) -> bool {
-        CHECK_BUF.with(|b| {
-            let (t, c) = self.m.get_timeline_end(l);
-            let (lo, hi) = self.get_lines_range();
-            let mut cp = CheckPosition::with_range_in(self, lo, hi, b.take());
-            cp.add_board(l, next_turn((t, c)), self.m.board(l, t, c));
-            let r = cp.first_check_in(!c, &[l]).is_some();
-            b.set(cp.into_buf());
-            r
-        })
-    }
-
     pub fn phantom(&self) -> State {
         let (l_min, l_max) = self.m.get_active_range();
         let mut s = self.clone();
