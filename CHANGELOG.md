@@ -16,6 +16,8 @@ The bold line under a release is one direct match against the release before it,
 
 - A line shown with an ordinary score could end in checkmate. The last position of a line is now
   checked for mate, and short lines are only extended with moves the search settled on.
+- Replies remembered from elsewhere in the search were tied to the turn they were played on, so a quarter to
+  half of them could never be used. They now apply on any later turn.
 
 ## [3.3.3] - 2026-12-28
 
