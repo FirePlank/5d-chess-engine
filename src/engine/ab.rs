@@ -1673,7 +1673,7 @@ impl AlphaBeta {
     /// move: the side whose timeline holds the present (it travelled back) does worse than
     /// scored, the less so the further back it went. By game results against the engine's own
     /// scores, in games where it was also made to travel more often (100 = 75% of the points):
-    /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9. Further back it gets a bonus, see below.
+    /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9. Further back the network has it right.
     fn present_behind(s: &State) -> i32 {
         let (present, c) = s.get_present();
         let (amin, amax) = s.get_active_range();
@@ -1686,10 +1686,7 @@ impl AlphaBeta {
             }
         }
         let own = if c { -holds.signum() } else { holds.signum() };
-        let gap = newest - present;
-        // From 12 turns on, a bonus: the network was trained on game positions with it (by mistake,
-        // from 2026-12-25 on) and scores the side holding the present that much too low.
-        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (192 * gap - BEHIND_COST).clamp(0, 1776))
+        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
