@@ -354,11 +354,12 @@ struct Tried {
 const TRIED_SCAN: usize = 16;
 
 impl Tried {
+    /// The same for the same moves in any order.
     fn key(a: &MoveSeq) -> u64 {
         let mut h = 0x9e3779b97f4a7c15u64;
         for m in a.iter() {
-            h = (h ^ ((m.from.0 as u64) << 32 | m.to.0 as u64)).wrapping_mul(0xbf58476d1ce4e5b9);
-            h ^= h >> 31;
+            let k = (0x9e3779b97f4a7c15 ^ ((m.from.0 as u64) << 32 | m.to.0 as u64)).wrapping_mul(0xbf58476d1ce4e5b9);
+            h = h.wrapping_add(k ^ k >> 31);
         }
         h
     }
@@ -375,7 +376,7 @@ impl Tried {
         if self.list.len() > TRIED_SCAN && !self.keys.contains(&Self::key(a)) {
             return false;
         }
-        self.list.contains(a)
+        self.list.iter().any(|b| same_action(a, b))
     }
 }
 
@@ -4459,7 +4460,7 @@ impl AlphaBeta {
             let counter = self.counter_slot(s, ply).into_iter().flat_map(|i| self.counters[i].iter().flatten()).map(|a| turns_later(a, s.get_present().0)).collect::<Vec<_>>();
             let more = self.cap_killers[ply].iter().chain(counter.iter()).filter(|_| !excl_node);
             for k in self.killers[ply].iter().flatten().chain(more) {
-                if tt_action.as_ref() != Some(k) && !remembered.iter().any(|r| same_moves(r, k)) {
+                if !tt_action.as_ref().is_some_and(|a| same_action(a, k)) && !remembered.iter().any(|r| same_moves(r, k)) {
                     remembered.push(k.clone());
                 }
             }
@@ -4703,7 +4704,7 @@ impl AlphaBeta {
                                 // star action in the rest of the space.)
                                 pre_tried.push(act.clone());
                             }
-                            if tt_action.as_ref() == Some(&act) {
+                            if tt_action.as_ref().is_some_and(|a| same_action(a, &act)) {
                                 // Only reached when the TT action failed validation (searched
                                 // ones are in `pre_tried`): it stays unsearched.
                                 skipped = true;
@@ -4859,7 +4860,7 @@ impl AlphaBeta {
                             // late actions searched in full, 6-10% beat alpha where it is above
                             // alpha, 0.7% at up to 50 cp below, 0.1% further down.
                             if !ic {
-                                r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
+                                r += ((alpha + self.static_eval(s) + Self::branch_cost(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
                             }
                             r = (r >> 10).clamp(0, depth - 2);
                         }
@@ -5164,7 +5165,7 @@ impl AlphaBeta {
         // lower bound: a skipped action may score higher, as for a fail-low (see below).
         let bound = if best <= alpha0 {
             Bound::Upper
-        } else if skipped {
+        } else if skipped || !exhausted {
             Bound::Lower
         } else {
             Bound::Exact
@@ -7361,4 +7362,9 @@ fn turns_later(act: &MoveSeq, turns: i32) -> MoveSeq {
         *m = FullMove { from: m.from.add(by), to: m.to.add(by) };
     }
     out
+}
+
+/// The same action, its moves in any order (promotions to another piece only in the same one).
+fn same_action(a: &MoveSeq, b: &MoveSeq) -> bool {
+    a == b || !a.has_promos() && !b.has_promos() && same_moves(a, b)
 }
