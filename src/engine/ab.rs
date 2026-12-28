@@ -60,8 +60,6 @@ const MAX_PLY: usize = 128;
 /// generating this many times the action cap.
 const WASTED_GEN: usize = 4;
 
-/// The most the evaluation leans towards the side ahead by the last depth's score.
-const LEAN: i32 = -300;
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
@@ -1103,8 +1101,6 @@ pub struct AlphaBeta {
     pv_rows: Vec<Vec<MoveSeq>>,
     pv_lens: Vec<usize>,
     /// Fail highs at each ply since the parent's move loop began (Stockfish's `cutoffCnt`).
-/// What this search adds to white's evaluations (`LEAN`).
-    lean: i32,
     cutoff_cnt: Vec<u32>,
     /// `State::repetition_key` of the game's positions (oldest first) followed by those of the
     /// current search path, for the draw by repetition (`docs/repetition_rule.md`). Empty unless
@@ -1631,7 +1627,6 @@ impl AlphaBeta {
             pv_rows: vec![Vec::new(); MAX_PLY + 2],
             pv_lens: vec![0; MAX_PLY + 2],
             cutoff_cnt: vec![0; MAX_PLY + 3],
-            lean: 0,
             rep: Vec::new(),
         }
     }
@@ -1643,12 +1638,6 @@ impl AlphaBeta {
     }
 
     fn static_eval(&mut self, s: &State) -> i32 {
-        let lean = if s.get_present().1 { -self.lean } else { self.lean };
-        self.known_eval(s) + lean
-    }
-
-    /// The static evaluation without the lean of this search.
-    fn known_eval(&mut self, s: &State) -> i32 {
         let _prof = crate::misc::prof::scope(9);
         let key = s.hash();
         let i = self.known.slot(key);
@@ -6236,7 +6225,6 @@ impl AlphaBeta {
         resumed_depth: i32,
         resume: Option<&SearchResume>,
     ) -> ThreadResult {
-        self.lean = 0;
         let main = self.thread_id == 0;
         let mut work = root.clone();
         work.enable_undo();
@@ -6276,10 +6264,6 @@ impl AlphaBeta {
             let prev_best = best.clone();
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
-            if completed_depth > 0 {
-                let own = LEAN * prev_score.clamp(-MATE, MATE) / (prev_score.clamp(-MATE, MATE).abs() + 2400);
-                self.lean = if root.get_present().1 { -own } else { own };
-            }
             let aspire = depth >= ASP_MIN_DEPTH && completed_depth > 0 && prev_score.abs() < MATE - 1000;
             let mut window = ASP_WINDOW;
             let (mut lo, mut hi) = if aspire { (prev_score - window, prev_score + window) } else { (-INF, INF) };
