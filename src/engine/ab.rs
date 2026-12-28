@@ -564,24 +564,6 @@ struct FinishedDepth {
     effort: f64,
 }
 
-/// A root action's last search that failed low: it is not repeated while it would be to no more
-/// depth and its score stays at or below alpha. (With several boards to play most root actions
-/// are so late that they are reduced to the same few plies in one iteration after the other, and
-/// again at each new aspiration window: a fifth to a third of all nodes, but cheap ones, 2-6% of
-/// the time.)
-struct RootLow {
-    /// The child's depth.
-    depth: i32,
-    /// Its depth unreduced, over the iteration's.
-    ext: i32,
-    /// The child is in check.
-    check: bool,
-    /// An upper bound on the action's score.
-    score: i32,
-    /// Nodes it took (they still count in the best action's share, see `effort`).
-    nodes: u64,
-}
-
 /// Slots of `TtTable::busy`, log2.
 const BUSY_BITS: u32 = 15;
 
@@ -6276,8 +6258,6 @@ impl AlphaBeta {
         let first = (resumed_depth + 1).min(max_depth).max(1);
         // The optional-board root actions were added (see below).
         let mut root_widened = false;
-        // Each root action's last null-window fail low, see `RootLow`.
-        let mut lows: std::collections::HashMap<MoveSeq, RootLow> = Default::default();
         let mut base_depth = first;
         while base_depth <= max_depth {
             let mut depth = base_depth;
@@ -6322,7 +6302,7 @@ impl AlphaBeta {
                     // interior nodes (at many timelines most late root actions are such variants).
                     let mut checks_seen: Vec<&[FullMove]> = Vec::new();
                     let root_checks = self.root_checks.clone();
-                    let (iter_nodes0, mut best_nodes, mut reused_nodes) = (self.nodes, 0u64, 0u64);
+                    let (iter_nodes0, mut best_nodes) = (self.nodes, 0u64);
                     let root_key = work.hash();
                     let mut fresh = roots.len();
                     let mut queue: std::collections::VecDeque<usize> = (0..roots.len()).collect();
@@ -6345,39 +6325,6 @@ impl AlphaBeta {
                             top = top.max(v);
                             continue;
                         }
-                        // Late root actions are reduced, never pruned: by how much for `act`,
-                        // whose child is in `check` (none: not reduced at all).
-                        let mut reduction = |check: Option<bool>| {
-                            // Where the formula alone reaches the whole depth (very late actions
-                            // at many-board roots: index 76+ at depth 2, 235+ at depth 3), the
-                            // child is a quiescence search (re-searched at full depth if it
-                            // beats alpha).
-                            let base = lmr(depth, k) - 1;
-                            let variant = check == Some(true) && root_checks.get(act).is_some_and(|p| {
-                                let seen = checks_seen.contains(&p.as_slice());
-                                if !seen {
-                                    checks_seen.push(p);
-                                }
-                                seen
-                            });
-                            if check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else if variant { base.clamp(0, (depth - 2).max(0)) } else { 0 }
-                        };
-                        let reduced = depth >= 2 && k >= ROOT_LMR_MIN_INDEX;
-                        let mut r = None;
-                        if k > 0 && let Some(low) = lows.get(act) {
-                            let red = reduction(reduced.then_some(low.check));
-                            r = Some(red);
-                            if low.score <= alpha && depth + low.ext - 1 - red <= low.depth {
-                                if scores.len() <= k {
-                                    scores.resize(k + 1, -INF);
-                                }
-                                scores[k] = low.score;
-                                all_proven = false;
-                                top = top.max(low.score);
-                                reused_nodes += low.nodes;
-                                continue;
-                            }
-                        }
                         let act_nodes0 = self.nodes;
                         self.prev_keys[0] = action_key(&work, act);
                         let mark = Self::make(&mut work, act);
@@ -6390,12 +6337,23 @@ impl AlphaBeta {
                         let v = if k == 0 {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
-                            let check = self.in_check(&work);
-                            let child_check = reduced.then_some(check);
-                            let r = r.unwrap_or_else(|| reduction(child_check));
+                            // Late root actions are reduced, never pruned.
+                            let child_check = if depth >= 2 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
+                            // Where the formula alone reaches the whole depth (very late actions
+                            // at many-board roots: index 76+ at depth 2, 235+ at depth 3), the
+                            // child is a quiescence search (re-searched at full depth if it
+                            // beats alpha).
+                            let base = lmr(depth, k) - 1;
+                            let variant = child_check == Some(true) && root_checks.get(act).is_some_and(|p| {
+                                let seen = checks_seen.contains(&p.as_slice());
+                                if !seen {
+                                    checks_seen.push(p);
+                                }
+                                seen
+                            });
+                            let r = if child_check == Some(false) { base.clamp(0, if base >= depth - 1 { depth - 1 } else { depth - 2 }) } else if variant { base.clamp(0, (depth - 2).max(0)) } else { 0 };
                             self.known_check = child_check;
                             let mut v = -self.negamax(&mut work, child_depth - 1 - r, 1, -alpha - 1, -alpha, false);
-                            let full = v > alpha;
                             if !self.aborted && v > alpha && r > 0 {
                                 self.known_check = child_check;
                                 v = -self.negamax(&mut work, child_depth - 1, 1, -alpha - 1, -alpha, false);
@@ -6404,10 +6362,6 @@ impl AlphaBeta {
                                 nw_high = true;
                                 self.known_check = child_check;
                                 v = -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true);
-                            }
-                            if !self.aborted && v <= alpha && v.abs() < MATE - 1000 {
-                                let searched = child_depth - 1 - if full { 0 } else { r };
-                                lows.insert(act.clone(), RootLow { depth: searched, ext: child_depth - depth, check, score: v, nodes: self.nodes - act_nodes0 });
                             }
                             v
                         };
@@ -6448,7 +6402,7 @@ impl AlphaBeta {
                             }
                         }
                     }
-                    effort = best_nodes as f64 / (self.nodes - iter_nodes0 + reused_nodes).max(1) as f64;
+                    effort = best_nodes as f64 / (self.nodes - iter_nodes0).max(1) as f64;
                     tries += 1;
                     if self.aborted || (lo == -INF && hi == INF) {
                         break;
