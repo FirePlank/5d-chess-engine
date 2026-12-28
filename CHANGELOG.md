@@ -12,6 +12,11 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Fixed
+
+- A line shown with an ordinary score could end in checkmate. The last position of a line is now
+  checked for mate, and short lines are only extended with moves the search settled on.
+
 ## [3.3.3] - 2026-12-28
 
 **About 10 Elo better than 3.3.2** (+9.6 ± 6.3, 6,316 games).

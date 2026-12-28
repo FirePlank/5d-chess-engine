@@ -3932,7 +3932,14 @@ impl AlphaBeta {
         // Royal captures are threatened: standing pat is unsound, so search evasions (the
         // static evaluation only matters at the depth limit).
         if in_check && leaf {
-            return self.static_eval(s);
+            let e = self.static_eval(s);
+            // The evaluation knows nothing of a mate: a side that stands on it to escape one, or
+            // a line that ends here, has to have a way out of the check.
+            if e > alpha && beta - alpha > 1 && self.is_mate(s) {
+                self.proven = true;
+                return -(MATE - ply as i32);
+            }
+            return e;
         }
         if !in_check {
             let stand = self.static_eval(s);
@@ -5400,11 +5407,14 @@ impl AlphaBeta {
     }
 
     /// The line to report for `pv`, extended with legal TT actions up to the mate or `depth`
-    /// when short, stopping at a repeated position.
+    /// when short, stopping at a repeated position. Only with what a search settled on: an
+    /// entry that is a mere bound holds an action that was good enough, or one of many that
+    /// failed, and lines went on with blunders up to a mate their score knew nothing of.
     fn report_pv(&self, root: &State, pv: &[MoveSeq], score: i32, depth: i32) -> Vec<MoveSeq> {
         // (A score past MATE is no mate distance: a line of none is asked for, not one of
         // a wrapped-around length, which aborted the engine.)
-        let len = if score.abs() > MATE - 1000 { (MATE - score.abs()).max(0) as usize } else { depth.max(0) as usize };
+        let mate = |v: i32| v.abs() > MATE - 1000;
+        let len = if mate(score) { (MATE - score.abs()).max(0) as usize } else { depth.max(0) as usize };
         let mut line: Vec<MoveSeq> = Vec::with_capacity(len.max(pv.len()));
         let mut s = root.clone();
         s.enable_undo();
@@ -5417,7 +5427,8 @@ impl AlphaBeta {
             line.push(act.clone());
         }
         while line.len() < len {
-            let Some(act) = self.tt.probe(s.hash(), |e| e.action.clone()) else { break };
+            let settled = |e: &TtEntry| mate(e.score) == mate(score) && (mate(score) || e.bound == Bound::Exact);
+            let Some(act) = self.tt.probe(s.hash(), |e| settled(e).then(|| e.action.clone())).flatten() else { break };
             if act.is_empty() || Self::make_legal(&mut s, &act, true).is_none() {
                 break;
             }
@@ -6979,6 +6990,31 @@ mod tests {
         // modes agree only to within a few centipawns.)
         let cp = |l: &str| info_field(l, "cp").parse::<i64>().unwrap();
         assert!((cp(same) - cp(&plain_last)).abs() <= 40, "{}\n{}", same, plain_last);
+    }
+
+    /// A line reported with an ordinary score never ends in checkmate: here two did, their last
+    /// position (a side in check, at quiescence's last ply) being taken at its static value.
+    #[test]
+    fn lines_ending_in_mate_have_a_mate_score() {
+        let s = crate::core::perft::parse_g_line(
+            "G 1 size 8x8 odd fen [r*nbqk*bnr*/p*p*p*p*p*p*p*p*/8/8/8/8/P*P*P*P*P*P*P*P*/R*NBQK*BNR*:0:0:b] \
+             [r*nbqk*bnr*/p*p*p*p*p*p*p*p*/8/8/8/8/P*P*P*P*P*P*P*P*/R*NBQK*BNR*:0:1:w] moves (0T1)g1f3 submit \
+             (0T1)g8f6 submit (0T2)d2d4 submit (0T2)b8a6 submit (0T3)c2c3 submit (0T3)c7c5 submit (0T4)d1b3 submit \
+             (0T4)c5c4 submit (0T5)b3(0T1)f7 submit (1T1)e8f7 submit (1T2)g1h3 submit (1T2)g8f6 submit (1T3)h3g5 submit \
+             (1T3)f7e8 submit (1T4)c2c3 submit (0T5)d8(0T2)a5 submit (-1T3)c2c3 submit",
+        )
+        .unwrap();
+        let mut e = AlphaBeta::new();
+        e.set_option("Hash", &OptionValue::Int(16));
+        e.set_option("MultiPV", &OptionValue::Int(2));
+        let limits = Limits { depth: Some(7), ..Default::default() };
+        let mut out = Vec::new();
+        e.find_best_move(&s, &limits, &AtomicBool::new(false), &mut |m| out.push(m)).expect("an action");
+        for l in out.iter().filter(|l| l.contains(" pv ") && !l.contains("score mate")) {
+            let mut end = s.clone();
+            crate::core::variants::apply_uci_moves(&mut end, l.split(" pv ").nth(1).unwrap()).unwrap();
+            assert!(!e.is_mate(&mut end), "{}", l);
+        }
     }
 
     /// Mate in one by (0T10)Bf1>>(0T4)f7: the bishop travels back from a board ahead of the
