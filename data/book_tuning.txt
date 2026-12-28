@@ -39,6 +39,7 @@
 0ba8df4d8191333c play 1 (0T15)g5e6 ; (0T15)Nxe6+ | was play 10 | weight 10 -> 1 (loss 1285 cp)
 0be2b466dd4d714e know 0 (0T14)h1e1 ; (0T14)Re1 | was play 10 | demoted (re-scout 2026-10-23): loses 153 cp (+-18) against the best move
 0ca1fce5df1e4ad3 know 0 (0T18)h1e1 ; (0T18)Rhe1 | was play 10 | demoted (re-check 2026-12-27): loses 98 cp against (0T18)g2g3
+0cae1bc9b63b806e know 0 (0T2)d2d4 ; (0T2)d4 | was play 10 | demoted (match results 2026-12-28): scores 38% in 525 games
 0d24d6c1a6314ba8 play 1 (0T9)g2g3 ; (0T9)g3 | was play 10 | weight 10 -> 1 (loss 139 cp)
 0ddd75572a22415d play 1 (0T13)e2(0T9)e6 ; (0T13)Q>>xe6+~ (>L1) | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 69 cp)
 0dede1c08b89e752 play 4 (0T1)c2c4 ; (0T1)c4 | was play 10 | weight 10 -> 4 (re-check 2026-12-27, loss 26 cp)
@@ -62,6 +63,7 @@
 1424318ba854950c play 1 (0T13)e2f3 ; (0T13)Qf3 | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 54 cp)
 15a4f395ce77d16e know 0 (0T16)d3h3 ; (0T16)Qh3 | was play 10 | demoted (re-scout 2026-10-23): loses 263 cp (+-100) against the best move
 15a9fe4e5b7caad4 know 0 (0T15)g4h3 ; (0T15)Qh3 | was play 10 | demoted: loses 162 cp (+-18) against the best move
+15c00cde96d4641d know 0 (0T3)c7c6 ; (0T3)c6 | was play 5 | demoted (match results 2026-12-28): scores 39% in 1580 games
 15c687f32ac1a26a play 1 (0T20)c4e5 ; (0T20)Ne5+ | was play 10 | weight 10 -> 1 (loss 61 cp)
 15ce4db914c71654 play 5 (0T14)h1f1 ; (0T14)Rf1 | was play 10 | weight 10 -> 5 (re-check 2026-12-27, loss 20 cp)
 16a90875e195507c know 0 (0T17)d2e4 ; (0T17)Nxe4 | was play 10 | demoted (re-check 2026-12-27): loses 52 cp against (0T17)d2c4
@@ -124,6 +126,7 @@
 2eab7f14beafc96e play 3 (0T18)e4f4 ; (0T18)Qf4 | was play 10 | weight 10 -> 3 (loss 36 cp)
 2f8a02e7370daa4e know 0 (0T13)g4g5 ; (0T13)g5 | was play 3 | demoted: loses 126 cp (+-9) against the best move
 2fac361a24832195 play 5 (0T23)f2f4 ; (0T23)f4 | was play 10 | weight 10 -> 5 (re-check 2026-12-27, loss 20 cp)
+2fb1418722252d26 know 0 (0T4)g7g6 ; (0T4)g6 | was play 10 | demoted (match results 2026-12-28): scores 38% in 1188 games
 307f76e8d7a3c43d play 1 (0T16)e4d6 ; (0T16)Nd6+ | was play 10 | weight 10 -> 1 (loss 57 cp)
 30d509398e5b6c97 know 0 (0T12)g2g3 ; (0T12)g3 | was play 10 | demoted (re-scout 2026-10-23): loses 91 cp (+-11) against the best move
 313d6b427c2e969a know 0 (1T2)f7e8 ; (1T2)Ke8 | was play 10 | demoted (re-check 2026-12-24): loses 288 cp against (1T2)g8f6
@@ -137,6 +140,7 @@
 35c798844479b096 know 0 (0T17)d6b7 ; (0T17)Nxb7 | was play 10 | demoted (re-check 2026-12-27): loses 57 cp against (0T17)d6e4
 3624b6958ec893e9 play 1 (0T13)g4g5 ; (0T13)g5 | was play 10 | weight 10 -> 1 (loss 55 cp)
 37335f2116555da9 know 0 (0T20)c5e4 ; (0T20)Ne4 | was play 10 | demoted (re-scout 2026-10-23): loses 75 cp (+-18) against the best move
+37b60792b52fe934 know 0 (0T4)c8f5 ; (0T4)Bf5 | was play 10 | demoted (match results 2026-12-28): scores 38% in 676 games
 37d995604fb4885a play 1 (0T24)e6e7 ; (0T24)Re7+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 58 cp)
 384668e4bcbe54c0 know 0 (0T18)e1g1 ; (0T18)O-O | was play 10 | demoted: loses 157 cp (+-34) against the best move
 38526ed31cbe93f5 know 0 (0T19)f1e2 ; (0T19)Qe2 | was play 10 | demoted (re-check 2026-12-24): loses 126 cp against (0T19)b1d2
@@ -335,6 +339,7 @@
 844a7ee3498eb46a know 0 (0T2)d1h5 ; (0T2)Qh5 | was play 10 | demoted (re-check 2026-12-27): loses 65 cp against (0T2)f1b5
 8494e14b8fa76bc9 know 0 (0T11)e1d1 ; (0T11)Kd1 | was play 10 | demoted (re-check 2026-12-24): loses 68 cp against (0T11)g2g3
 84bfbd13dfa990be know 0 (0T15)g5e6 ; (0T15)Nxe6+ | was play 10 | demoted (re-scout 2026-10-23): loses 230 cp (+-34) against the best move
+84c734e1bf82971d know 0 (0T4)g5h4 ; (0T4)Bh4 | was play 10 | demoted (match results 2026-12-28): scores 28% in 146 games
 852204017a3550a8 know 0 (0T15)g5e4 ; (0T15)Nge4 | was play 10 | demoted (re-check 2026-12-24): loses 78 cp against (0T15)e1g1
 8583ed88579b70dc play 2 (0T16)f2h4 ; (0T16)Qh4+ | was play 10 | weight 10 -> 2 (re-scout 2026-10-23, loss 47 cp)
 85ce794059ab0b1b know 0 (0T8)d1a4 ; (0T8)Qa4 | was play 10 | demoted: loses 173 cp (+-34) against the best move
@@ -353,6 +358,7 @@
 8b07ce806dbcba89 play 6 (0T15)b1d2 ; (0T15)Nd2 | was play 10 | weight 10 -> 6 (re-check 2026-12-27, loss 17 cp)
 8b581060b0fc3719 know 0 (0T17)f3h4 ; (0T17)Nh4 | was play 10 | demoted (re-check 2026-12-27): loses 41 cp against (0T17)c3c4
 8b7a30bc1b410493 play 1 (0T20)e4g5 ; (0T20)Nxg5 | was play 10 | weight 10 -> 1 (loss 1242 cp)
+8bf9b067d1d4763e know 0 (0T3)b7b6 ; (0T3)b6 | was play 10 | demoted (match results 2026-12-28): scores 31% in 946 games
 8c6a7caa6473b6aa know 0 (0T13)e1d2 ; (0T13)Kd2 | was play 10 | demoted (re-check 2026-12-24): loses 176 cp against (0T13)b1a3
 8c7e1cf65072ddbf play 2 (0T15)d3e2 ; (0T15)Qe2 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 48 cp)
 8cfda4c3cb00e676 know 0 (0T15)e4e2 ; (0T15)Qe2 | was play 10 | demoted: loses 96 cp (+-18) against the best move
@@ -396,11 +402,13 @@
 9aad3afbed088686 know 0 (0T2)g1f3 ; (0T2)Nf3 | was play 10 | demoted (re-check 2026-12-24): loses 90 cp against (0T2)d1f3
 9b2beb55cf122cae know 0 (0T2)g1f3 ; (0T2)Nf3 | was play 10 | demoted on review (re-scout 2026-10-23): loses 90 cp (+-18) against the best move (0T2)d1h5
 9b6fe12cb0f86941 know 0 (0T3)b7b6 ; (0T3)b6 | was play 3 | demoted (re-check 2026-12-27): loses 50 cp against (0T3)d7d6
+9b6fe12cb0f86941 know 0 (0T3)b8c6 ; (0T3)Nc6 | was play 3 | demoted (match results 2026-12-28): scores 38% in 1090 games
 9b6fe12cb0f86941 play 2 (0T3)e7e6 ; (0T3)e6 | was play 3 | weight 3 -> 2 (re-check 2026-12-24, loss 46 cp)
 9b790e0b467d4aa2 know 0 (0T10)g5f7 ; (0T10)Nxf7 | was play 10 | demoted (re-check 2026-12-24): loses 242 cp against (0T10)g5(0T9)g7
 9bdbd02d695734b8 know 0 (0T16)d5e6 ; (0T16)dxe6+ | was play 10 | demoted (re-check 2026-12-27): loses 57 cp against (0T16)e4c5
 9d78fc56e832bfa5 know 0 (0T19)c3b4 ; (0T19)cxb4 | was play 10 | demoted (re-check 2026-12-27): loses 1067 cp against (0T19)g2g4
 9d91d1de63487a66 know 0 (0T5)b1c3 ; (0T5)Nc3 | was play 3 | demoted (re-check 2026-12-27): loses 63 cp against (0T5)g2g3
+9d91d1de63487a66 know 0 (0T5)d2d3 ; (0T5)d3 | was play 5 | demoted (match results 2026-12-28): scores 32% in 118 games
 9d91d1de63487a66 know 0 (0T5)d2d4 ; (0T5)d4 | was play 10 | demoted (re-check 2026-12-27): loses 45 cp against (0T5)g2g3
 9e0ed9a8bfcef19d know 0 (0T11)d3e2 ; (0T11)Qe2 | was play 10 | demoted: loses 168 cp (+-80) against the best move
 9edf4ed7872f715a know 0 (0T14)f1h3 ; (0T14)Qh3 | was play 3 | demoted: loses 100 cp (+-9) against the best move
@@ -471,6 +479,7 @@ b4f7f8dc533967df know 0 (0T22)c2b3 ; (0T22)Kb3 | was play 10 | demoted (re-scout
 b65b6098995b7c52 play 1 (0T17)e2h5 ; (0T17)Qh5 | was play 10 | weight 2 -> 1 (re-scout 2026-10-23, loss 82 cp)
 b6e6f881e16cb5ec know 0 (0T21)f1g1 ; (0T21)Rg1 | was play 10 | demoted (re-check 2026-12-24): loses 252 cp against (0T21)f1f2
 b70c06c0d3d25104 know 0 (1T13)d3a6 ; (1T13)Qa6 | was play 10 | demoted: loses 1779 cp (+-43) against the best move
+b84769023c13289b know 0 (0T3)d1b3 ; (0T3)Qb3 | was play 10 | demoted (match results 2026-12-28): scores 31% in 183 games
 b84769023c13289b play 3 (0T3)e2e3 ; (0T3)e3 | was play 5 | weight 5 -> 3 (re-check 2026-12-27, loss 35 cp)
 b8ac256137d2bde2 know 0 (0T11)g5f7 ; (0T11)Nxf7 | was play 10 | demoted: loses 74 cp (+-18) against the best move
 b9325f86a9b6db46 know 0 (0T16)e4f5 ; (0T16)Qxf5 | was play 10 | demoted (re-check 2026-12-24): loses 155 cp against (0T16)e4e3
@@ -508,6 +517,7 @@ c232397de0ccbfd0 play 5 (0T23)f2f4 ; (0T23)f4 | was play 10 | weight 10 -> 5 (re
 c60609a51a2950e7 know 0 (0T15)d2e4 ; (0T15)Nde4 | was play 10 | demoted: loses 92 cp (+-18) against the best move
 c64af8634815624d know 0 (0T14)d2c4 ; (0T14)Nc4 | was play 10 | demoted: loses 84 cp (+-11) against the best move
 c67222280c669b7f play 3 (0T13)f3e2 ; (0T13)Qe2 | was play 10 | weight 10 -> 3 (loss 37 cp)
+c6f34277135c4603 know 0 (0T3)c1b2 ; (0T3)Bb2 | was play 10 | demoted (match results 2026-12-28): scores 35% in 100 games
 c771fb1978d14e39 know 0 (0T15)f4f5 ; (0T15)f5 | was play 10 | demoted (re-check 2026-12-27): loses 45 cp against (0T15)a1e1
 cab0db70f376726d know 0 (0T13)e1d1 ; (0T13)Kd1 | was play 10 | demoted (re-check 2026-12-24): loses 101 cp against (0T13)b1d2
 cc55a5037760ce36 know 0 (0T10)b1d2 ; (0T10)Nd2 | was play 10 | demoted (re-check 2026-12-27): loses 61 cp against (0T10)d3h3
@@ -547,7 +557,7 @@ d5d8678378f1ca85 know 0 (0T18)e1g1 ; (0T18)O-O | was play 10 | demoted: loses 12
 d62e10eeb7b24f76 play 4 (0T3)b2b3 ; (0T3)b3 | was play 10 | weight 10 -> 4 (re-check 2026-12-27, loss 31 cp)
 d67a9fc67552fe05 know 0 (0T3)f6d5 ; (0T3)Nd5 | was play 10 | demoted (re-check 2026-12-24): loses 98 cp against (0T3)c7c6
 d6df57afce7d4fdb know 0 (0T15)d2e4 ; (0T15)Ne4 | was play 10 | demoted: loses 215 cp (+-11) against the best move
-d702fac39b39740f play 2 (0T2)e7e6 ; (0T2)e6 | was play 10 | weight 10 -> 2 (re-check 2026-12-24, loss 42 cp)
+d702fac39b39740f know 0 (0T2)e7e6 ; (0T2)e6 | was play 10 | demoted (match results 2026-12-28): scores 43% in 1898 games
 d7b4b882017a672e play 6 (0T3)b2b3 ; (0T3)b3 | was play 10 | weight 10 -> 6 (re-check 2026-12-27, loss 18 cp)
 d7e9b382fb349fa8 know 0 (0T13)e4c5 ; (0T13)Nc5 | was play 10 | demoted: loses 175 cp (+-34) against the best move
 d85997e380362ed3 play 3 (0T17)d6b7 ; (0T17)Nxb7 | was play 10 | weight 10 -> 3 (re-check 2026-12-27, loss 32 cp)
@@ -555,6 +565,8 @@ d8a7dcf3ef89e600 know 0 (0T14)d4c5 ; (0T14)dxc5 | was play 10 | demoted (re-chec
 d9754e75bbea619a play 1 (0T17)d6b7 ; (0T17)Nxb7 | was play 10 | weight 10 -> 1 (re-check 2026-12-27, loss 161 cp)
 da479a078bfb161f play 1 (0T24)e6e7 ; (0T24)Re7+ | was play 10 | weight 10 -> 1 (re-scout 2026-10-23, loss 58 cp)
 daad5046d21ac3ec know 0 (0T20)c5e4 ; (0T20)Ne4 | was play 10 | demoted (re-scout 2026-10-23): loses 75 cp (+-18) against the best move
+dab056fe479543c0 know 0 (0T2)c7c5 ; (0T2)c5 | was play 5 | demoted (match results 2026-12-28): scores 42% in 840 games
+dab056fe479543c0 know 0 (0T2)e7e6 ; (0T2)e6 | was play 5 | demoted (match results 2026-12-28): scores 37% in 2130 games
 dbbab9f24a870dac play 1 (0T13)g4g5 ; (0T13)g5 | was play 10 | weight 10 -> 1 (loss 55 cp)
 dbcb4898144ffa6f know 0 (0T2)g1f3 ; (0T2)Nf3 | was play 10 | demoted (re-check 2026-12-24): loses 62 cp against (0T2)d1f3
 dc1a3a0ce867077c know 0 (0T14)g5f6 ; (0T14)gxf6 | was play 10 | demoted (re-check 2026-12-24): loses 189 cp against (0T14)d3d1
