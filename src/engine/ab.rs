@@ -231,10 +231,9 @@ const REP_WATCH: usize = 3;
 /// (100 = 4800).
 const BEHIND_COST: i32 = 2160;
 const BEHIND_TURN: i32 = 270;
-/// `locked`: per point (pawn 1, knight and bishop 3, rook 5, queen 9) from `LOCK_MIN` to
-/// `LOCK_MAX` on the locking side's weakest timeline (100 = 4800).
-const LOCK_POINT: i32 = 270;
-const LOCK_MIN: i32 = 6;
+/// `locked`: per point (pawn 1, knight and bishop 3, rook 5, queen 9) on the locking side's
+/// weakest timeline, up to `LOCK_MAX` points (100 = 4800).
+const LOCK_POINT: i32 = 130;
 const LOCK_MAX: i32 = 25;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
@@ -1702,7 +1701,7 @@ impl AlphaBeta {
     /// kings out of play (exiled kings), and has done far better than scored, before that as
     /// well as after: 17% said, 32% won where it first came up in 8,384 games. The gap grows
     /// with what that side has left on its weakest timeline, as it loses once it can't move on
-    /// one: about 300 a point above 6, nothing below (2026-12-28).
+    /// one: about 220 a point (2026-12-28).
     fn locked(s: &State) -> i32 {
         let (amin, amax) = s.get_active_range();
         let (lo, hi) = s.get_lines_range();
@@ -1721,7 +1720,7 @@ impl AlphaBeta {
             let n = |x: Bitboard| (x & b.friendly(black)).count_ones() as i32;
             n(b.pawn()) + 3 * n(b.knight() | b.bishop()) + 5 * n(b.rook()) + 9 * n(b.queen())
         };
-        let v = LOCK_POINT * (points(amin).min(points(amax)).clamp(LOCK_MIN, LOCK_MAX) - LOCK_MIN);
+        let v = LOCK_POINT * points(amin).min(points(amax)).min(LOCK_MAX);
         if black == s.get_present().1 { v } else { -v }
     }
 
