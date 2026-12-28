@@ -1684,16 +1684,16 @@ impl AlphaBeta {
     fn present_behind(s: &State) -> i32 {
         let (present, c) = s.get_present();
         let (amin, amax) = s.get_active_range();
-        let (mut newest, mut holds) = (2 * present + c as i32, 0);
+        let (mut newest, mut holds) = (present, 0);
         for l in amin..=amax {
             let end = s.get_timeline_end(l);
-            newest = newest.max(2 * end.0 + end.1 as i32);
+            newest = newest.max(end.0);
             if end == (present, c) {
                 holds += l.signum();
             }
         }
         let own = if c { -holds.signum() } else { holds.signum() };
-        let gap = (newest - 2 * present - c as i32) / 2;
+        let gap = newest - present;
         own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (100 * gap - 1100).clamp(0, 2400))
     }
 
