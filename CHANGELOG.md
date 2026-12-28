@@ -12,6 +12,13 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- A side that can't branch, because its next branch would activate a timeline where it has to move in
+  check, is no longer credited with an advantage it can't use. The other side is scored up to 0.68
+  higher, more the more pieces it has left on its weakest timeline. This is what the strategy of moving
+  all kings to inactive timelines relies on.
+
 ## [3.3.2] - 2026-12-28
 
 **About 9 Elo better than 3.3.1** (+9.2 ± 6.8, 6,420 games).
