@@ -1687,9 +1687,7 @@ impl AlphaBeta {
             }
         }
         let own = if c { -holds.signum() } else { holds.signum() };
-        let gap = newest - present;
-        // (the network was trained as if this bonus were added from 12 turns on)
-        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (192 * gap - BEHIND_COST).clamp(0, 1776))
+        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
