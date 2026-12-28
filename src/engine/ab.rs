@@ -4421,12 +4421,9 @@ impl AlphaBeta {
                         let sb = sc - SING_MARGIN * depth;
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
-                        let own_cuts = self.cutoff_cnt[ply];
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
                         let v = self.negamax_here(s, (depth - 1) * 2 / 5, ply, sb - 1, sb, false);
                         (self.excluded, self.excl_key) = outer;
-                        // (Its cutoffs, and those below it, are no answers to the actions searched here.)
-                        (self.cutoff_cnt[ply], self.cutoff_cnt[ply + 1]) = (own_cuts, 0);
                         if self.aborted {
                             return 0;
                         }
