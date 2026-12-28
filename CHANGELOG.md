@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- New network, trained on corrected data and on the newest games.
+
 ### Fixed
 
 - A line shown with an ordinary score could end in checkmate. The last position of a line is now
