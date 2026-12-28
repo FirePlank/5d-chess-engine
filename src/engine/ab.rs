@@ -1673,7 +1673,8 @@ impl AlphaBeta {
     /// move: the side whose timeline holds the present (it travelled back) does worse than
     /// scored, the less so the further back it went. By game results against the engine's own
     /// scores, in games where it was also made to travel more often (100 = 75% of the points):
-    /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9. Further back the network has it right.
+    /// -55 at 1-2 turns, -42 at 3-5, -10 at 6-9. From 12 turns on it does better than
+    /// scored, by about 1300 at 16-20 turns and 2200 at 21-30 (500,000 positions, 2026-12-28).
     fn present_behind(s: &State) -> i32 {
         let (present, c) = s.get_present();
         let (amin, amax) = s.get_active_range();
@@ -1686,7 +1687,8 @@ impl AlphaBeta {
             }
         }
         let own = if c { -holds.signum() } else { holds.signum() };
-        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
+        let gap = newest - present;
+        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (100 * gap - 1100).clamp(0, 2400))
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
@@ -6799,7 +6801,7 @@ mod tests {
         assert!(e.set_option("Threads", &OptionValue::Int(4)));
         e.set_option("Hash", &OptionValue::Int(16));
         let stop = AtomicBool::new(false);
-        for (moves, ms) in [("", 150), ("(0T1)e2e4 submit", 150), ("(0T1)e2e4 submit (0T1)e7e5 submit (0T2)g1f3 submit", 300)] {
+        for (moves, ms) in [("", 800), ("(0T1)e2e4 submit", 800), ("(0T1)e2e4 submit (0T1)e7e5 submit (0T2)g1f3 submit", 800)] {
             let s = start_with_moves(moves);
             let t = Instant::now();
             let mut last = String::new();

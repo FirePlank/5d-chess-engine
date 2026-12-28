@@ -17,6 +17,8 @@ The bold line under a release is one direct match against the release before it,
 - New evaluation network. Earlier ones had learned from positions scored wrongly when the present is
   12 or more turns behind; this one learned from corrected positions and 3.5 million newer ones. The
   correction alone gained +8.8 ± 6.4, the network on top of it +10.0 ± 6.9.
+- The side whose travel holds the present 12 or more turns back is scored up to 0.50 higher, as game
+  results say (+6.7 ± 6.4).
 
 ## [3.3.1] - 2026-12-28
 
