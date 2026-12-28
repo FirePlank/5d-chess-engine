@@ -1688,12 +1688,7 @@ impl AlphaBeta {
         }
         let own = if c { -holds.signum() } else { holds.signum() };
         let gap = newest - present;
-        // Extra timelines opened are worth more than the network says, by results.
-        let ((lo, hi), (l0, h0)) = (s.get_lines_range(), s.get_initial_lines_range());
-        let more = (hi - h0) - (l0 - lo);
-        let more = if c { -more } else { more };
-        let opened = more.signum() * [0, 0, 1000, 3000][more.abs().min(3) as usize];
-        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (100 * gap - 1100).clamp(0, 2400)) + opened
+        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (100 * gap - 1100).clamp(0, 2400))
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
