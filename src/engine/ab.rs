@@ -1686,10 +1686,7 @@ impl AlphaBeta {
             }
         }
         let own = if c { -holds.signum() } else { holds.signum() };
-        let gap = newest - present;
-        // From 12 turns on, a bonus: the network was trained on game positions with it (by mistake,
-        // from 2026-12-25 on) and scores the side holding the present that much too low.
-        own * ((BEHIND_TURN * gap - BEHIND_COST).min(0) + (192 * gap - BEHIND_COST).clamp(0, 1776))
+        own * (BEHIND_TURN * (newest - present) - BEHIND_COST).min(0)
     }
 
     /// What the action that led to `s` cost its side when it opened an active timeline that holds
