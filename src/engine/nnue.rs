@@ -44,12 +44,13 @@ const MOBILITY: [u8; 28] = [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7
 pub const NS: usize = 6 * 2 * 18 * 64;
 /// Check features, stored after those: every square a queen, bishop, knight or rook can go to and
 /// check an enemy royal from, on its own board, as (kind, own/enemy, safe from capture, square).
+/// Each has two rows, `NC` apart, which are both added: their weights are the largest.
 pub const NC: usize = 4 * 2 * 2 * 64;
 /// Special features, stored after those: what a piece is besides its kind above, as (brawn,
 /// princess, royal queen, common king, then unmoved king, rook, pawn; own/enemy, square).
 pub const NU: usize = 7 * 2 * 64;
 /// All rows of the attack table.
-const NROWS: usize = NA + NM + NS + NC + NU;
+const NROWS: usize = NA + NM + NS + 2 * NC + NU;
 /// Board roles, the order of the pooled sums: the side to move's boards on the present (it
 /// must play them), its other playable boards, the opponent's latest boards, inactive lines;
 /// then the active lines' past boards, one or two half-turns back and three or four (where
@@ -84,6 +85,9 @@ pub const NX: usize = 3 * 2 * 3;
 const INPUTS: usize = ROLES * EMB + ROLES + ND + 2 * NX;
 /// Activation of 1.0, and the weight scale after the first layer (a shift of `SHIFT`).
 pub const ONE: i32 = 127;
+/// The accumulator counts in steps of 1 / (`ONE` << `FINE`). Its biases hold half a step of `ONE`
+/// more, so that the shift down rounds.
+const FINE: u32 = 2;
 pub const SHIFT: u32 = 6;
 /// The same for the head's hidden layer, whose inputs reach past `ONE` (pooled sums and counts),
 /// so that a coarse weight's rounding would show in the score.
@@ -475,7 +479,7 @@ impl Attacks {
                 let enemy = (self.white >> sq & 1 == 0) as usize;
                 let at = [sq, (sq & 7) + 8 * (h - 1 - (sq >> 3))];
                 for v in 0..2 {
-                    let f = NA + NM + NS + NC + (k * 2 + (enemy ^ v)) * 64 + at[v] as usize;
+                    let f = NA + NM + NS + 2 * NC + (k * 2 + (enemy ^ v)) * 64 + at[v] as usize;
                     m.fetch(f);
                     out.f[v][out.n] = f as u16;
                 }
@@ -493,9 +497,11 @@ impl Attacks {
                 for v in 0..2 {
                     let f = NA + NM + NS + (i ^ v * 2) * 64 + at[v] as usize;
                     m.fetch(f);
+                    m.fetch(f + NC);
                     out.f[v][out.n] = f as u16;
+                    out.f[v][out.n + 1] = (f + NC) as u16;
                 }
-                out.n += 1;
+                out.n += 2;
             }
         }
     }
@@ -790,18 +796,18 @@ fn cross_checks(lines: &[Line], stm: bool) -> [i32; NX] {
 }
 
 /// The features of `Attacks` by view: a board has at most 64 attackers with 8 targets each, and
-/// each piece one mobility and one safety feature; the checks (at most 8 * 64) and the special
-/// features are far fewer.
+/// each piece one mobility and one safety feature; the checks (at most 8 * 64, two
+/// rows each) and the special features are far fewer.
 struct Rows {
     n: usize,
-    f: [[u16; 1152]; 2],
+    f: [[u16; 1664]; 2],
 }
 
 impl Rows {
-    const NONE: Rows = Rows { n: 0, f: [[0; 1152]; 2] };
+    const NONE: Rows = Rows { n: 0, f: [[0; 1664]; 2] };
 }
 
-const MAGIC: &[u8; 8] = b"KNNUE017";
+const MAGIC: &[u8; 8] = b"KNNUE018";
 /// The file's header after `MAGIC` (as u32), which has to match.
 const LAYOUT: [usize; 11] = [NROWS, ACC, EMB, ROLES, ND, HIDDEN, NR, 0, 1, BUCKETS, NL];
 const HEADER: usize = 8 + 4 * LAYOUT.len();
@@ -921,7 +927,7 @@ fn shr_round(x: i64, bits: u32) -> i64 {
 impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
         if bytes.len() < HEADER || bytes[..8] != *MAGIC {
-            return Err("not a kairos NNUE file (KNNUE017)".into());
+            return Err("not a kairos NNUE file (KNNUE018)".into());
         }
         let have: Vec<usize> = bytes[8..HEADER].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize).collect();
         if have != LAYOUT {
@@ -989,8 +995,8 @@ impl Model {
             lo + ((x >> 33) % (hi - lo + 1) as u64) as i32
         };
         Model {
-            ft_b: (0..ACC).map(|_| r(-40, 80) as i16).collect(),
-            att_w: (0..NROWS * ACC).map(|_| r(-9, 9) as i8).collect(),
+            ft_b: (0..ACC).map(|_| r(-160, 320) as i16).collect(),
+            att_w: (0..NROWS * ACC).map(|_| r(-36, 36) as i8).collect(),
             l2_w: (0..2 * ACC * EMB).map(|_| r(-40, 40) as i8).collect(),
             l2_b: (0..EMB).map(|_| r(-2000, 4000)).collect(),
             link_w: (0..NL * EMB * EMB).map(|_| r(-12, 12) as i8).collect(),
@@ -1202,11 +1208,12 @@ impl Model {
     fn embed(&self, acc: &[i16], stm: bool, out: &mut [i16]) {
         let (own, other) = if stm { (&acc[ACC..2 * ACC], &acc[..ACC]) } else { (&acc[..ACC], &acc[ACC..2 * ACC]) };
         let mut a = [0u8; 2 * ACC];
+        let act = |v: i16| (v.clamp(0, (((ONE + 1) << FINE) - 1) as i16) >> FINE) as u8;
         for (x, &v) in a[..ACC].iter_mut().zip(own) {
-            *x = v.clamp(0, ONE as i16) as u8;
+            *x = act(v);
         }
         for (x, &v) in a[ACC..].iter_mut().zip(other) {
-            *x = v.clamp(0, ONE as i16) as u8;
+            *x = act(v);
         }
         let mut sum = [0i32; EMB];
         sum.copy_from_slice(&self.l2_b);
