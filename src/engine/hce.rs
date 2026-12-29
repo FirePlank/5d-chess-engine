@@ -781,6 +781,57 @@ pub struct TermCache {
     /// Each slot's standard-chess terms, once asked for (`chess`).
     chess: Vec<Option<BoardChess>>,
     past: Vec<(u64, [i32; 2])>,
+    /// Material and mobility by board key.
+    light: Vec<(u64, LightTerms)>,
+}
+
+/// What `sides_light` reads off a board, for [white, black]: material (as `si::MAT_A`), then on
+/// active timelines mobility, piece placement (`si::CENT` to `si::KING_CENT`) and `LIGHT_EXTRA`.
+type LightTerms = [[u8; LIGHT]; 2];
+const LIGHT: usize = 10 + 5 + 8 + LIGHT_EXTRA.len();
+const LIGHT_EXTRA: [usize; 6] = [ex::PASSED, ex::DOUBLED, ex::ISOLATED, ex::UNDEVELOPED, ex::KINGLESS, ex::KL_SWARM];
+
+/// As `board_sides` and `board_extra` count them.
+fn light_terms(b: &Board, w: i32, h: i32) -> LightTerms {
+    let colors = [b.white() & !b.black(), b.black() & !b.white()];
+    let kinds = [b.pawn(), b.brawn(), b.knight(), b.bishop(), b.rook(), b.queen(), b.princess(), b.unicorn(), b.dragon(), b.common_king()];
+    let groups = [b.knight(), b.bishop(), b.rook(), b.queen() | b.princess(), b.unicorn() | b.dragon() | b.common_king()];
+    let inner = inner(w, h);
+    let sides = |x: Bitboard| shift_west(x) | shift_east(x);
+    let mut t = [[0u8; LIGHT]; 2];
+    for c in 0..2 {
+        let (me, them) = (colors[c], colors[1 - c]);
+        let count = |x: Bitboard| x.count_ones() as i32;
+        let small = |x: i32| x.min(255) as u8;
+        let f = &mut t[c];
+        for k in 0..10 {
+            f[k] = small(count(kinds[k] & me));
+        }
+        let mob = side_attacks(b, c == 1).mob;
+        for k in 0..5 {
+            f[10 + k] = small(mob[k]);
+        }
+        for (g, bb) in groups.iter().enumerate() {
+            f[15 + g] = small(centrality(bb & me, &inner));
+        }
+        let (own_p, their_p) = (b.lpawn() & me, b.lpawn() & them);
+        let past = |k: i32| count(own_p & if c == 1 { !0 >> (64 - 8 * (h - k)) } else { !0 << (8 * k) });
+        f[20] = small((2..h).map(past).sum());
+        f[21] = small(past(h - 3));
+        f[22] = small(centrality(b.royal() & me, &inner));
+        let front = ahead_of(their_p, c == 0);
+        f[23] = small(count(own_p & !(front | sides(front))));
+        f[24] = small(count(own_p & ahead_of(own_p, c == 0)));
+        let files = own_p | ahead_of(own_p, false) | ahead_of(own_p, true);
+        f[25] = small(count(own_p & !sides(files)));
+        let back = if c == 0 { 0xff } else { 0xffu64 << (8 * (h - 1)) };
+        f[26] = small(count((b.knight() | b.bishop()) & me & back));
+        if b.royal() & me == 0 {
+            f[27] = 1;
+            f[28] = small(count(them & !b.lpawn() & !b.royal()));
+        }
+    }
+    t
 }
 
 impl Default for TermCache {
@@ -791,6 +842,7 @@ impl Default for TermCache {
             slots: vec![BoardTerms::ZERO; 1 << 12],
             chess: vec![None; 1 << 12],
             past: vec![(0, [0; 2]); 1 << 14],
+            light: vec![(0, [[0; LIGHT]; 2]); 1 << 12],
         }
     }
 }
@@ -802,12 +854,18 @@ impl TermCache {
         (key.wrapping_mul(0x9e3779b97f4a7c15) >> 52) as usize & (self.slots.len() - 1)
     }
 
+    /// Empties the cache for boards of another size.
+    fn resize(&mut self, w: i32, h: i32) {
+        self.size = (w, h);
+        self.keys.fill(0);
+        self.light.fill((0, [[0; LIGHT]; 2]));
+    }
+
     /// The slot holding board `b`'s terms, computed into it if it held something else.
     #[inline]
     fn fill(&mut self, b: &Board, key: u64, w: i32, h: i32) -> usize {
         if self.size != (w, h) {
-            self.size = (w, h);
-            self.keys.fill(0);
+            self.resize(w, h);
         }
         let i = self.slot(key);
         if self.keys[i] != key | 1 {
@@ -844,6 +902,70 @@ impl TermSource for TermCache {
 
 pub fn sides(s: &State) -> Sides {
     sides_with(s, &mut Direct(BoardTerms::ZERO), true)
+}
+
+/// The counts of `s` the network reads (`nnue::dense`), the rest zero: material, mobility, piece
+/// placement, pawns, timelines, travel slots, boards to play, exiled royals. The others (king
+/// shelter, weak squares, dangers through time) took a tenth of the time.
+pub fn sides_light(s: &State, cache: &mut TermCache) -> Sides {
+    let mut sd = Sides { side: [[0; si::COUNT]; 2], heavy: 0, active: 0, inactive: 0, mandatory: 0, extra: [[0; ex::COUNT]; 2], chess: [[0; chess::NG]; 2], chess_on: false };
+    let ((lo, hi), (amin, amax), present) = (s.get_lines_range(), s.get_active_range(), s.get_present());
+    let (l0, l1) = s.get_initial_lines_range();
+    let (w, h) = s.get_board_size();
+    if cache.size != (w, h) {
+        cache.resize(w, h);
+    }
+    // Royals by colour: on active timelines' latest boards, on any.
+    let (mut on, mut any) = ([0u64; 2], [0u64; 2]);
+    for l in lo..=hi {
+        let (t, c) = s.get_timeline_end(l);
+        let b = s.board(l, t, c);
+        let royals = [b.royal() & b.white(), b.royal() & b.black()];
+        any = [any[0] | royals[0], any[1] | royals[1]];
+        let key = s.multiverse().key_of(l, t, c);
+        let e = &mut cache.light[(key.wrapping_mul(0x9e3779b97f4a7c15) >> 52) as usize];
+        if e.0 != key || key == 0 {
+            *e = (key, light_terms(b, w, h));
+        }
+        let active = (amin..=amax).contains(&l);
+        for d in 0..2 {
+            let m = if active { si::MAT_A } else { si::MAT_I };
+            for k in 0..10 {
+                sd.side[d][m + k] += e.1[d][k] as i32;
+            }
+            if active {
+                for k in 0..5 {
+                    sd.side[d][si::MOB + k] += e.1[d][10 + k] as i32;
+                }
+                for k in 0..8 {
+                    sd.side[d][si::CENT + k] += e.1[d][15 + k] as i32;
+                }
+                for (k, x) in LIGHT_EXTRA.iter().enumerate() {
+                    sd.extra[d][*x] += e.1[d][23 + k] as i32;
+                }
+            }
+        }
+        if active {
+            on = [on[0] | royals[0], on[1] | royals[1]];
+            sd.active += 1;
+            sd.heavy += (b.queen() | b.bishop() | b.princess()).count_ones() as i32;
+            sd.mandatory += ((t, c) == present) as i32;
+            sd.extra[c as usize][ex::TO_MOVE] += 1;
+        } else {
+            sd.inactive += 1;
+            if l > l1 {
+                sd.extra[0][ex::TL_LOST] += 1;
+            } else if l < l0 {
+                sd.extra[1][ex::TL_LOST] += 1;
+            }
+        }
+    }
+    let made = (hi - l1) - (l0 - lo);
+    for c in 0..2 {
+        sd.side[c][si::SLOTS] = (1 + if c == 0 { -made } else { made }).clamp(0, 4);
+        sd.side[c][si::EXILED] = (any[c] != 0 && on[c] == 0) as i32;
+    }
+    sd
 }
 
 /// The counts of `s`; the standard-chess terms (only the handcrafted score reads them) if `chess`.
@@ -1661,6 +1783,40 @@ pub fn score(f: &Features, w: &Weights, black_to_move: bool) -> i32 {
 pub fn score_chess(f: &Features, w: &Weights, black_to_move: bool) -> i32 {
     let white = chess_linear(f, w).round() as i32;
     if black_to_move { -white } else { white }
+}
+
+#[cfg(test)]
+mod light_tests {
+    use super::*;
+
+    /// `sides_light`'s counts are those of `sides`, on up to 15 timelines, with kingless boards and
+    /// a cache used before; the rest are zero.
+    #[test]
+    fn sides_light_matches_sides() {
+        let mut cache = TermCache::default();
+        let lines = include_str!("../../data/bench_timeline.g").lines().chain(include_str!("../../data/bench.g").lines());
+        let mut checked = 0;
+        for line in lines.filter(|l| l.starts_with("G ")) {
+            let Ok(s) = crate::core::perft::parse_g_line(line) else { continue };
+            let full = sides(&s);
+            for _ in 0..2 {
+                let light = sides_light(&s, &mut cache);
+                assert_eq!((light.heavy, light.active, light.inactive, light.mandatory), (full.heavy, full.active, full.inactive, full.mandatory), "{}", line);
+                for c in 0..2 {
+                    for i in 0..si::COUNT {
+                        let read = i < si::K_HOLES || (si::MOB..si::HANGING).contains(&i) || i == si::EXILED;
+                        assert_eq!(light.side[c][i], if read { full.side[c][i] } else { 0 }, "side {} {}: {}", c, i, line);
+                    }
+                    for i in 0..ex::COUNT {
+                        let read = LIGHT_EXTRA.contains(&i) || i == ex::TL_LOST || i == ex::TO_MOVE;
+                        assert_eq!(light.extra[c][i], if read { full.extra[c][i] } else { 0 }, "extra {} {}: {}", c, i, line);
+                    }
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked > 20);
+    }
 }
 
 #[cfg(test)]
