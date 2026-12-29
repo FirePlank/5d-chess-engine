@@ -1,10 +1,10 @@
 {
-  "name": "bug3_four_time",
-  "old": "e1aab572fba3055aa2336c0ed318c03c6048b75b",
-  "pairs": 6000,
+  "name": "vpnet",
+  "old": "bc32ea263ff43448522548fa18b8ff048f202c97",
+  "pairs": 12000,
   "shards": 38,
   "movetime": 300,
-  "variants": "teams",
+  "variants": "atomic,duck,hex",
   "max_seconds": 780,
   "seed_base": 0,
   "vopen": 2
