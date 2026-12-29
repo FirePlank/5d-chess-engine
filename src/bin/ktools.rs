@@ -5474,7 +5474,7 @@ mod sampler {
 /// positions quiescence evaluated in searches from game positions, each labelled by its own search.
 /// The records' game number is the root's. Mates are labelled +-20000. `.xc`: the cross checks.
 fn leafgen(args: &[String], out: &mut impl Write) {
-    use kairos::engine::ab::{AlphaBeta, LEAVES};
+    use kairos::engine::ab::{AlphaBeta, LEAVES, TREE};
     use kairos::engine::{hce, nnue, Limits, OptionValue};
     let v = |i: usize| args[i].parse::<usize>().unwrap();
     let (n, leaves, nodes, lab) = (v(1), v(2), v(3), v(4));
@@ -5491,9 +5491,12 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     let active = |s: &State| { let (a, z) = s.get_active_range(); z - a + 1 };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
-    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("xc"), open("lnk")));
+    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("xc"), open("lnk"), open("bnd")));
     let cap: f64 = std::env::var("LEAF_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::MAX);
     let t0 = Instant::now();
+    // LEAF_TREE=n: also up to n quiet positions each labelling search scored itself, with their
+    // bounds in <prefix>.bnd (0 own search or exact, 1 at least, 2 at most; plus 4 x depth).
+    let tree: usize = std::env::var("LEAF_TREE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
     // A minute past the time limit whatever is written is kept and the rest given up (one search
     // of a huge position can go on for hours).
@@ -5503,7 +5506,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
         if t0.elapsed().as_secs_f64() > cap + 60.0 {
             let mut o = sink.lock().unwrap();
             let o = &mut *o;
-            for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7] { w.flush().unwrap(); }
+            for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7, &mut o.8] { w.flush().unwrap(); }
             eprintln!("{} records -> {}.* (gave up on stuck searches)", o.5[0], args[0]);
             std::process::exit(0);
         }
@@ -5545,17 +5548,33 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let lone = a == z && s.get_board_size() == (8, 8);
                     let lv = if lone { &vals1 } else { &vals };
                     let g: i32 = (a..=z).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, h, lv)).sum();
-                    let add = match z - a + 1 { _ if lone => g * 5 / 4, 2 => g * 2, 3 | 4 => g * 3 / 2, _ => g * 5 / 4 } + AlphaBeta::present_behind(&s);
+                    let add = match z - a + 1 { _ if lone => g * 5 / 4, 2 => g * 2, 3 | 4 => g * 3 / 2, _ => g * 5 / 4 };
                     kept += 1;
-                    if e.find_best_move(&s, &Limits { nodes: Some(lab as u64), ..Default::default() }, &stop, &mut |_| {}).is_none() { continue; }
-                    let score = e.last_score().clamp(-20000, 20000) as f32;
+                    TREE.with_borrow_mut(|t| { *t = Default::default(); t.cap = tree * 4; t.rng = z as u64 ^ s.hash() | 1; });
+                    let found = e.find_best_move(&s, &Limits { nodes: Some(lab as u64), ..Default::default() }, &stop, &mut |_| {}).is_some();
+                    let inner = TREE.with_borrow_mut(|t| { t.cap = 0; t.keys.clear(); std::mem::take(&mut t.got) });
+                    if !found { continue; }
+                    let mut rows = vec![(s, 0u8, e.last_score(), add)];
+                    for (s, d, b, v) in inner {
+                        if rows.len() > tree { break; }
+                        let p = s.get_present();
+                        let (x, y) = s.get_active_range();
+                        if (x..=y).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, s.get_board_size().1, &vals)).sum::<i32>() > 0 { continue; }
+                        let Some(nn) = e.eval_parts(&s).1 else { continue };
+                        let add = e.eval_of(&s) - nn;
+                        rows.push((s, b + 4 * d.min(31) as u8, v, add));
+                    }
+                    for (s, bnd, score, add) in rows {
+                    let p = s.get_present();
+                    let score = score.clamp(-20000, 20000) as f32;
                     let sd = hce::sides(&s);
                     let dense = nnue::dense(&sd, &s);
                     let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
                     let boards: Vec<(u8, u8, Vec<u16>)> = nnue::boards(&s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, nnue::linked(&s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec()) }).collect();
                     let cross = nnue::embedded().expect("net").cross_of(&s, &sd, &mut cache);
                     let mut rf = Vec::new(); nnue::relation_features(&s, &mut rf); let mut o = sink.lock().unwrap();
-                    let (rec, idx, brd, ftr, rel, c, xc, lnk) = &mut *o;
+                    let (rec, idx, brd, ftr, rel, c, xc, lnk, bn) = &mut *o;
+                    bn.write_all(&[bnd]).unwrap();
                     for x in &cross { xc.write_all(&(*x as i16).to_le_bytes()).unwrap(); }
                     for x in [score, f32::NAN, if quiet { k as f32 } else { -1.0 - k as f32 }, if quiet { kept as f32 } else { add as f32 }] { rec.write_all(&x.to_le_bytes()).unwrap(); }
                     for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
@@ -5572,12 +5591,13 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                         c[1] += 1;
                     }
                     c[0] += 1;
+                    }
                 }
             }
             working.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }).unwrap();
     } });
     let mut o = sink.into_inner().unwrap();
-    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7] { w.flush().unwrap(); }
+    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7, &mut o.8] { w.flush().unwrap(); }
     writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
 }

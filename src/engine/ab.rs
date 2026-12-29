@@ -963,6 +963,12 @@ impl KnownCache {
 /// Reservoir of positions quiescence evaluated: (position, beta, stand, resolved).
 #[derive(Default)]
 pub struct Leaves { pub cap: usize, pub seen: u64, pub rng: u64, pub got: Vec<(State, i32, i32, i32)> }
+/// Reservoir of the positions a search scored at `TREE_DEPTH` plies or more, not in check:
+/// (position, depth, bound: 0 exact, 1 at least, 2 at most, score).
+#[derive(Default)]
+pub struct Tree { pub cap: usize, pub seen: u64, pub rng: u64, pub keys: std::collections::HashSet<u64>, pub got: Vec<(State, i32, u8, i32)> }
+thread_local! { pub static TREE: std::cell::RefCell<Tree> = Default::default(); }
+pub const TREE_DEPTH: i32 = 4;
 thread_local! { pub static LEAVES: std::cell::RefCell<Leaves> = Default::default(); }
 
 pub struct AlphaBeta {
@@ -4297,6 +4303,16 @@ impl AlphaBeta {
         let saved = self.hist_chk;
         let v = self.negamax_inner(s, depth, ply, alpha, beta, pv);
         self.hist_chk = saved;
+        if depth >= TREE_DEPTH && !self.aborted && self.excluded.is_none() && self.null_child != ply && v.abs() < MATE - 1000 && TREE.with_borrow(|t| t.cap > 0) && !self.in_check(s) && Self::movable_material(s) {
+            let key = s.hash();
+            TREE.with_borrow_mut(|t| if t.keys.insert(key) {
+                t.seen += 1;
+                t.rng ^= t.rng << 13; t.rng ^= t.rng >> 7; t.rng ^= t.rng << 17;
+                let row = (s.clone(), depth, if v >= beta { 1 } else if v <= alpha { 2 } else { 0 }, v);
+                if t.got.len() < t.cap { t.got.push(row); }
+                else { let k = ((t.rng >> 8) % t.seen) as usize; if k < t.cap { t.got[k] = row; } }
+            });
+        }
         v
     }
 
