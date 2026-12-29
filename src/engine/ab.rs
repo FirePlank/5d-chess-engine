@@ -242,11 +242,6 @@ const LOCK_MAX: i32 = 25;
 /// `branch_cost`), and how much less per turn it goes back.
 const BRANCH_COST: i32 = 2000;
 const BRANCH_TURN: i32 = 260;
-/// What moving a piece to another timeline's latest board gains the side that is behind: a third
-/// of its deficit, at most this. Such moves, tried from positions of games where the search had
-/// chosen another, won 12% where it said 6%, 27% for 16%, 45% for 37%; from ahead they won what it
-/// said, and other moves from behind slightly less (13,634 games).
-const HOP_RELIEF: i32 = 2400;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
@@ -4275,20 +4270,9 @@ impl AlphaBeta {
             self.known_check = kc;
         }
         let cost = Self::branch_cost(s);
-        // (`s` is seen by the opponent of the side that moved: behind means a positive score.)
-        let hop = s.hopped() && self.null_child != ply;
-        let shift = |b: i32| {
-            if b.abs() >= MATE - 1000 {
-                return b;
-            }
-            let b = b - cost;
-            if hop && b > 0 { (b + b / 2).min(b + HOP_RELIEF) } else { b }
-        };
+        let shift = |b: i32| if b.abs() < MATE - 1000 { b - cost } else { b };
         let mut v = self.negamax_here(s, depth, ply, shift(alpha), shift(beta), pv);
         if v.abs() < MATE - 1000 {
-            if hop && v > 0 {
-                v -= (v / 3).min(HOP_RELIEF);
-            }
             v += cost;
         }
         if watch {
