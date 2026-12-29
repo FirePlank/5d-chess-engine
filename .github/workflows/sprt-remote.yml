@@ -230,6 +230,9 @@ jobs:
           # Time odds (teacher games): new plays on its own clock, base on tc's.
           tc_new="${{ needs.setup.outputs.tc_new }}"
           book="${{ needs.setup.outputs.book }}"
+          if [ "${{ needs.setup.outputs.selfplay }}" != true ] && ! [ -s "$book" ]; then
+            echo "::error::no opening book ('$book'): a test never runs on generated openings"; exit 1
+          fi
           # Threads per engine: both sides search with that many, and the runner plays as many
           # games at once as its cores hold (one engine thinks at a time in a game).
           th="${{ needs.setup.outputs.threads }}"

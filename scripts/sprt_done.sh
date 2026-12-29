@@ -5,10 +5,13 @@
 #   scripts/sprt_done.sh <name> accept|reject [summary-file]
 set -euo pipefail
 NAME=$1 VERDICT=$2
-R=$(git rev-parse --show-toplevel); W="$R/../5d-sprt-branch"
+R=${ROOT:-$(git rev-parse --show-toplevel)}; W="$R/../5d-sprt-branch"
 SUMMARY=${3:-"$R/games/sprt/summary_${NAME}.txt"}
 cd "$W"
-git fetch -q origin && git reset -q --hard origin/sprt
+# A git network call, retried for 15 minutes.
+net() { for _ in $(seq 60); do "$@" && return; sleep 15; done; return 1; }
+net git fetch -q origin
+git reset -q --hard origin/sprt
 C=$(git log --format=%H --grep="^test: $NAME\$" -1)
 [ -n "$C" ] || { echo "no 'test: $NAME' commit on sprt" >&2; exit 1; }
 MSG=$(mktemp); { echo "$VERDICT: $NAME"; echo; [ -f "$SUMMARY" ] && cat "$SUMMARY"; } > "$MSG"

@@ -60,6 +60,10 @@ pub enum Stalemate {
     Win,
     /// The player without a legal turn is out, so the other wins (Hex: Gliński's 3/4).
     Out,
+    /// The standard game's exiled-kings rule (Atomic, as the site's ruleset since 2026-12-15): a
+    /// side whose royals on the latest boards are all on inactive timelines loses; if both or
+    /// neither are, a draw.
+    Exiled,
 }
 
 /// A rule variant: its switches as constants, so each one's code is compiled on its own.
@@ -86,7 +90,7 @@ pub struct Hex;
 impl Rules for Atomic {
     const NAME: &'static str = "atomic";
     const ATOMIC: bool = true;
-    const STALEMATE: Stalemate = Stalemate::Draw;
+    const STALEMATE: Stalemate = Stalemate::Exiled;
 }
 impl Rules for Duck {
     const NAME: &'static str = "duck";
@@ -1434,7 +1438,28 @@ impl Pos {
                 self.over = Some(None);
             }
             Stalemate::Out => self.eliminate(s),
+            Stalemate::Exiled => {
+                let (e0, e1) = (self.exiled(0), self.exiled(1));
+                self.over = Some(if e0 != e1 { Some(if e0 { 1 } else { 0 }) } else { None });
+            }
         }
+    }
+
+    /// Whether `s` has royals on the latest boards but none on an active timeline's (the core's
+    /// `exiled`).
+    pub fn exiled(&self, s: usize) -> bool {
+        let mut any = false;
+        for l in self.line_ids() {
+            let b = self.line(l).unwrap().last();
+            if !b.sq.iter().any(|&c| c != 0 && kind(c) == K && seat(c) == s) {
+                continue;
+            }
+            if self.is_active(l) {
+                return false;
+            }
+            any = true;
+        }
+        any
     }
 
     /// Whether `s` is in check at the start of its turn: if it passed, the next player could take a royal.

@@ -49,9 +49,17 @@ pub enum Status {
     /// latest board of every active timeline).
     WhiteExiled,
     BlackExiled,
+    /// Drawn: the same position (its boards in play and the side to move, whatever their
+    /// times) has now arisen `REPETITION_DRAW` times in the game.
+    Repetition,
     /// Not decided: the position is too large for an exhaustive legal-action search.
     Unknown,
 }
+
+/// How many times in a row a position must come round (see `Game::repetitions`) for the game to be drawn. Seven, not the chess three or
+/// five: a bishop (or any long traveller) crosses a position's many boards in so many ways that
+/// fewer repeats are no sign of a stuck game.
+pub const REPETITION_DRAW: usize = 7;
 
 /// Timelines beyond which exhaustive searches (has the side to move any legal action? is a
 /// check mate?) are skipped: with many boards on the present they can take minutes.
@@ -80,12 +88,30 @@ pub fn lone_board(s: &State) -> bool {
     ts.mandatory.len() + ts.optional.len() <= 1
 }
 
+/// The repetition count of a game's positions, newest first (`keys[0]` the current one): the
+/// largest `n` such that, for some even loop length `p`, the last `p * (n - 1)` positions each
+/// equal the one `p` before them. Each loop length is followed back only as far as it keeps
+/// repeating, so a game with no loop costs a comparison or two per length.
+pub fn loops_of(keys: &[u64]) -> usize {
+    let mut best = 1;
+    let mut p = 2;
+    while p < keys.len() {
+        // How far back the sequence keeps repeating with period p: keys[m] == keys[m + p] for
+        // m = 0..run, so the loop's position stands at 0, p, 2p, ... up to run + p - 1.
+        let run = (0..keys.len() - p).take_while(|&m| keys[m] == keys[m + p]).count();
+        best = best.max(1 + (run + p - 1) / p);
+        p += 2;
+    }
+    best
+}
+
 impl Status {
     pub fn name(self) -> &'static str {
         match self {
             Status::Playing => "playing",
             Status::Checkmate => "checkmate",
             Status::Stalemate => "stalemate",
+            Status::Repetition => "repetition",
             Status::WhiteExiled => "exiled-white",
             Status::BlackExiled => "exiled-black",
             Status::Unknown => "unknown",
@@ -292,13 +318,32 @@ impl Game {
         Ok(id)
     }
 
+    /// How many times in a row the position of node `id` has come round: the game is going round
+    /// a loop of `p` actions (an even number: the side to move is part of a position), and this
+    /// is how many times it has been through the loop's position, this one included. The count
+    /// is of one unbroken loop (every position of the last `p * (n - 1)` actions equals the one
+    /// `p` actions before it), not of the position's visits anywhere in the game. 1: not in a loop.
+    pub fn repetitions(&self, id: usize) -> usize {
+        let mut keys = Vec::with_capacity(self.nodes[id].ply + 1);
+        let mut at = Some(id);
+        while let Some(i) = at {
+            keys.push(self.nodes[i].state.repetition_key());
+            at = self.nodes[i].parent;
+        }
+        // keys[0] is the position itself, keys[m] the one m actions earlier.
+        loops_of(&keys)
+    }
+
     pub fn status(&mut self, id: usize) -> Status {
         if let Some(s) = self.nodes[id].status {
             return s;
         }
         // A node with a continuation has a legal action; large positions are not searched.
+        // Mate and stalemate come before the repetition draw.
         let s = if !self.nodes[id].children.is_empty() {
             Status::Playing
+        } else if self.repetitions(id) >= REPETITION_DRAW && (!searchable(&self.nodes[id].state) || status_of(&self.nodes[id].state) == Status::Playing) {
+            Status::Repetition
         } else if searchable(&self.nodes[id].state) {
             status_of(&self.nodes[id].state)
         } else {
@@ -562,5 +607,102 @@ impl Game {
             ("status", status.map(|s| s.name())),
             ("position", self.position_command(id))
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Knights out and back, again and again: the starting position is on the board for the
+    /// seventh time after six rounds (24 actions), and the game is then drawn, not before.
+    #[test]
+    fn seven_fold_repetition_is_a_draw() {
+        let pos = crate::web::record::variant_position("Standard").unwrap();
+        let mut g = Game::new(&pos).unwrap();
+        let mut node = 0;
+        let mut counts = Vec::new();
+        for round in 0..6 {
+            for (t, mv) in [(1, "(0T1)b1c3"), (1, "(0T1)b8c6"), (2, "(0T2)c3b1"), (2, "(0T2)c6b8")] {
+                let _ = t;
+                let mv = mv.replace("(0T1)", &format!("(0T{})", round * 2 + t)).replace("(0T2)", &format!("(0T{})", round * 2 + t));
+                node = g.add_child(node, &parse_lan_moves(&mv).unwrap()).unwrap();
+            }
+            counts.push(g.repetitions(node));
+        }
+        assert_eq!(counts, vec![2, 3, 4, 5, 6, 7], "the start position's occurrences after each round");
+        assert_eq!(g.status(node), Status::Repetition);
+        let before = g.nodes[node].parent.unwrap();
+        assert_ne!(g.status(before), Status::Repetition);
+    }
+
+    /// Two active timelines: the position repeats only when both boards have, at the same time.
+    #[test]
+    fn repetition_with_two_timelines() {
+        let pos = crate::web::record::variant_position("Standard - Two Timelines").unwrap();
+        let mut g = Game::new(&pos).unwrap();
+        let mut node = 0;
+        let mut counts = Vec::new();
+        for round in 0..6 {
+            let t = round * 2;
+            for (dt, a, b) in [(1, "b1c3", "b8c6"), (2, "c3b1", "c6b8")] {
+                // White moves a knight on each board, then Black does.
+                for (side, from_to) in [("w", a), ("b", b)] {
+                    let _ = side;
+                    let mv = format!("(0T{n}){m} (-1T{n}){m}", n = t + dt, m = from_to);
+                    node = g.add_child(node, &parse_lan_moves(&mv).unwrap()).unwrap();
+                }
+            }
+            counts.push(g.repetitions(node));
+        }
+        assert_eq!(counts, vec![2, 3, 4, 5, 6, 7]);
+        assert_eq!(g.status(node), Status::Repetition);
+    }
+
+    /// One board repeating while the other keeps changing is no repetition.
+    #[test]
+    fn no_repetition_while_a_timeline_changes() {
+        let pos = crate::web::record::variant_position("Standard - Two Timelines").unwrap();
+        let mut g = Game::new(&pos).unwrap();
+        let mut node = 0;
+        // L0: knights out and back; L-1: a different pawn move each time, so it never returns.
+        let white = ["a2a3", "b2b3", "c2c3", "d2d3", "e2e3", "f2f3", "g2g3", "h2h3"];
+        let black = ["a7a6", "b7b6", "c7c6", "d7d6", "e7e6", "f7f6", "g7g6", "h7h6"];
+        let knights = [("b1c3", "b8c6"), ("c3b1", "c6b8")];
+        for round in 0..3 {
+            for (k, (kw, kb)) in knights.iter().enumerate() {
+                let n = round * 2 + k;
+                let t = n + 1;
+                let w = format!("(0T{t}){kw} (-1T{t}){}", white[n]);
+                node = g.add_child(node, &parse_lan_moves(&w).unwrap()).unwrap();
+                let b = format!("(0T{t}){kb} (-1T{t}){}", black[n]);
+                node = g.add_child(node, &parse_lan_moves(&b).unwrap()).unwrap();
+            }
+        }
+        assert_eq!(g.repetitions(node), 1);
+        assert_ne!(g.status(node), Status::Repetition);
+    }
+
+    /// The start position seven times, but by routes that never settle into a loop: not a draw.
+    #[test]
+    fn scattered_visits_are_not_repetition() {
+        let pos = crate::web::record::variant_position("Standard").unwrap();
+        let mut g = Game::new(&pos).unwrap();
+        let mut node = 0;
+        // Out by the c3 or the a3 square, and back: 2 + 4 turns of the same position, but the
+        // routes (c, c, a, c, a, a, c) never repeat with a fixed period.
+        let routes = ['c', 'c', 'a', 'c', 'a', 'a', 'c'];
+        for (round, r) in routes.iter().enumerate() {
+            let t = round * 2;
+            let (out_w, out_b, back_w, back_b) = if *r == 'c' { ("b1c3", "b8c6", "c3b1", "c6b8") } else { ("b1a3", "b8a6", "a3b1", "a6b8") };
+            for (dt, mv) in [(1, out_w), (1, out_b), (2, back_w), (2, back_b)] {
+                node = g.add_child(node, &parse_lan_moves(&format!("(0T{}){}", t + dt, mv)).unwrap()).unwrap();
+            }
+        }
+        let start_key = g.nodes[0].state.repetition_key();
+        let visits = (0..g.nodes.len()).filter(|&i| g.nodes[i].state.repetition_key() == start_key).count();
+        assert_eq!(visits, 8, "the start position is on the board eight times, counting the start");
+        assert!(g.repetitions(node) < REPETITION_DRAW);
+        assert_ne!(g.status(node), Status::Repetition);
     }
 }

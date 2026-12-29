@@ -1,10 +1,10 @@
 {
-  "name": "four_safe_view",
-  "old": "870c388",
-  "pairs": 300,
-  "shards": 40,
-  "movetime": 500,
-  "variants": "ffa,teams",
+  "name": "bug3_variant_time",
+  "old": "a68f0131fe661a51b39389c50d048af1d3e6172a",
+  "pairs": 6000,
+  "shards": 38,
+  "movetime": 300,
+  "variants": "atomic,duck,hex",
   "max_seconds": 780,
   "seed_base": 0,
   "vopen": 2

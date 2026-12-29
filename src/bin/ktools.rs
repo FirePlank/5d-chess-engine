@@ -8,10 +8,10 @@ unsafe impl std::alloc::GlobalAlloc for CountAlloc {
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) { unsafe { std::alloc::System.dealloc(p, l) } }
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 { kairos::misc::prof::note_alloc(); unsafe { std::alloc::System.realloc(p, l, n) } }
 }
-#[cfg(feature = "prof")]
+#[cfg(all(feature = "prof", not(target_arch = "wasm32")))]
 #[global_allocator]
 static GA: CountAlloc = CountAlloc;
-#[cfg(not(feature = "prof"))]
+#[cfg(not(any(feature = "prof", target_arch = "wasm32")))]
 #[global_allocator]
 static GA: kairos::misc::small_alloc::SmallAlloc = kairos::misc::small_alloc::SmallAlloc;
 
@@ -625,6 +625,7 @@ fn main() {
         "xthreat" => xthreat(&args[2..], &mut out),
         "blendfit" => blendfit(&args[2..], &mut out),
         "corrbias" => corrbias(&args[2..], &mut out),
+        "reachaudit" => reachaudit(&args[2..], &mut out),
         "corrsim" => corrsim(&args[2..], &mut out),
         "nnueeval" => nnueeval(&args[2..], &mut out),
         "nnuerandom" => nnuerandom(&args[2..], &mut out),
@@ -1290,6 +1291,47 @@ fn main() {
             let opts = PgnOptions { short: false, mate: false };
             writeln!(out, "{}", write_5dpgn_opts(&[], &setup, &actions, opts)).unwrap();
         }
+        "g2pgn" => {
+            // g2pgn <games.jsonl> [reason]: 5D PGN of the sprt referee's games (those that ended
+            // for `reason`, e.g. repetition), one per game, headed by its number and result.
+            use kairos::web::json::Json;
+            use kairos::web::tree::{parse_lan_moves, Game};
+            let want = args.get(3).cloned();
+            let text = std::fs::read_to_string(&args[2]).expect("games file");
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let j = Json::parse(line).expect("game json");
+                let reason = j.get("reason").str().unwrap_or("").to_string();
+                if want.as_deref().is_some_and(|w| w != reason) {
+                    continue;
+                }
+                let pos = j.get("position").str().expect("position");
+                let mut g = Game::new(pos).expect("start position");
+                let mut node = 0;
+                for act in j.get("moves").str().unwrap_or("").split("submit").map(str::trim).filter(|a| !a.is_empty()) {
+                    node = g.add_child(node, &parse_lan_moves(act).expect("action")).expect("legal action");
+                }
+                let mut path = vec![node];
+                while let Some(p) = g.nodes[*path.last().unwrap()].parent {
+                    path.push(p);
+                }
+                path.reverse();
+                let actions: Vec<_> = path.windows(2).map(|w| kairos::core::action::Action::from_vector(&g.nodes[w[1]].moves, &g.nodes[w[0]].state)).collect();
+                let setup = kairos::web::record::setup_of_state(&g.nodes[0].state);
+                let score = j.get("score").num().unwrap_or(0.0);
+                let new_white = j.get("new_first").bool().unwrap_or(true);
+                let white = if new_white { "new" } else { "base" };
+                let black = if new_white { "base" } else { "new" };
+                let headers = vec![
+                    ("Game".to_string(), format!("{}", j.get("game").num().unwrap_or(0.0))),
+                    ("White".to_string(), white.to_string()),
+                    ("Black".to_string(), black.to_string()),
+                    ("Termination".to_string(), reason.clone()),
+                    ("NewScore".to_string(), format!("{score}")),
+                ];
+                let opts = kairos::web::pgn::PgnOptions { short: false, mate: false };
+                writeln!(out, "{}\n", kairos::web::pgn::write_5dpgn_opts(&headers, &setup, &actions, opts)).ok();
+            }
+        }
         "pgn2g" => {
             // pgn2g [all] <file.5dpgn>... : the "G" line of each game's main-line end ("all":
             // of every position along the main line).
@@ -1631,8 +1673,6 @@ fn abbench(path: &str, depth: u32, out: &mut impl Write) {
     let nnue_file = std::env::var("NNUE_FILE").ok();
     let nnue_blend = std::env::var("NNUE_BLEND").ok().map(|v| v.parse::<i64>().expect("NNUE_BLEND must be an integer from 0 to 100"));
     let verbose = std::env::var_os("BENCH_VERBOSE").is_some();
-    let audit = std::env::var_os("THREAT_AUDIT").is_some();
-    kairos::engine::ab::THREAT_AUDIT.store(audit, std::sync::atomic::Ordering::Relaxed);
     let text = std::fs::read_to_string(path).expect("bench positions");
     let positions: Vec<State> = text.lines().filter(|l| l.starts_with("G ")).map(|l| parse_g_line(l).unwrap()).collect();
     assert!(!positions.is_empty(), "benchmark file has no G positions");
@@ -1673,12 +1713,6 @@ fn abbench(path: &str, depth: u32, out: &mut impl Write) {
     }
     let wall = t0.elapsed().as_secs_f64();
     let secs = search_time.as_secs_f64();
-    if audit {
-        let st: Vec<u64> = kairos::engine::ab::THREAT_STATS.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect();
-        let pct = |a: u64, b: u64| 100.0 * a as f64 / b.max(1) as f64;
-        writeln!(out, "threat audit: nodes {} | null threat {:.1}% | static threat {:.1}% | null squares in static {:.1}% of {} | static only {:.1}% | big null {:.1}% | big static {:.1}%",
-            st[0], pct(st[1], st[0]), pct(st[2], st[0]), pct(st[4], st[3]), st[3], pct(st[5], st[0]), pct(st[6], st[0]), pct(st[7], st[0])).unwrap();
-    }
     writeln!(out, "aboracle {:016x} | v2 depth {} | nodes {} in {:.6}s ({:.0} nps) | wall {:.6}s | mate counted | node-cap {}",
         h.finish(), depth, total_nodes, secs, total_nodes as f64 / secs.max(f64::MIN_POSITIVE), wall,
         node_cap.map_or_else(|| "none".into(), |n| n.to_string())).unwrap();
@@ -2721,7 +2755,7 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 }
 
 /// `nnuedata out games.jsonl...`: NNUE training records (`engine::nnue`, read by
-/// scripts/nnue/train.py), in four files next to `out`:
+/// scripts/nnue/train.py), in files next to `out`:
 /// - `out.rec`: per record, f32 teacher score (internal units, side to move's view; NaN when
 ///   none or a mate), result for the side to move (NaN for an action-limit game), game number
 ///   and ply, then the `nnue::ND`
@@ -2730,7 +2764,9 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 ///   index of its first relation feature in `out.rel`;
 /// - `out.brd`: per latest board, u32 record, u16 role (low byte) and board height (high byte),
 ///   u16 feature count n, u64 offset in `out.ft1` (u16 units) of its n features from the side to
-///   move's view (the other view is `nnue::other_view` of each);
+///   move's view;
+/// - `out.lnk`: per row of `out.brd`, u8 active timeline (rank) * 8 + half-turns back, 255 for
+///   boards of inactive timelines and timelines past the 31st (`nnue::linked`);
 /// - `out.ft1`: u16 board features; `out.rel`: u16 relation features (`nnue::relation_features`).
 ///   (Older exports have `out.ftr` instead, with both views stored, and no height.)
 ///
@@ -2742,6 +2778,8 @@ fn replay_game(line: &str, mut f: impl FnMut(&State, Option<i32>, &str)) -> Opti
 /// NNUE_TEACHER_SIDE=new|old (teacher games, `sprt --tc-new`): only that engine's positions keep
 /// their search score; the other side's become result-only (NaN score), as its shallower search
 /// is the eval being corrected.
+/// NNUE_EVERY=n keeps every n-th position that passes the filters (offset by game), for more
+/// games in the same number of records.
 /// NNUE_LABELS=file (`labelrun` output, for the same games file): only the relabelled positions,
 /// with their new scores (or, with NNUE_LABELS_KEEP=1, their old ones, for comparison).
 fn nnuedata(args: &[String], out: &mut impl Write) {
@@ -2750,7 +2788,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     struct Sample {
         head: [f32; 4],
         dense: [i16; nnue::ND],
-        boards: Vec<(u8, i32, Vec<u16>)>,
+        /// Role, height, link place, features.
+        boards: Vec<(u8, i32, u8, Vec<u16>)>,
         rel: Vec<u16>,
         /// Per board: threat features from the side to move's view, then the other's (NNUE_THREATS).
         thr: Vec<(Vec<u16>, Vec<u16>)>,
@@ -2766,6 +2805,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     let keep_teacher = std::env::var_os("NNUE_LABELS_KEEP").is_some();
     let quiet = std::env::var_os("NNUE_QUIET").is_some();
     let threats = std::env::var_os("NNUE_THREATS").is_some();
+    let every: usize = std::env::var("NNUE_EVERY").ok().map(|v| v.parse().expect("NNUE_EVERY")).unwrap_or(1).max(1);
     // Some(true): NEW is the teacher; Some(false): BASE is.
     let teacher_new: Option<bool> = std::env::var("NNUE_TEACHER_SIDE").ok().map(|v| match v.as_str() {
         "new" => true,
@@ -2789,6 +2829,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
     });
     let open = |ext: &str| BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{}.{}", base, ext)).expect("create output"));
     let (mut rec, mut idx, mut brd, mut ftr, mut relf) = (open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"));
+    let mut lnk = open("lnk");
     // Threat files (NNUE_THREATS): per board (in .brd order) u64 offset into .thr, u16 count from
     // the side to move's view, u16 from the other's; .thr holds the u16 features.
     let (mut tix, mut thrf) = if threats { (Some(open("tix")), Some(open("thr"))) } else { (None, None) };
@@ -2806,6 +2847,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                     g += threads;
                     let mut samples: Vec<(Sample, bool)> = Vec::new();
                     let mut ply = 0;
+                    // Positions past the filters so far (NNUE_EVERY keeps every n-th).
+                    let mut kept = 0usize;
                     // The side to move at the first engine action (the opening's end).
                     let mut first_stm: Option<bool> = None;
                     let Some(white) = replay_game(line, |s, t, played| {
@@ -2815,6 +2858,10 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                             return;
                         }
                         if quiet && !is_quiet(s, played, local_vals) {
+                            return;
+                        }
+                        kept += 1;
+                        if (kept + game) % every != 0 {
                             return;
                         }
                         let relabelled = match labels {
@@ -2837,7 +2884,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                         let boards = nnue::boards(s)
                             .map(|bi| {
                                 let n = nnue::board_features(bi.board, h, stm, &mut fb);
-                                (bi.role, h, fb[..n].to_vec())
+                                (bi.role, h, nnue::linked(s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec())
                             })
                             .collect();
                         let mut rel = Vec::new();
@@ -2907,7 +2954,8 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
                         n_thr += (a.len() + b.len()) as u64;
                     }
                 }
-                for (role, h, own) in &x.boards {
+                for (role, h, place, own) in &x.boards {
+                    lnk.write_all(&[*place]).unwrap();
                     brd.write_all(&(n_rec as u32).to_le_bytes()).unwrap();
                     brd.write_all(&(*role as u16 | (*h as u16) << 8).to_le_bytes()).unwrap();
                     brd.write_all(&(own.len() as u16).to_le_bytes()).unwrap();
@@ -2922,7 +2970,7 @@ fn nnuedata(args: &[String], out: &mut impl Write) {
             }
         }
     });
-    for w in [&mut rec, &mut idx, &mut brd, &mut ftr, &mut relf].into_iter().chain(tix.as_mut()).chain(thrf.as_mut()) {
+    for w in [&mut rec, &mut idx, &mut brd, &mut ftr, &mut relf, &mut lnk].into_iter().chain(tix.as_mut()).chain(thrf.as_mut()) {
         w.flush().expect("write records");
     }
     writeln!(out, "{} records, {} boards, {} board features, {} relation features ({} dense inputs) from {} games -> {}.*", n_rec, n_brd, n_ftr, n_rel, nnue::ND, lines.len(), base).unwrap();
@@ -3060,7 +3108,7 @@ fn nnueeval(args: &[String], out: &mut impl Write) {
     let text = std::fs::read_to_string(&args[1]).expect("positions");
     for line in text.lines().filter(|l| l.starts_with("G ")) {
         let s = parse_g_line(line).unwrap();
-        writeln!(out, "{}", m.evaluate(&s, Some(&hce::sides(&s)), &mut cache)).unwrap();
+        writeln!(out, "{}", m.evaluate(&s, &hce::sides(&s), &mut cache)).unwrap();
     }
 }
 
@@ -3072,7 +3120,8 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
     let read = |ext: &str| std::fs::read(format!("{}.{}", args[1], ext)).expect("records");
     // One view stored (`.ft1`), or both (older exports, `.ftr`).
     let one_view = std::path::Path::new(&format!("{}.ft1", args[1])).exists();
-    let (rec, idx, brd, ftr, rel) = (read("rec"), read("idx"), read("brd"), read(if one_view { "ft1" } else { "ftr" }), read("rel"));
+    let (rec, idx, brd, ftr) = (read("rec"), read("idx"), read("brd"), read(if one_view { "ft1" } else { "ftr" }));
+    let lnk = std::fs::read(format!("{}.lnk", args[1])).unwrap_or_default();
     let u = |b: &[u8], at: usize, n: usize| b[at..at + n].iter().rev().fold(0u64, |a, &x| a << 8 | x as u64);
     let rec_len = 16 + 2 * ND;
     let total = rec.len() / rec_len;
@@ -3086,18 +3135,16 @@ fn nnuerecs(args: &[String], out: &mut impl Write) {
         }
         let first = u(&idx, 16 * r, 8) as usize;
         let end = if r + 1 < total { u(&idx, 16 * (r + 1), 8) as usize } else { boards_total };
-        let r0 = u(&idx, 16 * r + 8, 8) as usize;
-        let r1 = if r + 1 < total { u(&idx, 16 * (r + 1) + 8, 8) as usize } else { rel.len() / 2 };
-        let relations: Vec<u16> = (r0..r1).map(|i| u(&rel, 2 * i, 2) as u16).collect();
-        let mut feats: Vec<(u8, Vec<u16>, Vec<u16>)> = Vec::new();
+        let mut feats: Vec<(u8, Vec<u16>)> = Vec::new();
+        // (prefix.lnk: line * 8 + half-turns back, 255 none.)
+        let at: Vec<_> = (first..end).map(|b| lnk.get(b).filter(|&&x| x != 255).map(|&x| ((x >> 3) as usize, (x & 7) as usize))).collect();
         for b in first..end {
             let (rh, k, off) = (u(&brd, 16 * b + 4, 2), u(&brd, 16 * b + 6, 2), u(&brd, 16 * b + 8, 8));
             let own: Vec<u16> = (0..k).map(|j| feat(off + j)).collect();
-            let other = if one_view { own.iter().map(|&f| kairos::engine::nnue::other_view(f, (rh >> 8) as i32)).collect() } else { (0..k).map(|j| feat(off + k + j)).collect() };
-            feats.push(((rh & 0xff) as u8, own, other));
+            feats.push(((rh & 0xff) as u8, own));
         }
-        let refs: Vec<(u8, &[u16], &[u16])> = feats.iter().map(|(r, o, t)| (*r, &o[..], &t[..])).collect();
-        writeln!(out, "{}", m.evaluate_features(&refs, &relations, &d)).unwrap();
+        let refs: Vec<(u8, &[u16])> = feats.iter().map(|(r, o)| (*r, &o[..])).collect();
+        writeln!(out, "{}", m.evaluate_features((u(&brd, 16 * first + 4, 2) >> 8) as i32, &refs, &at, &d, None)).unwrap();
     }
 }
 
@@ -3309,13 +3356,11 @@ fn labelrun(args: &[String], out: &mut impl Write) {
     writeln!(out, "{} positions of {} games in {:.1}s ({:.2} s per position per thread, {} threads)", n, mine.len(), secs, secs * threads as f64 / n.max(1) as f64, threads).unwrap();
 }
 
-/// `nnuerandom out.nnue [acc emb hidden racc dense]`: a model with random weights, to measure
-/// the evaluation's cost before any training (dense 0: without the handcrafted counts).
+/// `nnuerandom out.nnue`: a model with random weights, to measure the evaluation's cost before
+/// any training.
 fn nnuerandom(args: &[String], out: &mut impl Write) {
-    let n = |i: usize, d: usize| args.get(i).and_then(|x| x.parse().ok()).unwrap_or(d);
-    let m = kairos::engine::nnue::Model::random(n(1, 128), n(2, 32), n(3, 32), n(4, 64), n(5, 1) != 0, 1);
-    std::fs::write(&args[0], m.to_bytes()).expect("write model");
-    writeln!(out, "random model {}x{}x{} relations {} dense {} -> {}", m.acc, m.emb, m.hidden, m.racc, m.use_dense, args[0]).unwrap();
+    std::fs::write(&args[0], kairos::engine::nnue::Model::random(1).to_bytes()).expect("write model");
+    writeln!(out, "random model -> {}", args[0]).unwrap();
 }
 
 /// `netdata out.bin games.jsonl...`: eval-net records (NI + 4 f32: inputs, base, teacher or NaN,
@@ -3334,20 +3379,26 @@ fn netdata(args: &[String], out: &mut impl Write) {
     let no_check = std::env::var_os("NETDATA_NO_CHECK").is_some();
     let fen_path = std::env::var("NETDATA_FEN").ok();
     let want_fen = fen_path.is_some();
+    // NETDATA_NN=<path>: the NNUE evaluation of every record (f32, side to move, NaN without a
+    // network) as a sidecar, for training the residual on the blended evaluation.
+    let nn_path = std::env::var("NETDATA_NN").ok();
+    let want_nn = nn_path.is_some();
     // Base score: the evaluation the search uses (the tuned feature HCE).
     let ep = tuned_weights();
-    let chunks: Vec<(Vec<f32>, Vec<String>)> = std::thread::scope(|sc| {
+    let chunks: Vec<(Vec<f32>, Vec<String>, Vec<f32>)> = std::thread::scope(|sc| {
         let hs: Vec<_> = (0..threads)
             .map(|tid| {
                 let (lines, ep) = (&lines, &ep);
                 sc.spawn(move || {
                     let mut rec: Vec<f32> = Vec::new();
                     let mut fens: Vec<String> = Vec::new();
+                    let mut nns: Vec<f32> = Vec::new();
+                    let mut eng = want_nn.then(kairos::engine::ab::AlphaBeta::new);
                     let mut g = tid;
                     while g < lines.len() {
                         let line = &lines[g];
                         g += threads;
-                        let mut pending: Vec<(String, Vec<f32>, bool)> = Vec::new();
+                        let mut pending: Vec<(String, Vec<f32>, bool, f32)> = Vec::new();
                         let Some(white) = replay_game(line, |s, t, _| {
                             if no_check && s.has_phantom_check() {
                                 return;
@@ -3368,20 +3419,27 @@ fn netdata(args: &[String], out: &mut impl Write) {
                                     fen = format!("{}|{}", s.board(lo, t, c).get_fen(true), if c { "b" } else { "w" });
                                 }
                             }
-                            pending.push((fen, r, s.get_present().1));
+                            let nn = match eng.as_mut() {
+                                Some(e) => e.eval_parts(s).1.map_or(f32::NAN, |v| v as f32),
+                                None => f32::NAN,
+                            };
+                            pending.push((fen, r, s.get_present().1, nn));
                         }) else {
                             continue;
                         };
-                        for (fen, mut r, stm_black) in pending {
+                        for (fen, mut r, stm_black, nn) in pending {
                             r.push(if stm_black { 1.0 - white } else { white });
                             r.push(g as f32 - threads as f32);
                             rec.extend(r);
                             if want_fen {
                                 fens.push(fen);
                             }
+                            if want_nn {
+                                nns.push(nn);
+                            }
                         }
                     }
-                    (rec, fens)
+                    (rec, fens, nns)
                 })
             })
             .collect();
@@ -3389,7 +3447,7 @@ fn netdata(args: &[String], out: &mut impl Write) {
     });
     let mut bytes: Vec<u8> = Vec::new();
     let mut n = 0usize;
-    for (c, _) in &chunks {
+    for (c, _, _) in &chunks {
         n += c.len() / (NI + 4);
         for v in c {
             bytes.extend_from_slice(&v.to_le_bytes());
@@ -3398,13 +3456,17 @@ fn netdata(args: &[String], out: &mut impl Write) {
     std::fs::write(out_path, &bytes).expect("write records");
     if let Some(p) = &fen_path {
         let mut text = String::new();
-        for (_, f) in &chunks {
+        for (_, f, _) in &chunks {
             for line in f {
                 text.push_str(line);
                 text.push('\n');
             }
         }
         std::fs::write(p, text).expect("write fens");
+    }
+    if let Some(p) = &nn_path {
+        let v: Vec<u8> = chunks.iter().flat_map(|(_, _, nn)| nn.iter().flat_map(|x| x.to_le_bytes())).collect();
+        std::fs::write(p, v).expect("write nnue sidecar");
     }
     writeln!(out, "{} records ({} inputs + 4) from {} games -> {}", n, NI, lines.len(), out_path).unwrap();
 }
@@ -4279,6 +4341,12 @@ fn bookeval(args: &[String], out: &mut impl Write) {
         .map(|t| t.lines().filter_map(|l| l.split('\t').next().map(|s| s.to_string())).collect())
         .unwrap_or_default();
     let mut todo: Vec<u64> = order.iter().copied().filter(|k| !done.contains(&format!("{:016x}", k))).collect();
+    // BOOKEVAL_ONLY=<file>: only the positions whose keys (hex) are in it, one per line.
+    if let Ok(only) = std::env::var("BOOKEVAL_ONLY") {
+        let text = std::fs::read_to_string(only).expect("keys file");
+        let keys: std::collections::HashSet<&str> = text.split_whitespace().collect();
+        todo.retain(|k| keys.contains(format!("{:016x}", k).as_str()));
+    }
     todo.sort_by_key(|&k| turn_of(k));
     if let Ok(n) = std::env::var("BOOKEVAL_LIMIT") {
         todo.truncate(n.parse().unwrap_or(usize::MAX));
@@ -4732,6 +4800,141 @@ fn matescan(args: &[String], out: &mut impl Write) {
 /// ply, as `nnuedata` reads them), the deep score, the engine's static evaluation (blend as in
 /// play) and the correction-history keys of the corrhist5d patch with readable 5D features, as
 /// TSV, to measure which keys explain the static evaluation's error.
+/// `reachaudit <games.jsonl> <labels.tsv|-> <nodes> <stride> [plies]`: where a deep search's
+/// line sits in the interior ordering. For every `stride`-th labelled position (with `-`: every
+/// `stride`-th position from the 10th ply on), a `nodes` search gives the principal variation;
+/// for each of its first `plies` actions (default 3) prints the position's id, the ply down the
+/// PV, the action's rank in `node_order` without optional boards, as interior nodes enumerate
+/// (-1: not among the first 6000), its rank with them (`full`), the boards the side to move
+/// must play, and the action's kind.
+fn reachaudit(args: &[String], out: &mut impl Write) {
+    use kairos::core::variants::apply_uci_moves;
+    use kairos::engine::Limits;
+    let lines: Vec<String> = std::fs::read_to_string(&args[0]).expect("games").lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    let labels: Option<std::collections::HashSet<(usize, usize)>> = (args[1] != "-").then(|| {
+        std::fs::read_to_string(&args[1]).expect("labels").lines().filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let score: i32 = f.get(2)?.parse().ok()?;
+            (f.get(4) != Some(&"1") && score.abs() < 20000).then_some((f[0].parse().ok()?, f[1].parse().ok()?))
+        }).collect()
+    });
+    let nodes: u64 = args[2].parse().expect("nodes");
+    let stride: usize = args[3].parse().expect("stride");
+    let plies: usize = args.get(4).and_then(|x| x.parse().ok()).unwrap_or(3);
+    let mut pos: Vec<(String, State)> = Vec::new();
+    let mut k = 0usize;
+    for (game, line) in lines.iter().enumerate() {
+        let mut ply = 0;
+        let _ = replay_game(line, |s, _, _| {
+            ply += 1;
+            let take = match &labels {
+                Some(l) => l.contains(&(game, ply)),
+                None => ply >= 10,
+            };
+            // RA_MULTI=1: only positions with two or more boards to play.
+            let multi_only = std::env::var_os("RA_MULTI").is_some();
+            let (amin, amax) = s.get_active_range();
+            let mand = (amin..=amax).filter(|&l| s.get_timeline_end(l) == s.get_present()).count();
+            if take && !s.has_phantom_check() && (!multi_only || mand >= 2) {
+                if k % stride == 0 {
+                    pos.push((format!("{game}:{ply}"), s.clone()));
+                }
+                k += 1;
+            }
+        });
+    }
+    eprintln!("{} positions", pos.len());
+    let key = |a: &[String]| { let mut v = a.to_vec(); v.sort(); v.join(" ") };
+    let threads = 14;
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::scope(|sc| {
+        for tid in 0..threads {
+            let (pos, tx) = (&pos, tx.clone());
+            sc.spawn(move || {
+                let mut i = tid;
+                while i < pos.len() {
+                    let (id, root) = &pos[i];
+                    i += threads;
+                    let mut e = kairos::engine::ab::AlphaBeta::new();
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    let mut last = String::new();
+                    e.find_best_move(root, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |m| if m.contains(" pv ") && !m.contains("bound") { last = m });
+                    let Some(pv) = last.split(" pv ").nth(1) else { continue };
+                    let acts: Vec<Vec<String>> = pv.split("submit").map(|a| a.split_whitespace().map(String::from).collect::<Vec<_>>()).filter(|a: &Vec<String>| !a.is_empty()).collect();
+                    let mut s = root.clone();
+                    let mut text = String::new();
+                    for (d, act) in acts.iter().take(plies).enumerate() {
+                        let player = s.get_present().1;
+                        let (amin, amax) = s.get_active_range();
+                        let mand = (amin..=amax).filter(|&l| s.get_timeline_end(l) == s.get_present()).count();
+                        let want = key(act);
+                        // The searched engine: its history orders quiet moves as the search did.
+                        let e0 = &e;
+                        let order = e0.node_order_with(&s, 6000, true);
+                        let rank = order.iter().position(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want).map_or(-1, |r| r as i64);
+                        let full = e0.node_order_with(&s, 6000, false);
+                        let rank_full = full.iter().position(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want).map_or(-1, |r| r as i64);
+                        let mut child = s.clone();
+                        if apply_uci_moves(&mut child, &format!("{} submit", act.join(" "))).is_err() {
+                            break;
+                        }
+                        let mv = full.iter().find(|a| key(&a.iter().map(|m| m.to_string()).collect::<Vec<_>>()) == want);
+                        let (mut travel, mut branch, mut capture, mut pawn, mut king, mut optional) = (false, false, false, false, false, false);
+                        if let Some(mv) = mv {
+                            for m in mv.iter() {
+                                let b = s.board(m.from.l(), m.from.t(), player);
+                                let p = b.kind(m.from.xy());
+                                pawn |= p == kairos::core::piece::PAWN_W;
+                                king |= b.royal() & kairos::core::bitboard::pmask(m.from.xy()) != 0;
+                                let l = m.from.l();
+                                optional |= !(l >= amin && l <= amax && s.get_timeline_end(l) == s.get_present());
+                                if m.from.tl() != m.to.tl() {
+                                    travel = true;
+                                    branch |= s.get_timeline_end(m.to.l()) != (m.to.t(), player);
+                                }
+                                let tb = s.board(m.to.l(), m.to.t(), player);
+                                capture |= tb.hostile(player) & kairos::core::bitboard::pmask(m.to.xy()) != 0;
+                            }
+                        }
+                        let check = child.has_phantom_check();
+                        // Each move's rank in its board's own order: the order of first appearance
+                        // of that board's moves in the best-first enumeration. A star action has
+                        // at most one move off its board's first.
+                        let mut ranks: Vec<String> = Vec::new();
+                        let mut off = 0;
+                        if act.len() > 1 {
+                            for m in act {
+                                let board = &m[..m.find(')').map_or(0, |i| i + 1)];
+                                let mut seen: Vec<String> = Vec::new();
+                                for a in order.iter() {
+                                    for x in a.iter().map(|x| x.to_string()) {
+                                        if x.starts_with(board) && !seen.contains(&x) {
+                                            seen.push(x);
+                                        }
+                                    }
+                                }
+                                let r = seen.iter().position(|x| x == m).map_or(-1, |r| r as i64);
+                                off += (r != 0) as usize;
+                                ranks.push(r.to_string());
+                            }
+                        }
+                        let star = act.len() > 1 && off <= 1;
+                        text.push_str(&format!("{id}\t{d}\t{rank}\t{rank_full}\t{mand}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", act.len(), travel as u8, branch as u8, capture as u8, check as u8, pawn as u8, king as u8, optional as u8, mv.is_some() as u8, ranks.join(","), star as u8, act.join(" ")));
+                        s = child;
+                    }
+                    let _ = tx.send(text);
+                }
+            });
+        }
+        drop(tx);
+        writeln!(out, "id\tply\trank\trank_full\tmand\tmoves\ttravel\tbranch\tcapture\tcheck\tpawn\tking\toptional\tfound\tboard_ranks\tstar\taction").unwrap();
+        for t in rx {
+            out.write_all(t.as_bytes()).unwrap();
+            out.flush().unwrap();
+        }
+    });
+}
+
 fn corrbias(args: &[String], out: &mut impl Write) {
     let labels: std::collections::HashMap<(usize, usize), i32> = std::fs::read_to_string(&args[0])
         .expect("labels")

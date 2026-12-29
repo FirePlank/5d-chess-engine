@@ -30,13 +30,14 @@ pub fn parse_go(toks: &[&str], black: bool) -> Limits {
             "nodes" => limits.nodes = v,
             "wtime" if !black => limits.time_left = v,
             "btime" if black => limits.time_left = v,
+            "wtime" | "btime" => limits.other_time = v,
             "winc" if !black => limits.increment = v,
             "binc" if black => limits.increment = v,
             "wdelay" if !black => limits.delay = v,
             "bdelay" if black => limits.delay = v,
             "wtldelay" if !black => limits.delay_per_timeline = v,
             "btldelay" if black => limits.delay_per_timeline = v,
-            "wtime" | "btime" | "winc" | "binc" | "wdelay" | "bdelay" | "wtldelay" | "btldelay" => {}
+            "winc" | "binc" | "wdelay" | "bdelay" | "wtldelay" | "btldelay" => {}
             _ => {
                 k += 1;
                 continue;
@@ -53,6 +54,8 @@ pub fn run(engine: AlphaBeta) {
     let busy = Arc::new(AtomicBool::new(false));
     let debug = Arc::new(AtomicBool::new(false));
     let mut state: Option<State> = None;
+    // `State::repetition_key` of every position of the game so far, the current one included.
+    let mut game_keys: Vec<u64> = Vec::new();
     let mut worker: Option<JoinHandle<()>> = None;
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
@@ -83,7 +86,7 @@ pub fn run(engine: AlphaBeta) {
                 out("option name MateVerify type string default auto");
                 out("option name Skill Level type spin default 8 min 1 max 8");
                 out("option name EvalFile type string default <empty>");
-                out("option name EvalBlend type spin default 75 min 0 max 100");
+                out("option name EvalBlend type spin default 100 min 0 max 100");
                 // The site's rule variants this build searches with `vsearch` (desktop app proto 3).
                 #[cfg(feature = "variants")]
                 out("option name RuleVariants type string default atomic,duck,hex");
@@ -118,6 +121,7 @@ pub fn run(engine: AlphaBeta) {
                     out("info engine is busy, please run 'stop' first");
                 } else {
                     state = None;
+                    game_keys.clear();
                     engine.lock().unwrap().new_game();
                 }
             }
@@ -136,10 +140,24 @@ pub fn run(engine: AlphaBeta) {
                 };
                 let base = if pos.trim() == "startpos" { Ok(startpos()) } else { position_from_uci(pos) };
                 match base {
-                    Ok(mut s) => match apply_uci_moves(&mut s, moves) {
-                        Ok(()) => state = Some(s),
-                        Err(e) => out(&format!("info {}", e)),
-                    },
+                    Ok(mut s) => {
+                        // Move by move, keeping the key of each position after a submit.
+                        let mut keys = vec![s.repetition_key()];
+                        let applied = moves.split_whitespace().try_for_each(|tok| {
+                            apply_uci_moves(&mut s, tok)?;
+                            if tok == "submit" {
+                                keys.push(s.repetition_key());
+                            }
+                            Ok::<(), String>(())
+                        });
+                        match applied {
+                            Ok(()) => {
+                                state = Some(s);
+                                game_keys = keys;
+                            }
+                            Err(e) => out(&format!("info {}", e)),
+                        }
+                    }
                     Err(e) => out(&format!("info position error: {}", e)),
                 }
             }
@@ -157,8 +175,10 @@ pub fn run(engine: AlphaBeta) {
                 stop.store(false, Ordering::SeqCst);
                 busy.store(true, Ordering::SeqCst);
                 let (engine, stop, busy) = (engine.clone(), stop.clone(), busy.clone());
+                let keys = game_keys.clone();
                 worker = Some(std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
                     let mut eng = engine.lock().unwrap();
+                    eng.set_game_history(&keys);
                     let best = eng.find_best_move(&s, &limits, &stop, &mut |msg| out(&format!("info {}", msg)));
                     let reply = match best {
                         Some(act) => {
@@ -237,6 +257,7 @@ mod tests {
         assert_eq!((w.time_left, w.increment, w.delay, w.delay_per_timeline), (Some(300000), Some(0), Some(500), Some(3000)));
         let b = parse_go(&toks, true);
         assert_eq!((b.time_left, b.increment, b.delay, b.delay_per_timeline), (Some(290000), Some(0), Some(700), Some(2000)));
+        assert_eq!((w.other_time, b.other_time), (Some(290000), Some(300000)));
         let m = parse_go(&["movetime", "100", "foo", "nodes", "5"], false);
         assert_eq!((m.movetime, m.nodes, m.delay), (Some(100), Some(5), None));
     }

@@ -17,10 +17,19 @@ pub type Values = [i32; 128];
 /// Best material gain `c` can force on `b` (c to move) with captures and promotions only,
 /// both sides free to stop at any point; never negative.
 pub fn capture_gain(b: &Board, c: bool, height: i32, vals: &Values) -> i32 {
-    search(b, c, 0, i32::MAX / 2, LOCAL_DEPTH, height, vals)
+    best_capture(b, c, height, vals).0
 }
 
-fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, vals: &Values) -> i32 {
+/// `capture_gain` and the capture or promotion that starts it (its squares), if it gains.
+pub fn best_capture(b: &Board, c: bool, height: i32, vals: &Values) -> (i32, Option<(u8, u8)>) {
+    let mut first = None;
+    let gain = search(b, c, 0, i32::MAX / 2, LOCAL_DEPTH, height, vals, &mut first);
+    (gain, first)
+}
+
+/// `first`: set to the best capture's squares.
+#[allow(clippy::too_many_arguments)]
+fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, vals: &Values, first: &mut Option<(u8, u8)>) -> i32 {
     if depth == 0 || beta <= 0 {
         return 0;
     }
@@ -30,11 +39,10 @@ fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, va
     let occ = b.occupied();
     let last_rank = if c { 0 } else { height - 1 };
     // (ordering key, from, to, gain, promotes)
-    let mut moves: [(i32, i32, i32, i32, bool); 64] = [(0, 0, 0, 0, false); 64];
+    let mut moves = [const { std::mem::MaybeUninit::<(i32, i32, i32, i32, bool)>::uninit() }; 64];
     let mut n = 0;
     for from in marked_pos(mine) {
         let z = pmask(from);
-        let mover = b.kind(from);
         let pawn = b.lpawn() & z != 0;
         let mut att = 0;
         if pawn {
@@ -60,6 +68,10 @@ fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, va
                 targets |= push;
             }
         }
+        if targets == 0 {
+            continue;
+        }
+        let mover = b.kind(from);
         for to in marked_pos(targets) {
             if n == moves.len() {
                 break;
@@ -71,14 +83,19 @@ fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, va
             }
             let promotes = pawn && (to >> 3) == last_rank;
             let gain = victim + if promotes { vals[QUEEN_W as usize] - vals[mover as usize] } else { 0 };
-            moves[n] = (gain * 16 - vals[mover as usize] / 16, from, to, gain, promotes);
+            moves[n].write((gain * 16 - vals[mover as usize] / 16, from, to, gain, promotes));
             n += 1;
         }
     }
-    let moves = &mut moves[..n];
+    // SAFETY: the first `n` are written.
+    let moves = unsafe { &mut *(&mut moves[..n] as *mut [_] as *mut [(i32, i32, i32, i32, bool)]) };
     moves.sort_unstable_by(|a, b| b.0.cmp(&a.0));
     let mut best = 0;
     for &(_, from, to, gain, promotes) in moves.iter() {
+        // (The reply never gains less than nothing, so this one gains no more than it takes.)
+        if gain <= alpha {
+            continue;
+        }
         let mut nb = *b;
         if promotes {
             nb.clear_square(from);
@@ -89,9 +106,10 @@ fn search(b: &Board, c: bool, alpha: i32, beta: i32, depth: i32, height: i32, va
         if has_physical_check(&nb, c) {
             continue;
         }
-        let v = gain - search(&nb, !c, gain - beta, gain - alpha, depth - 1, height, vals);
+        let v = gain - search(&nb, !c, gain - beta, gain - alpha, depth - 1, height, vals, &mut None);
         if v > best {
             best = v;
+            *first = Some((from as u8, to as u8));
             if v > alpha {
                 alpha = v;
                 if v >= beta {

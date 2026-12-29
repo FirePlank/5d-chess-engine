@@ -154,13 +154,19 @@ impl Net {
         for (l, a) in acc.iter_mut().enumerate() {
             *a = _mm256_loadu_ps(self.b1.as_ptr().add(8 * l));
         }
+        // The non-zero inputs first, without branching on each, then only those in order.
+        let mut nz = [0u8; NI];
+        let mut n = 0;
         for (i, &xi) in x.iter().enumerate() {
-            if xi != 0.0 {
-                let v = _mm256_set1_ps(xi);
-                let row = w1.add(i * h1);
-                for (l, a) in acc.iter_mut().enumerate() {
-                    *a = _mm256_add_ps(*a, _mm256_mul_ps(_mm256_loadu_ps(row.add(8 * l)), v));
-                }
+            *nz.get_unchecked_mut(n) = i as u8;
+            n += (xi != 0.0) as usize;
+        }
+        for &i in &nz[..n] {
+            let i = i as usize;
+            let v = _mm256_set1_ps(*x.get_unchecked(i));
+            let row = w1.add(i * h1);
+            for (l, a) in acc.iter_mut().enumerate() {
+                *a = _mm256_add_ps(*a, _mm256_mul_ps(_mm256_loadu_ps(row.add(8 * l)), v));
             }
         }
         let (zero, one) = (_mm256_setzero_ps(), _mm256_set1_ps(1.0));
@@ -171,13 +177,18 @@ impl Net {
         let b2 = self.b2.as_ptr();
         let mut a2 = [_mm256_loadu_ps(b2), _mm256_loadu_ps(b2.add(8)), _mm256_loadu_ps(b2.add(16)), _mm256_loadu_ps(b2.add(24))];
         let w2 = self.w2t.as_ptr();
+        let mut nz = [0u8; 128];
+        let mut n = 0;
         for (j, &aj) in a1[..h1].iter().enumerate() {
-            if aj != 0.0 {
-                let v = _mm256_set1_ps(aj);
-                let row = w2.add(j * 32);
-                for (k, a) in a2.iter_mut().enumerate() {
-                    *a = _mm256_add_ps(*a, _mm256_mul_ps(_mm256_loadu_ps(row.add(8 * k)), v));
-                }
+            *nz.get_unchecked_mut(n) = j as u8;
+            n += (aj != 0.0) as usize;
+        }
+        for &j in &nz[..n] {
+            let j = j as usize;
+            let v = _mm256_set1_ps(*a1.get_unchecked(j));
+            let row = w2.add(j * 32);
+            for (k, a) in a2.iter_mut().enumerate() {
+                *a = _mm256_add_ps(*a, _mm256_mul_ps(_mm256_loadu_ps(row.add(8 * k)), v));
             }
         }
         let mut t = [0f32; 32];
