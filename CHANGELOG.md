@@ -12,6 +12,11 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- Atomic, Duck and Hex: the networks are trained on twice as many games, half of them played by the first ones. They play
+  about 90 Elo better again (+90 ± 25 at 0.15 s per move, 732 games).
+
 ## [3.4.0] - 2026-12-29
 
 **Atomic, Duck and Hex play about 105 Elo better, standard 5D about 8 Elo (+7.9 ± 6.9 over 3.3.5, 6,310 games).**
