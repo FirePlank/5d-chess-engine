@@ -14,6 +14,18 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
+- Atomic, Duck and Hex: the networks went through three more rounds of training on games they played themselves. Each
+  round plays better than the one before it at 0.15 s per move: +90 ± 25 (732 games), +89 ± 19 (1,370 games) and
+  +53 ± 18 (1,350 games).
+
+## [3.4.0] - 2026-12-29
+
+**Atomic, Duck and Hex play about 105 Elo better, standard 5D about 8 Elo (+7.9 ± 6.9 over 3.3.5, 6,310 games).**
+
+### Changed
+
+- Atomic, Duck and Hex: a small network for each that sees where every piece stands on every board. They play about 105
+  Elo better (+105 ± 8 at 0.3 s per move, 6,650 games).
 - About 1 to 2% faster with the same search, most with several timelines.
 - Fewer late moves are looked at near the end of a line, and an early cutoff needs a wider margin.
 
@@ -434,7 +446,8 @@ The first packaged release. Development began on 2026-10-15; everything before t
 - The standard game with full 5D rules on boards up to 8x8 and all fairy pieces, over 5DUCI: clocks with increment and delay, `MultiPV`, `Threads`, `Hash`, an optional opening book (`OwnBook`) and strength levels 1 to 8 (`Skill Level`)
 - An evaluation made of a neural network (75%) and handcrafted terms (25%)
 
-[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.5...HEAD
+[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.0...HEAD
+[3.4.0]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.5...v3.4.0
 [3.3.5]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.4...v3.3.5
 [3.3.4]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.3...v3.3.4
 [3.3.3]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.2...v3.3.3

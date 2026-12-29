@@ -12,6 +12,7 @@ pub mod four;
 pub mod four_api;
 pub mod four_search;
 pub mod net;
+pub mod pnet;
 pub mod play;
 pub mod pos;
 pub mod search;
