@@ -20,6 +20,7 @@
 //!   (PUZZLEGEN_TRACE=1 prints the engine's info lines; PUZZLEGEN_SEARCH_SECS sets the stuck-search limit.)
 //!   puzzlegen [--games FILE...] [--out games/puzzles/puzzles.jsonl] [--threads N]
 //!             [--max-files N] [--max-games N] [--per-game N] [--dry-run] [--rate-only]
+//!             [--human games.tsv out.jsonl] [--enrich out.jsonl]
 //!             [--export site.jsonl [--shard I/N] [--deep-nodes N]]
 //!             [--screen-nodes N] [--verify-nodes N] [--key-nodes N] [--cook-nodes N]
 //!             [--defend-nodes N] [--rate-nodes N] [--budget-secs N]
@@ -81,6 +82,16 @@ const MAX_LEAD: i32 = 2400;
 const MIN_GAP: usize = 4;
 /// How many of the solver's turns the start may be moved back to where the forced line begins.
 const MAX_REWIND: usize = 4;
+/// A final mate is kept with at most this many timelines.
+const FINAL_MATE_TIMELINES: i32 = 3;
+/// A move wins material when the solver's lead grows by this much (their turn again).
+const PAYOFF_GAIN: i32 = 250;
+/// Most actions of the engine's line searched past the puzzle for its payoff.
+const CONT_MAX: usize = 8;
+/// Node budgets a fresh search is given, in turn, until it plays a step's key moves.
+const FIND_LADDER: [u64; 6] = [250, 1_000, 4_000, 16_000, 64_000, 256_000];
+/// A step none of them finds.
+const FIND_MISS: u64 = 1_024_000;
 /// A mate shot's game ends in the mover's checkmate within this many of their turns.
 const MATE_SHOT_WITHIN: usize = 12;
 /// Screen: a second idea (sharing no move with the first) this good wins as well, whatever a
@@ -155,6 +166,16 @@ struct Cfg {
     defend_nodes: u64,
     rate_nodes: u64,
     budget: Duration,
+    /// Final checkmates of the games as mate-in-one candidates (the beginners' puzzles).
+    final_mates: bool,
+    /// Which checkmates people find: games file, output (`human_mates`).
+    human: Option<(PathBuf, PathBuf)>,
+    /// Most candidates replayed and searched (taken evenly over the files), 0: all.
+    max_cands: usize,
+    /// Rewrite `out` with the idea features (`enrich`) and the new ratings into this file.
+    enrich: Option<PathBuf>,
+    /// Check the site's puzzles (one per line, the site's format) with the current engine.
+    audit: Option<(PathBuf, PathBuf)>,
 }
 
 impl Default for Cfg {
@@ -178,6 +199,11 @@ impl Default for Cfg {
             defend_nodes: 150_000,
             rate_nodes: 400_000,
             budget: Duration::from_secs(150),
+            final_mates: false,
+            human: None,
+            max_cands: 0,
+            enrich: None,
+            audit: None,
         }
     }
 }
@@ -189,6 +215,7 @@ fn parse_args() -> Cfg {
         let mut val = || args.next().unwrap_or_default();
         match a.as_str() {
             "--games" => cfg.games.push(PathBuf::from(val())),
+            "--games-list" => cfg.games.extend(std::fs::read_to_string(val()).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from)),
             "--out" => cfg.out = PathBuf::from(val()),
             "--threads" => cfg.threads = val().parse().unwrap_or(cfg.threads),
             "--max-files" => cfg.max_files = val().parse().unwrap_or(usize::MAX),
@@ -213,6 +240,18 @@ fn parse_args() -> Cfg {
             "--defend-nodes" => cfg.defend_nodes = val().parse().unwrap_or(cfg.defend_nodes),
             "--rate-nodes" => cfg.rate_nodes = val().parse().unwrap_or(cfg.rate_nodes),
             "--budget-secs" => cfg.budget = Duration::from_secs(val().parse().unwrap_or(150)),
+            "--human" => {
+                let a = PathBuf::from(val());
+                cfg.human = Some((a, PathBuf::from(args.next().unwrap_or_default())));
+            }
+            "--final-mates" => cfg.final_mates = true,
+            "--max-cands" => cfg.max_cands = val().parse().unwrap_or(0),
+            "--enrich" => cfg.enrich = Some(PathBuf::from(val())),
+            "--audit" => {
+                let a = PathBuf::from(val());
+                let b = PathBuf::from(args.next().unwrap_or_default());
+                cfg.audit = Some((a, b));
+            }
             "--help" | "-h" => {
                 println!("{}", include_str!("puzzlegen.rs").lines().take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!").trim_start_matches(' ')).collect::<Vec<_>>().join("\n"));
                 std::process::exit(0);
@@ -254,6 +293,9 @@ enum Source {
     /// The mover was holding, then the next score showed them lost: the position before
     /// their action asks for the only defence.
     MissedSave,
+    /// The game's last action, a checkmate: a mate in one (any mating action is right), kept
+    /// only on a few timelines, for beginners.
+    FinalMate,
 }
 
 impl Source {
@@ -262,6 +304,7 @@ impl Source {
             Source::TurningPoint => "turning_point",
             Source::MateShot => "mate_shot",
             Source::MissedSave => "missed_save",
+            Source::FinalMate => "final_mate",
         }
     }
 }
@@ -285,7 +328,7 @@ struct Cand {
 /// A game and its candidates: (ply, source, the recorded score there).
 type Scanned = (Game, Vec<(usize, Source, i32)>);
 
-fn scan_game(line: &str, file: &str, per_game: usize) -> Option<Scanned> {
+fn scan_game(line: &str, file: &str, per_game: usize, final_mates: bool) -> Option<Scanned> {
     let j = Json::parse(line).ok()?;
     // Scores in reported centipawns only (records before `eval_scale` used internal units).
     if j.get("eval_scale").int() != Some(4800) {
@@ -357,6 +400,10 @@ fn scan_game(line: &str, file: &str, per_game: usize) -> Option<Scanned> {
             out.push((off + i, src, s));
         }
     }
+    // The final mate, apart from the cap: the winner's last action checkmated.
+    if final_mates && mated_at_end && result(last) == 1.0 {
+        out.push((off + last, Source::FinalMate, GAME_MATE));
+    }
     if out.is_empty() {
         return None;
     }
@@ -383,7 +430,7 @@ fn scan(cfg: &Cfg) -> Vec<Cand> {
                     if games_seen.fetch_add(1, Ordering::Relaxed) >= cfg.max_games {
                         break;
                     }
-                    if let Some((g, cands)) = scan_game(&line, &name, cfg.per_game) {
+                    if let Some((g, cands)) = scan_game(&line, &name, cfg.per_game, cfg.final_mates) {
                         let g = Arc::new(g);
                         for (ply, source, scan_eval) in cands {
                             local.push(Cand { game: Arc::clone(&g), ply, source, scan_eval });
@@ -478,6 +525,8 @@ fn mated(s: &State) -> Option<bool> {
 struct Line {
     score: i32,
     action: String,
+    /// The principal variation, one action per entry (the first is `action`).
+    pv: Vec<String>,
 }
 
 struct Searched {
@@ -562,7 +611,7 @@ impl Engine {
             && let Some(a) = best
         {
             let action = a.moves().iter().map(|m| m.to_string()).collect::<Vec<_>>().join(" ");
-            out.push(Line { score: score_of(self.ab.last_score(), self.ab.last_proven()), action });
+            out.push(Line { score: score_of(self.ab.last_score(), self.ab.last_proven()), pv: vec![action.clone()], action });
         }
         Searched { lines: out, by_depth }
     }
@@ -604,7 +653,8 @@ fn parse_info(info: &str) -> Option<(i32, usize, Line)> {
     if action.is_empty() {
         return None;
     }
-    Some((depth, k, Line { score, action: action.join(" ") }))
+    let pv: Vec<String> = t[pi + 1..].split(|w| *w == "submit").map(|a| a.join(" ")).filter(|a| !a.is_empty()).collect();
+    Some((depth, k, Line { score, action: action.join(" "), pv }))
 }
 
 /// A move of an action's text ("(0T5)b3(0T1)f7", "(0T2)h7h8N").
@@ -697,8 +747,8 @@ mod rej {
     pub const OK: usize = 8;
     pub const N: usize = 9;
     pub static COUNTS: [AtomicUsize; N] = [const { AtomicUsize::new(0) }; N];
-    pub static SRC_SEEN: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
-    pub static SRC_OK: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+    pub static SRC_SEEN: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+    pub static SRC_OK: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
     pub fn hit(k: usize) {
         COUNTS[k].fetch_add(1, Ordering::Relaxed);
     }
@@ -719,7 +769,7 @@ mod rej {
             println!("  {:<34}{:>8}", n, COUNTS[i].load(Ordering::Relaxed));
         }
         println!("  by source (seen / kept):");
-        for (i, n) in ["turning_point", "mate_shot", "missed_save"].iter().enumerate() {
+        for (i, n) in ["turning_point", "mate_shot", "missed_save", "final_mate"].iter().enumerate() {
             let ok = SRC_OK[i].load(Ordering::Relaxed);
             let seen = SRC_SEEN[i].load(Ordering::Relaxed);
             println!("    {n:<16}{seen:>8}{ok:>8}  {:>5.1}%", if seen > 0 { 100.0 * ok as f64 / seen as f64 } else { 0.0 });
@@ -761,7 +811,7 @@ fn solver_turn(e: &mut Engine, s: &State, win: bool, nodes: u64, key_nodes: u64)
     }
 }
 
-fn cook(e: &mut Engine, start: &State, solver: bool, win: bool, cfg: &Cfg, deadline: Instant) -> Option<Cooked> {
+fn cook(e: &mut Engine, start: &State, solver: bool, win: bool, any_mate: bool, cfg: &Cfg, deadline: Instant) -> Option<Cooked> {
     let mut s = start.clone();
     let mut line: Vec<String> = Vec::new();
     let mut keys: Vec<Vec<String>> = Vec::new();
@@ -780,7 +830,7 @@ fn cook(e: &mut Engine, start: &State, solver: bool, win: bool, cfg: &Cfg, deadl
         if s.get_present().1 == solver {
             let Some((turn, score, runner)) = solver_turn(e, &s, win, cfg.cook_nodes, cfg.key_nodes) else { break };
             // The first turn is the puzzle itself: several mates in one is no puzzle.
-            if line.is_empty() && turn.keys.is_empty() {
+            if line.is_empty() && turn.keys.is_empty() && !any_mate {
                 return None;
             }
             if line.is_empty() {
@@ -1121,6 +1171,365 @@ fn semimoves(s: &State) -> (usize, usize) {
     (all, forcing)
 }
 
+// ---------------------------------------------------------------------------
+// stage 4b: what a person has to see (sight)
+// ---------------------------------------------------------------------------
+
+/// Longest enumeration of a position's actions for its mates.
+const SIGHT_SECS: f64 = 1.5;
+/// Most mates of a position compared for the simplest.
+const SIGHT_MATES: usize = 400;
+/// Nodes to find the mate that the key moves of a mating action force next turn.
+const KEYS_MATE_NODES: u64 = 60_000;
+
+/// What finding one action takes from a person: which of its moves matter, where its check comes
+/// from, and what looks right but is not. Taken from the answer itself, never from the engine's
+/// effort: a search tries every travel and check as a matter of course, people do not.
+#[derive(Clone, Default, Debug, PartialEq)]
+struct Sight {
+    /// The moves that matter and the most demanding kind among them (0 board, 1 jump, 2 branch).
+    keys: usize,
+    travel: usize,
+    /// A check on the king's own board, and whether that board alone looks like checkmate.
+    own_check: bool,
+    looks_mate: bool,
+    /// Checks from another board: how near the nearest is (turns plus timelines), whether one
+    /// comes from a piece that did not move, and whether one hits a king in the past.
+    cross_reach: i32,
+    unmoved: bool,
+    past_king: bool,
+    /// Ends the game; then the defender's travels that had to be ruled out.
+    mate: bool,
+    escapes: usize,
+    /// Checks that look like checkmate on their board and are not; all the checks that fail.
+    fake_mates: usize,
+    failing_checks: usize,
+    /// Boards to play, timelines in play, moves to choose from and the travels among them.
+    boards: usize,
+    lines: usize,
+    choices: usize,
+    travel_choices: usize,
+    /// All actions tried and how many of them mate (0: not counted).
+    actions: usize,
+    mates: usize,
+}
+
+/// Moves of the side to move, one board's each: (all, travels).
+fn semimove_kinds(s: &State) -> (usize, usize) {
+    let (info, _) = HcInfo::build_hc(s);
+    let (mut all, mut travels) = (0, 0);
+    for n in 0..info.dimension().min(info.first_branch_axis() + 1) {
+        for i in 1..info.axis_len(n) {
+            match info.entry(n, i as u32) {
+                Entry::Physical { .. } => all += 1,
+                Entry::Arriving { .. } => {
+                    all += 1;
+                    travels += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    (all, travels)
+}
+
+/// Whether a board on which the side to move is in check leaves it no move there: checkmate, to
+/// someone looking at that board alone.
+fn board_looks_mated(s: &State, l: i32) -> bool {
+    let (info, _) = HcInfo::build_hc(s);
+    let Some(n) = info.line_to_axis(l) else { return false };
+    !(1..info.axis_len(n)).any(|i| matches!(info.entry(n, i as u32), Entry::Physical { .. }))
+}
+
+/// The checks of `after` and where they come from, for the action `moves` of `before`.
+fn sight_of(before: &State, moves: &[FullMove], keys: &[FullMove], after: &State) -> Sight {
+    let mut f = Sight { keys: keys.len().max(1), ..Default::default() };
+    f.travel = keys.iter().map(|m| kind_of(before, m) as usize).max().unwrap_or(0);
+    let ph = after.phantom();
+    let attacker = !after.get_present().1;
+    let mut reach = i32::MAX;
+    for m in CheckPosition::for_phantom(after).checks(attacker, true) {
+        if m.from.tl() == m.to.tl() {
+            f.own_check = true;
+            f.looks_mate |= board_looks_mated(after, m.to.l());
+        } else {
+            reach = reach.min((m.from.t() - m.to.t()).abs() + (m.from.l() - m.to.l()).abs());
+            f.unmoved |= !moves.iter().any(|a| a.to.xy() == m.from.xy());
+        }
+        f.past_king |= m.to.t() < ph.get_timeline_end(m.to.l()).0;
+    }
+    f.cross_reach = if reach == i32::MAX { 0 } else { reach };
+    f
+}
+
+/// The position's part of `Sight`.
+fn sight_board(s: &State, f: &mut Sight) {
+    let present = s.get_present();
+    let (amin, amax) = s.get_active_range();
+    f.boards = (amin..=amax).filter(|&l| s.get_timeline_end(l) == present).count();
+    f.lines = (amax - amin + 1) as usize;
+    (f.choices, f.travel_choices) = semimove_kinds(s);
+}
+
+/// The easiest checkmate of `s` to see, with the mates and the checks that fail counted; None
+/// when no action tried in time mates. `known` is tried first.
+fn sight_mate(s: &State, known: &[FullMove]) -> Option<(Vec<FullMove>, Sight)> {
+    use kairos::core::action::Action;
+    use std::collections::HashMap;
+    let t0 = Instant::now();
+    let mut mates: Vec<(Vec<FullMove>, State)> = Vec::new();
+    // How often the rest of an action mates without one of its moves: (tried, mates).
+    let mut rest: HashMap<Vec<String>, (u32, u32)> = HashMap::new();
+    let without = |v: &[FullMove], k: usize| -> Vec<String> {
+        let mut r: Vec<String> = v.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, m)| m.to_string()).collect();
+        r.sort();
+        r
+    };
+    let (mut actions, mut checks, mut all_mates, mut fakes) = (0usize, 0usize, 0usize, HashSet::new());
+    let mut seen_known = known.is_empty();
+    let (info, ss) = HcInfo::build_hc(s);
+    for a in info.search(s, ss) {
+        if t0.elapsed().as_secs_f64() > SIGHT_SECS {
+            break;
+        }
+        let v = a.as_slice().to_vec();
+        let Some(c) = s.can_apply_action(&Action::from_seq(&a, s)) else { continue };
+        actions += 1;
+        let check = c.has_phantom_check();
+        let mate = check && count_actions(&c, 1) == 0;
+        for k in 0..v.len() {
+            let e = rest.entry(without(&v, k)).or_default();
+            e.0 += 1;
+            e.1 += mate as u32;
+        }
+        checks += check as usize;
+        if mate {
+            all_mates += 1;
+            seen_known |= v.len() == known.len() && known.iter().all(|m| v.contains(m));
+            if mates.len() < SIGHT_MATES {
+                mates.push((v, c));
+            }
+        } else if check && fakes.len() < 50 {
+            let looks = CheckPosition::for_phantom(&c).checks(!c.get_present().1, true).into_iter().find(|m| m.from.tl() == m.to.tl() && board_looks_mated(&c, m.to.l()));
+            if let Some(m) = looks {
+                fakes.insert((m.from.l(), m.from.xy(), m.to.xy()));
+            }
+        }
+    }
+    if !seen_known && let Some(c) = play(s, &known.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(" ")) && mated(&c) == Some(true) {
+        mates.push((known.to_vec(), c));
+        all_mates += 1;
+        actions += 1;
+    }
+    let mut board = Sight::default();
+    sight_board(s, &mut board);
+    let mut best: Option<(f64, Vec<FullMove>, Sight, State)> = None;
+    for (v, c) in mates {
+        // A move is only filler when many others in its place mate too, and so does the action
+        // without it, where that is legal: a jump that makes a spare timeline is needed even when
+        // several such jumps would do.
+        let filler = |k: usize| {
+            let r = without(&v, k);
+            let alone: Vec<String> = v.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, m)| m.to_string()).collect();
+            rest.get(&r).is_some_and(|r| r.1 * 3 >= r.0.max(1)) && (alone.is_empty() || play(s, &alone.join(" ")).is_none_or(|c| mated(&c) == Some(true)))
+        };
+        let mut keys: Vec<FullMove> = v.iter().enumerate().filter(|(k, _)| !filler(*k)).map(|(_, m)| *m).collect();
+        if keys.is_empty() {
+            keys.push(v[0]);
+        }
+        let mut f = sight_of(s, &v, &keys, &c);
+        (f.mate, f.boards, f.lines, f.choices, f.travel_choices) = (true, board.boards, board.lines, board.choices, board.travel_choices);
+        (f.fake_mates, f.failing_checks, f.actions, f.mates) = (fakes.len(), checks - all_mates.min(checks), actions, all_mates);
+        let cost = sight_cost(&f);
+        if std::env::var_os("PUZZLEGEN_DEBUG").is_some() {
+            eprintln!("  mate {cost:.0} keys {:?} of {:?}", keys.iter().map(|m| m.to_string()).collect::<Vec<_>>(), v.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        }
+        if best.as_ref().is_none_or(|b| cost < b.0) {
+            best = Some((cost, v, f, c));
+        }
+    }
+    let (_, v, mut f, c) = best?;
+    f.escapes = semimove_kinds(&c).1;
+    Some((v, f))
+}
+
+/// The smallest legal part of the mating action `moves` that keeps `keys` and does not mate, and the
+/// mate it forces next turn: what each of the two takes to see. None when it forces none so soon.
+fn keys_then_mate(e: &mut Engine, s: &State, moves: &[FullMove], keys: &[FullMove]) -> Option<Vec<Sight>> {
+    let rest: Vec<usize> = (0..moves.len()).filter(|&i| !keys.contains(&moves[i])).collect();
+    let mut parts: Vec<u32> = (0..1u32 << rest.len().min(8)).collect();
+    parts.sort_by_key(|b| b.count_ones());
+    for b in parts {
+        let part: Vec<FullMove> =
+            moves.iter().enumerate().filter(|(i, _)| rest.iter().position(|r| r == i).is_none_or(|k| b >> k & 1 == 1)).map(|(_, m)| *m).collect();
+        let Some(c) = play(s, &part.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(" ")) else { continue };
+        if mated(&c).is_some() {
+            continue;
+        }
+        let r = e.search(&c, KEYS_MATE_NODES, 1, &[]).lines.first().cloned()?;
+        if r.score != -(MATE_CP - 1) {
+            continue;
+        }
+        let next = play(&c, &r.action)?;
+        let mut f = sight_of(s, &part, keys, &c);
+        sight_board(s, &mut f);
+        return Some(vec![f, sight_mate(&next, &[])?.1]);
+    }
+    None
+}
+
+/// The sight of every solver step of a line.
+fn sight_line(e: &mut Engine, start: &State, line: &[String], keys: &[Vec<String>]) -> Option<Vec<Sight>> {
+    let mut s = start.clone();
+    let mut out = Vec::new();
+    for (k, action) in line.iter().enumerate() {
+        let after = play(&s, action)?;
+        if k % 2 == 0 {
+            let moves: Vec<FullMove> = action_moves(action).into_iter().map(|m| m.1).collect();
+            let ks: Vec<FullMove> = keys.get(k / 2).map(|v| v.iter().filter_map(|t| parse_move(t)).collect()).unwrap_or_default();
+            if !ks.is_empty() && k + 1 == line.len() && mated(&after) == Some(true) {
+                // The key moves decide the game, the rest of the action may only make it mate
+                // sooner: a person can do either, so the easier of the two counts.
+                let mut now = out.clone();
+                now.push(sight_mate(&s, &moves)?.1);
+                let later = keys_then_mate(e, &s, &moves, &ks).map(|v| out.iter().cloned().chain(v).collect::<Vec<_>>());
+                return Some(match later {
+                    Some(l) if steps_cost(&l) < steps_cost(&now) => l,
+                    _ => now,
+                });
+            }
+            out.push(if ks.is_empty() {
+                sight_mate(&s, &moves)?.1
+            } else {
+                let mut f = sight_of(&s, &moves, &ks, &after);
+                sight_board(&s, &mut f);
+                f.mate = mated(&after) == Some(true);
+                f
+            });
+        }
+        s = after;
+    }
+    Some(out)
+}
+
+fn sight_json(f: &Sight) -> Json {
+    obj![
+        ("keys", f.keys),
+        ("travel", f.travel),
+        ("own_check", f.own_check),
+        ("looks_mate", f.looks_mate),
+        ("cross_reach", f.cross_reach),
+        ("unmoved", f.unmoved),
+        ("past_king", f.past_king),
+        ("mate", f.mate),
+        ("escapes", f.escapes),
+        ("fake_mates", f.fake_mates),
+        ("failing_checks", f.failing_checks),
+        ("boards", f.boards),
+        ("lines", f.lines),
+        ("choices", f.choices),
+        ("travel_choices", f.travel_choices),
+        ("actions", f.actions),
+        ("mates", f.mates),
+    ]
+}
+
+fn sight_from_json(j: &Json) -> Sight {
+    let u = |k: &str| j.get(k).int().unwrap_or(0) as usize;
+    let b = |k: &str| j.get(k).bool().unwrap_or(false);
+    Sight {
+        keys: u("keys"),
+        travel: u("travel"),
+        own_check: b("own_check"),
+        looks_mate: b("looks_mate"),
+        cross_reach: u("cross_reach") as i32,
+        unmoved: b("unmoved"),
+        past_king: b("past_king"),
+        mate: b("mate"),
+        escapes: u("escapes"),
+        fake_mates: u("fake_mates"),
+        failing_checks: u("failing_checks"),
+        boards: u("boards"),
+        lines: u("lines"),
+        choices: u("choices"),
+        travel_choices: u("travel_choices"),
+        actions: u("actions"),
+        mates: u("mates"),
+    }
+}
+
+/// Which checkmates people find: for every action a person played in `src` (id, player, human
+/// colour, level, position, actions joined by " submit "), whether the position had a checkmate in one, how
+/// hard it is to see and whether they played one. One JSON line each into `dst`.
+fn human_mates(cfg: &Cfg, src: &Path, dst: &Path) {
+    let text = std::fs::read_to_string(src).unwrap_or_default();
+    let games: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    let next = AtomicUsize::new(0);
+    let out: Mutex<String> = Mutex::new(String::new());
+    let turns = AtomicUsize::new(0);
+    std::thread::scope(|sc| {
+        for _ in 0..cfg.threads {
+            sc.spawn(|| {
+                let mut e = Engine::new();
+                loop {
+                    let Some(g) = games.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    let Ok(mut s) = position_from_uci(g[4]) else { continue };
+                    for (ply, action) in g[5].split(" submit ").enumerate() {
+                        let Some(after) = play(&s, action) else { break };
+                        let colour = if s.get_present().1 { "2" } else { "1" };
+                        if g[2].contains(colour) {
+                            turns.fetch_add(1, Ordering::Relaxed);
+                            let found = mated(&after) == Some(true);
+                            let known: Vec<FullMove> = if found { action_moves(action).into_iter().map(|m| m.1).collect() } else { Vec::new() };
+                            let there = found || e.search(&s, 3000, 1, &[]).lines.first().is_some_and(|l| l.score == MATE_CP - 1);
+                            if there && let Some((v, f)) = sight_mate(&s, &known) {
+                                let j = obj![
+                                    ("game", g[0].to_string()),
+                                    ("who", g[1].to_string()),
+                                    ("colour", colour.to_string()),
+                                    ("level", g[3].to_string()),
+                                    ("ply", ply),
+                                    ("found", found),
+                                    ("best", v.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(" ")),
+                                    ("played", action.to_string()),
+                                    ("sight", sight_json(&f)),
+                                ];
+                                let mut o = out.lock().unwrap();
+                                j.write(&mut o);
+                                o.push('\n');
+                            }
+                        }
+                        s = after;
+                    }
+                }
+            });
+        }
+    });
+    let o = out.into_inner().unwrap();
+    println!("{} human turns, {} with a checkmate in one", turns.into_inner(), o.lines().count());
+    let _ = std::fs::write(dst, o);
+}
+
+/// Rating points a step takes to see. The weights are fitted (scripts/puzzles/fit_rating.py) on
+/// what people solved: the site's rated rounds and the checkmates in one people had in real games.
+fn sight_cost(f: &Sight) -> f64 {
+    let on = |x: bool, w: f64| if x { w } else { 0.0 };
+    let log = |n: usize| (n.max(1) as f64).log2();
+    // Checkmate that shows on the king's own board: what every chess player knows.
+    let plain = f.mate && f.own_check && f.looks_mate;
+    [0.0, 116.0, 212.0][f.travel.min(2)]
+        + 151.0 * f.keys.saturating_sub(1).min(3) as f64
+        + on(!f.own_check && (f.mate || f.cross_reach > 0), 148.0)
+        + on(f.mate && f.own_check && !f.looks_mate, 57.0)
+        + on(!plain, 37.0 * (f.cross_reach - 1).clamp(0, 6) as f64)
+        + 92.0 * log(f.boards)
+        + 49.0 * log(f.lines)
+        + 26.0 * (log(f.choices) - 5.0).max(0.0)
+        + on(f.mate, 9.0 * (log(f.escapes) - 2.0).max(0.0))
+        + 38.0 * f.fake_mates.min(2) as f64
+        + on(f.mate && f.mates > 0, 20.0 * (8.0 - log(f.mates)).max(0.0))
+}
+
 /// Everything about a puzzle's difficulty, stored with it so `--rate-only` re-rates exactly.
 #[derive(Clone, Default, Debug)]
 struct Features {
@@ -1163,6 +1572,16 @@ struct Features {
     span: i32,
     fork_peak: f64,
     mean_choice: f64,
+    /// The idea (`enrich`): the hardest step's find budget, the steps' log2(budget / 250) summed,
+    /// what the idea wins (0 nothing within reach, 1 material, 2 mate, 3 a save) and after how
+    /// many plies from the start.
+    find_nodes: u64,
+    find_sum: f64,
+    payoff: usize,
+    idea_plies: usize,
+    enriched: bool,
+    /// What a person has to see at each solver step (`sight_line`).
+    sight: Vec<Sight>,
 }
 
 /// The search-free features of `line` (with its key moves) from `start`.
@@ -1297,59 +1716,118 @@ fn n(v: f64, hi: f64) -> f64 {
     (v / hi).clamp(0.0, 1.0)
 }
 
-/// Absolute rating in Elo-like points, in two parts, as a person meets a puzzle:
-///
-/// - What they must understand before they can calculate at all (5D literacy). A beginner knows
-///   chess on one board; every 5D idea the answer needs raises the floor: playing several boards
-///   in one turn (the biggest step), reading several timelines, an answer that travels (through
-///   time, most of all when it branches a timeline), a check or mate from another board, a key
-///   action combining moves on several boards, and timelines the line creates. A mate in two on
-///   one board stays easy; the same mate with four timelines and three boards to play is not.
-/// - How much there is to calculate (the infinite-chess terms: line length, how hidden the key
-///   move is, precision, a quiet key move, a sacrifice), harder with every board to play.
-fn rating(f: &Features) -> i32 {
-    // ---- 5D literacy: the floor.
-    let boards = f.present_boards.max(1) as f64;
-    let multi_board = if boards >= 2.0 { 220.0 + 120.0 * boards.log2() } else { 0.0 };
-    let read = f.active_timelines.max(f.timelines).max(1) as f64;
-    let timelines = 150.0 * read.log2().min(4.0);
-    let travel = match f.key_kind {
-        2 => 250.0,
-        1 => 150.0,
-        _ => 0.0,
-    };
-    let travel_share = if f.plies > 0 { f.travel_turns as f64 / f.plies.div_ceil(2) as f64 } else { 0.0 };
-    let across = 150.0 * (0.6 * f.superphysical_checks + 0.4 * if f.superphysical_mate { 1.0 } else { 0.0 });
-    let combo = 120.0 * f.key_count.saturating_sub(1).min(2) as f64;
-    let branching = 60.0 * f.branches_created.min(3) as f64;
-    let literacy = multi_board + timelines + travel * (0.7 + 0.3 * travel_share) + across + combo + branching;
+/// The steps of a line together: the hardest in full, a share of the others.
+fn steps_cost(steps: &[Sight]) -> f64 {
+    let cost: Vec<f64> = steps.iter().map(sight_cost).collect();
+    let hardest = cost.iter().copied().fold(0.0, f64::max);
+    hardest + 0.30 * (cost.iter().sum::<f64>() - hardest) + 52.0 * steps.len().saturating_sub(1) as f64
+}
 
-    // ---- Calculation (the chess terms), harder the more boards there are to play.
-    let forcing = f.forcing.clamp(0.0, 1.0);
-    let mate_tail = ((f.mate_in as usize * 2).saturating_sub(1).saturating_sub(f.plies) as f64 * 0.2).min(2.0);
-    let calc = n(f.calc_load + mate_tail, 5.5);
-    // Engine order puts hundreds of 5D actions ahead of a hidden one: log-scaled.
-    let obscure = (0.60 * n(((f.shallow_rank + 1) as f64).log2(), 9.0) + 0.40 * n(f.depth_to_find.saturating_sub(2) as f64, 8.0)) * (0.50 + 0.50 * calc);
-    // Pieces that bear on the tactic.
-    let complex = n(f.relevant as f64, 60.0) * (0.35 + 0.65 * calc);
-    let precision = n(((f.mean_replies.max(1.0)).log2()) / 9.0, 1.0) * f.mean_choice;
-    let margin_edge = 1.0 - n(f.margin, 1.4);
-    let cands = forcing * f.forcing_candidates as f64 + (1.0 - forcing) * f.candidates as f64;
-    let width = n((cands.max(1.0)).log2() / 8.0, 1.0) * calc;
-    let spread = n(((f.span + 1) as f64).log2(), 3.0) * (0.4 + 0.6 * calc);
-    let chess = 1400.0 * calc * (1.0 - 0.45 * forcing)
-        + 400.0 * obscure
-        + 160.0 * complex
-        + 140.0 * spread
-        + 280.0 * f.fork_peak
-        + 140.0 * precision
-        + 50.0 * margin_edge
-        + 150.0 * if f.quiet_key { 1.0 } else { 0.0 }
-        + 120.0 * n(f.sacrifice as f64, 900.0)
-        + 60.0 * width
-        - 100.0 * if f.ends_in_mate { 1.0 } else { 0.0 };
-    let r = 500.0 + literacy + chess * (1.0 + 0.10 * boards.log2());
+/// Rating in Elo-like points, from what a person meets solving it: seeing the hardest step
+/// (`sight_cost`: travel, moves that must work together, checks from other boards, the boards and
+/// timelines to read, answers that look right and fail), a share of the other steps, how much
+/// search the moves take, and how far the idea's payoff is. A checkmate that shows on one board
+/// is about 530.
+fn rating(f: &Features) -> i32 {
+    let idea = match f.payoff {
+        1 | 2 => 26.0 * f.idea_plies.saturating_sub(1).min(10) as f64,
+        3 => 168.0,
+        _ => 250.0,
+    };
+    let r = 400.0
+        + steps_cost(&f.sight)
+        + if f.quiet_key { 62.0 } else { 0.0 }
+        + 50.0 * n(f.sacrifice as f64, 900.0)
+        + 30.0 * f.fork_peak
+        + 49.0 * (f.find_nodes.max(FIND_LADDER[0]) as f64 / FIND_LADDER[0] as f64).log2()
+        + idea;
     ((r / 10.0).round() as i32 * 10).clamp(400, 3200)
+}
+
+/// The idea features of a puzzle (`find_nodes`, `find_sum`, `payoff`, `idea_plies`) and the
+/// engine's line past it up to the payoff (shown after a solve: how the idea goes on), or None
+/// when the line does not replay.
+fn enrich(e: &mut Engine, start: &State, line: &[String], keys: &[Vec<String>], win: bool, cfg: &Cfg, f: &mut Features) -> Option<Json> {
+    let solver = start.get_present().1;
+    // Finding each step.
+    let mut s = start.clone();
+    let mut found: Vec<u64> = Vec::new();
+    for (k, action) in line.iter().enumerate() {
+        if k % 2 == 0 {
+            let ks = keys.get(k / 2).cloned().unwrap_or_default();
+            let n = FIND_LADDER
+                .iter()
+                .copied()
+                .find(|&n| {
+                    let r = e.search(&s, n, 1, &[]);
+                    r.lines.first().is_some_and(|l| {
+                        if ks.is_empty() {
+                            play(&s, &l.action).is_some_and(|c| mated(&c) == Some(true))
+                        } else {
+                            plays_keys(&l.action, &ks)
+                        }
+                    })
+                })
+                .unwrap_or(FIND_MISS);
+            found.push(n);
+        }
+        s = play(&s, action)?;
+    }
+    f.find_nodes = found.iter().copied().max().unwrap_or(FIND_LADDER[0]);
+    f.find_sum = found.iter().map(|&n| (n as f64 / FIND_LADDER[0] as f64).log2()).sum();
+    // The payoff: a mate, or material won with the solver to move again.
+    let lead0 = material_lead(start, solver);
+    let reached = |t: &State| -> Option<usize> {
+        if mated(t) == Some(true) && t.get_present().1 != solver {
+            return Some(2);
+        }
+        (t.get_present().1 == solver && material_lead(t, solver) - lead0 >= PAYOFF_GAIN).then_some(1)
+    };
+    let mut payoff: Option<(usize, usize)> = None;
+    let mut t = start.clone();
+    for (k, a) in line.iter().enumerate() {
+        t = play(&t, a)?;
+        if let Some(kind) = reached(&t) {
+            payoff = Some((kind, k + 1));
+            break;
+        }
+    }
+    let mut cont: Vec<String> = Vec::new();
+    if payoff.is_none() && mated(&t).is_none() {
+        let pv = e.search(&t, cfg.rate_nodes, 1, &[]).lines.first().map(|l| l.pv.clone()).unwrap_or_default();
+        let mut u = t.clone();
+        for a in pv.iter().take(CONT_MAX) {
+            let Some(n) = play(&u, a) else { break };
+            cont.push(a.clone());
+            u = n;
+            if let Some(kind) = reached(&u) {
+                payoff = Some((kind, line.len() + cont.len()));
+                break;
+            }
+            if mated(&u).is_some() {
+                break;
+            }
+        }
+    }
+    match payoff {
+        _ if !win => {
+            f.payoff = 3;
+            f.idea_plies = line.len();
+            cont.truncate(4);
+        }
+        Some((kind, plies)) => {
+            f.payoff = kind;
+            f.idea_plies = plies;
+        }
+        None => {
+            f.payoff = 0;
+            f.idea_plies = line.len() + CONT_MAX;
+            cont.truncate(6);
+        }
+    }
+    f.enriched = true;
+    f.sight = sight_line(e, start, line, keys)?;
+    Some(Json::Arr(cont.into_iter().map(Json::from).collect()))
 }
 
 fn themes(start: &State, line: &[String], keys: &[Vec<String>], f: &Features, win: bool, final_score: i32) -> BTreeSet<String> {
@@ -1413,6 +1891,20 @@ fn themes(start: &State, line: &[String], keys: &[Vec<String>], f: &Features, wi
     if f.superphysical_checks > 0.0 {
         t.insert("crossBoardCheck".into());
     }
+    // A step any checkmate solves has no key moves: its easiest checkmate says what it takes.
+    for (x, _) in f.sight.iter().zip(keys.iter().chain(std::iter::repeat(&Vec::new()))).filter(|(_, k)| k.is_empty()) {
+        if x.keys >= 2 {
+            t.insert("multiBoard".into());
+        }
+        if x.cross_reach > 0 && !x.own_check {
+            t.insert("crossBoardCheck".into());
+        }
+        match x.travel {
+            2 => t.extend(["timeTravel".to_string(), "branchingTravel".to_string()]),
+            1 => t.extend(["timelineJump".to_string()]),
+            _ => {}
+        }
+    }
     let mut s = start.clone();
     for (k, action) in line.iter().enumerate() {
         if k % 2 == 0 {
@@ -1474,7 +1966,16 @@ fn solve(e: &mut Engine, c: &Cand, cfg: &Cfg) -> Option<Json> {
     let timeouts = e.timeouts;
     let s = state_at(&c.game, c.ply)?;
     let solver = s.get_present().1;
-    if active_pieces(&s) < MIN_PIECES || count_actions(&s, 2) < 2 || material_lead(&s, solver) > MAX_LEAD {
+    let final_mate = c.source == Source::FinalMate;
+    if active_pieces(&s) < MIN_PIECES || count_actions(&s, 2) < 2 || (!final_mate && material_lead(&s, solver) > MAX_LEAD) {
+        rej::hit(rej::BAD_POSITION);
+        return None;
+    }
+    // A beginner's mate in one: few timelines to read.
+    if final_mate && {
+        let (lo, hi) = s.get_lines_range();
+        hi - lo + 1 > FINAL_MATE_TIMELINES
+    } {
         rej::hit(rej::BAD_POSITION);
         return None;
     }
@@ -1490,7 +1991,7 @@ fn solve(e: &mut Engine, c: &Cand, cfg: &Cfg) -> Option<Json> {
         let disjoint = action_moves(&l.action).iter().all(|m| !top_moves.contains(&m.1));
         disjoint && ((is_mate_win(top.score) && is_mate_win(l.score)) || l.score >= SCREEN_SECOND)
     });
-    if top.score < LOST_CEIL - 200 || other_wins {
+    if top.score < LOST_CEIL - 200 || (other_wins && !final_mate) {
         rej::hit(rej::SCREENED);
         return None;
     }
@@ -1507,18 +2008,24 @@ fn solve(e: &mut Engine, c: &Cand, cfg: &Cfg) -> Option<Json> {
     if std::env::var_os("PUZZLEGEN_DEBUG").is_some() {
         eprintln!("candidate {} {} best {} {}", c.game.file, c.ply, best.score, best.action);
     }
-    let Some((_, runner)) = key_moves(e, &s, &best, cfg.key_nodes) else {
-        rej::hit(rej::NOT_ONLY);
-        return None;
-    };
-    if !valid(best.score, runner) {
-        rej::hit(rej::NOT_ONLY);
+    if final_mate && best.score != MATE_CP - 1 {
+        rej::hit(rej::WEAK);
         return None;
     }
+    if !final_mate {
+        let Some((_, runner)) = key_moves(e, &s, &best, cfg.key_nodes) else {
+            rej::hit(rej::NOT_ONLY);
+            return None;
+        };
+        if !valid(best.score, runner) {
+            rej::hit(rej::NOT_ONLY);
+            return None;
+        }
+    }
     let win = wins(best.score);
-    let ply = rewind(e, c, win, cfg, deadline);
+    let ply = if final_mate { c.ply } else { rewind(e, c, win, cfg, deadline) };
     let start = state_at(&c.game, ply)?;
-    let Some(cooked) = cook(e, &start, solver, win, cfg, deadline) else {
+    let Some(cooked) = cook(e, &start, solver, win, final_mate, cfg, deadline) else {
         rej::hit(rej::COOK_FAILED);
         return None;
     };
@@ -1546,6 +2053,7 @@ fn solve(e: &mut Engine, c: &Cand, cfg: &Cfg) -> Option<Json> {
     if !f.ends_in_mate && is_mate_win(cooked.final_score) {
         f.mate_in = (cooked.keys.len() as i32 - 1) + (MATE_CP - cooked.final_score);
     }
+    let continuation = enrich(e, &start, &cooked.line, &cooked.keys, win, cfg, &mut f)?;
     let th = themes(&start, &cooked.line, &cooked.keys, &f, win, cooked.final_score);
     if e.timeouts != timeouts {
         rej::hit(rej::TIMEOUT);
@@ -1570,6 +2078,7 @@ fn solve(e: &mut Engine, c: &Cand, cfg: &Cfg) -> Option<Json> {
         ("final_eval", cooked.final_score),
         ("scan_eval", c.scan_eval),
         ("corpus", c.game.file.clone()),
+        ("continuation", continuation),
         ("features", features_json(&f)),
     ])
 }
@@ -1605,6 +2114,12 @@ fn features_json(f: &Features) -> Json {
         ("span", f.span),
         ("fork_peak", (f.fork_peak * 1000.0).round() / 1000.0),
         ("mean_choice", (f.mean_choice * 1000.0).round() / 1000.0),
+        ("find_nodes", f.find_nodes as usize),
+        ("find_sum", (f.find_sum * 100.0).round() / 100.0),
+        ("payoff", ["none", "material", "mate", "save"][f.payoff.min(3)]),
+        ("idea_plies", f.idea_plies),
+        ("enriched", f.enriched),
+        ("sight", Json::Arr(f.sight.iter().map(sight_json).collect())),
     ]
 }
 
@@ -1646,6 +2161,17 @@ fn features_from_json(j: &Json) -> Features {
         span: i("span") as i32,
         fork_peak: fl("fork_peak"),
         mean_choice: fl("mean_choice"),
+        find_nodes: i("find_nodes") as u64,
+        find_sum: fl("find_sum"),
+        payoff: match j.get("payoff").str() {
+            Some("material") => 1,
+            Some("mate") => 2,
+            Some("save") => 3,
+            _ => 0,
+        },
+        idea_plies: i("idea_plies") as usize,
+        enriched: b("enriched"),
+        sight: j.get("sight").arr().iter().map(sight_from_json).collect(),
     }
 }
 
@@ -1784,8 +2310,8 @@ fn texts(a: &kairos::core::action::MoveSeq) -> String {
 
 /// A stored puzzle as the site plays it. Besides the line, every solver step says how its
 /// answers are judged and what the defender plays back:
-///   - `accept`: "keys" when every action that plays all the key moves was found to keep the
-///     outcome (any such action is right), "list" when some did not (only `canonical` and the
+///   - `accept`: "keys" when every action that plays all the key moves was tried and keeps the
+///     outcome (any such action is right), "list" when some did not or were not tried (only `canonical` and the
 ///     listed `variants` are right when `complete`, else the site's engine must judge), and
 ///     "mates" for a mate in one with several mating actions (any mating action).
 ///   - `variants`: other right actions found, each with the defender's best reply to it, and
@@ -1872,7 +2398,10 @@ fn site_line(e: &mut Engine, p: &Json, cfg: &Cfg, start: &State, line: &[String]
             }
             return None;
         }
-        let all: Vec<_> = e.ab.node_order(&cur, ROOT_COUNT_CAP).into_iter().filter(|a| kmoves.iter().all(|m| a.contains(m))).collect();
+        let order = e.ab.node_order(&cur, ROOT_COUNT_CAP);
+        // A cut-off list proves nothing about the actions it lacks.
+        let whole = order.len() < ROOT_COUNT_CAP;
+        let all: Vec<_> = order.into_iter().filter(|a| kmoves.iter().all(|m| a.contains(m))).collect();
         let mut variants: Vec<Json> = Vec::new();
         let (mut tried, mut bad) = (0usize, 0usize);
         for a in all.iter().map(texts).filter(|t| *t != canon) {
@@ -1902,8 +2431,8 @@ fn site_line(e: &mut Engine, p: &Json, cfg: &Cfg, start: &State, line: &[String]
             }
             variants.push(Json::Obj(v.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
         }
-        let complete = tried == all.len().saturating_sub(1);
-        step.push(("accept", Json::from(if bad == 0 { "keys" } else { "list" })));
+        let complete = whole && tried == all.iter().map(texts).filter(|t| *t != canon).count();
+        step.push(("accept", Json::from(if bad == 0 && complete { "keys" } else { "list" })));
         step.push(("complete", Json::from(complete)));
         step.push(("examined", Json::from(tried)));
         step.push(("rejected", Json::from(bad)));
@@ -1944,6 +2473,8 @@ fn site_line(e: &mut Engine, p: &Json, cfg: &Cfg, start: &State, line: &[String]
         ("solution", Json::Arr(line.iter().map(|a| Json::from(a.clone())).collect())),
         ("verified_nodes", cfg.deep_nodes as usize),
         ("steps", Json::Arr(steps)),
+        ("continuation", p.get("continuation").clone()),
+        ("payoff", p.get("features").get("payoff").clone()),
     ])
 }
 
@@ -2005,6 +2536,184 @@ fn export_site(cfg: &Cfg, site: &Path) {
     );
 }
 
+/// The stored puzzles of `cfg.out` with their idea features and continuation (`enrich`) and
+/// the rating from them, into `dst`, easiest first. Puzzles enriched before are kept as they are.
+fn enrich_all(cfg: &Cfg, dst: &Path) {
+    let text = std::fs::read_to_string(&cfg.out).unwrap_or_default();
+    let puzzles: Vec<Json> = text.lines().filter_map(|l| Json::parse(l).ok()).collect();
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<Json>> = Mutex::new(Vec::new());
+    std::thread::scope(|sc| {
+        for _ in 0..cfg.threads {
+            sc.spawn(|| {
+                let mut e = Engine::new();
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(p) = puzzles.get(k) else { break };
+                    let mut f = features_from_json(p.get("features"));
+                    let mut cont = p.get("continuation").clone();
+                    let mut extra: Vec<String> = Vec::new();
+                    if !f.enriched || f.sight.is_empty() {
+                        let Some(start) = p.get("position").str().and_then(|t| position_from_uci(t).ok()) else { continue };
+                        let line: Vec<String> = p.get("solution").arr().iter().filter_map(|x| x.str().map(String::from)).collect();
+                        // Any mating action is right at a step without keys (the site's puzzles keep
+                        // them by step, the generator's in `key_moves`).
+                        let list = |j: &Json| -> Vec<String> { j.arr().iter().filter_map(|x| x.str().map(String::from)).collect() };
+                        let keys: Vec<Vec<String>> = match p.get("steps").arr() {
+                            [] => p.get("key_moves").arr().iter().map(list).collect(),
+                            st => st.iter().map(|x| list(x.get("keys"))).collect(),
+                        };
+                        let win = p.get("outcome").str() == Some("win");
+                        if f.enriched {
+                            match sight_line(&mut e, &start, &line, &keys) {
+                                Some(v) => {
+                                    f.sight = v;
+                                    let score = if f.ends_in_mate { MATE_CP - f.mate_in } else { 0 };
+                                    let now = themes(&start, &line, &keys, &f, win, score);
+                                    for t in ["multiBoard", "crossBoardCheck", "timeTravel", "branchingTravel", "timelineJump"] {
+                                        if now.contains(t) {
+                                            extra.push(t.to_string());
+                                        }
+                                    }
+                                }
+                                None => eprintln!("no sight: {}", p.get("id").str().unwrap_or("")),
+                            }
+                        } else {
+                            match enrich(&mut e, &start, &line, &keys, win, cfg, &mut f) {
+                                Some(c) => cont = c,
+                                None => continue,
+                            }
+                        }
+                    }
+                    let mut q = p.clone();
+                    if let Json::Obj(kv) = &mut q {
+                        kv.retain(|e| e.0 != "features" && e.0 != "continuation");
+                        for e in kv.iter_mut() {
+                            if e.0 == "rating" {
+                                e.1 = Json::from(rating(&f));
+                            }
+                            if e.0 == "themes" && !extra.is_empty() {
+                                let mut t: BTreeSet<String> = e.1.arr().iter().filter_map(|x| x.str().map(String::from)).collect();
+                                t.extend(extra.iter().cloned());
+                                e.1 = Json::from(t.into_iter().collect::<Vec<_>>());
+                            }
+                        }
+                        kv.push(("continuation".to_string(), cont));
+                        kv.push(("features".to_string(), features_json(&f)));
+                    }
+                    done.lock().unwrap().push(q);
+                    if (k + 1).is_multiple_of(50) {
+                        println!("  {} of {} enriched", k + 1, puzzles.len());
+                    }
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|p| p.get("rating").int().unwrap_or(0));
+    let mut body = String::new();
+    for p in &done {
+        p.write(&mut body);
+        body.push('\n');
+    }
+    let _ = std::fs::write(dst, body);
+    report(&done, dst);
+}
+
+/// Actions tried, and nodes a search, for a win other than checkmate (`other_win`).
+const OTHER_TRIED: usize = 10;
+const OTHER_NODES: u64 = 4_000;
+
+/// An action of `s` that does not mate at once and wins all the same, if one of the first in the
+/// search's order does (a lower bound: more may). lichess drops such a mate in one: the checkmate
+/// is not needed to win.
+fn other_win(e: &mut Engine, s: &State) -> Option<(String, i32)> {
+    let mut tried = 0;
+    for a in e.ab.node_order(s, 256).iter().map(texts) {
+        let Some(c) = play(s, &a) else { continue };
+        if mated(&c).is_some() {
+            continue;
+        }
+        let score = after_score(e, &c, OTHER_NODES)?;
+        if wins(score) {
+            return Some((a, score));
+        }
+        tried += 1;
+        if tried == OTHER_TRIED {
+            break;
+        }
+    }
+    None
+}
+
+/// One site puzzle checked with the current engine at `nodes` a search: every step's position
+/// still wins (or holds), its key moves are still the only idea, and the answer still keeps it.
+/// "ok", or why not.
+fn audit_one(e: &mut Engine, p: &Json, nodes: u64) -> String {
+    let Some(mut cur) = p.get("position").str().and_then(|t| position_from_uci(t).ok()) else { return "position".into() };
+    let win = p.get("outcome").str() == Some("win");
+    let timeouts = e.timeouts;
+    let mut verdict = String::from("ok");
+    for (i, st) in p.get("steps").arr().iter().enumerate() {
+        let Some(canon) = st.get("canonical").str() else { return "step".into() };
+        let keys: Vec<String> = st.get("keys").arr().iter().filter_map(|x| x.str().map(String::from)).collect();
+        let Some(child) = play(&cur, canon) else { return format!("illegal step {i}") };
+        if keys.is_empty() {
+            if mated(&child) != Some(true) {
+                return format!("no mate at step {i}");
+            }
+            if let Some((a, score)) = other_win(e, &cur) {
+                verdict = format!("another action wins too at step {i}: {score} {a}");
+            }
+            break;
+        }
+        match deep_keys(e, &cur, win, canon, nodes) {
+            Some(dk) if keys.iter().all(|k| dk.contains(k)) => {}
+            Some(_) => verdict = format!("fewer keys at step {i}"),
+            None => return format!("not the only idea at step {i}"),
+        }
+        match after_score(e, &child, nodes) {
+            Some(r) if if win { wins(r) } else { r >= HOLD_FLOOR } => {}
+            _ => return format!("answer fails at step {i}"),
+        }
+        let Some(reply) = st.get("reply").str() else { break };
+        let Some(n) = play(&child, reply) else { return format!("illegal reply {i}") };
+        cur = n;
+    }
+    if e.timeouts != timeouts {
+        return "timeout".into();
+    }
+    verdict
+}
+
+/// `audit_one` for every puzzle of `src` (the site's format), into `dst` (id and verdict a line).
+fn audit_site(cfg: &Cfg, src: &Path, dst: &Path) {
+    let text = std::fs::read_to_string(src).unwrap_or_default();
+    let puzzles: Vec<Json> = text.lines().filter_map(|l| Json::parse(l).ok()).collect();
+    let next = AtomicUsize::new(0);
+    let out = Mutex::new(std::fs::File::create(dst).expect("audit output"));
+    std::thread::scope(|sc| {
+        for _ in 0..cfg.threads {
+            sc.spawn(|| {
+                let mut e = Engine::new();
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(p) = puzzles.get(k) else { break };
+                    let v = audit_one(&mut e, p, cfg.deep_nodes);
+                    let mut line = String::new();
+                    obj![("id", p.get("id").clone()), ("verdict", v)].write(&mut line);
+                    let mut f = out.lock().unwrap();
+                    let _ = writeln!(f, "{line}");
+                    let _ = f.flush();
+                    if (k + 1).is_multiple_of(50) {
+                        println!("  {} of {} audited", k + 1, puzzles.len());
+                    }
+                }
+            });
+        }
+    });
+}
+
 fn main() {
     let cfg = parse_args();
     if let Some(dir) = cfg.out.parent() {
@@ -2019,7 +2728,44 @@ fn main() {
         export_site(&cfg, site);
         return;
     }
+    if let Some((src, dst)) = &cfg.human {
+        human_mates(&cfg, src, dst);
+        return;
+    }
+    if let Some(dst) = &cfg.enrich {
+        enrich_all(&cfg, dst);
+        return;
+    }
+    if let Some((src, dst)) = &cfg.audit {
+        audit_site(&cfg, src, dst);
+        return;
+    }
     let mut cands = scan(&cfg);
+    // At most `max_cands` of each source, taken evenly over the files.
+    if cfg.max_cands > 0 {
+        let mut by: Vec<Vec<Cand>> = (0..4).map(|_| Vec::new()).collect();
+        for c in cands.drain(..) {
+            by[c.source as usize].push(c);
+        }
+        for v in by.iter_mut() {
+            if v.len() > cfg.max_cands {
+                let step = v.len() as f64 / cfg.max_cands as f64;
+                let picked: Vec<usize> = (0..cfg.max_cands).map(|i| (i as f64 * step) as usize).collect();
+                let mut k = 0;
+                let mut i = 0;
+                v.retain(|_| {
+                    let keep = picked.get(k) == Some(&i);
+                    if keep {
+                        k += 1;
+                    }
+                    i += 1;
+                    keep
+                });
+            }
+            cands.append(v);
+        }
+        println!("  sampled to {} candidates", cands.len());
+    }
     // One candidate per position.
     let mut seen: HashSet<u64> = HashSet::new();
     let done: HashSet<u64> = std::fs::read_to_string(progress_path(&cfg.out))
@@ -2033,12 +2779,26 @@ fn main() {
             keyed.push((h, c));
         }
     }
-    // Mate shots first (they survive most often), then turning points, then missed saves.
-    keyed.sort_by_key(|(_, c)| match c.source {
+    // The sources in turn (so a run stopped early has some of each): mate shots first (they
+    // survive most often), then turning points, missed saves and final mates.
+    let rank = |s: Source| match s {
         Source::MateShot => 0,
         Source::TurningPoint => 1,
         Source::MissedSave => 2,
-    });
+        Source::FinalMate => 3,
+    };
+    let mut seen_by = [0usize; 4];
+    let mut order: Vec<(usize, usize)> = keyed
+        .iter()
+        .map(|(_, c)| {
+            let r = rank(c.source);
+            seen_by[r] += 1;
+            (seen_by[r], r)
+        })
+        .collect();
+    let mut both: Vec<((usize, usize), (u64, Cand))> = order.drain(..).zip(keyed.drain(..)).collect();
+    both.sort_by_key(|b| b.0);
+    keyed = both.into_iter().map(|b| b.1).collect();
     println!("stage 1: {} unique positions to search ({} already done)", keyed.len(), done.len());
     if cfg.dry_run {
         let mut by: std::collections::BTreeMap<&str, usize> = Default::default();

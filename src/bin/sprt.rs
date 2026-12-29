@@ -11,7 +11,7 @@ use kairos::core::promotion::PromotionOptions;
 use kairos::core::state::{MateType, State};
 use kairos::core::variants::{apply_uci_moves, position_from_uci};
 use kairos::engine::ab::{AlphaBeta, MATE};
-use kairos::engine::{report_cp, Limits, OptionValue, REPORT_SCALE};
+use kairos::engine::{display_to_record, report_cp, Limits, OptionValue, REPORT_SCALE};
 use kairos::misc::ordering::{AxisOrders, HcOrdering};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -237,6 +237,9 @@ struct Proc {
     name: String,
     /// Last search score reported in an info line (mover's view; mates as +-20000).
     last_score: Option<i32>,
+    /// The engine displays scores per timeline count ("id scale timelines"): records convert
+    /// them back to the linear REPORT_SCALE.
+    tl_scale: bool,
     /// That info line's depth and the first action of its line (the moves before `submit`).
     last_depth: Option<i32>,
     last_pv: Option<String>,
@@ -317,7 +320,7 @@ impl Proc {
                 t.push_back(line);
             }
         });
-        let mut p = Proc { child, stdin, rx, name: name.into(), last_score: None, last_depth: None, last_pv: None, stderr, stderr_reader: Some(stderr_reader) };
+        let mut p = Proc { child, stdin, rx, name: name.into(), last_score: None, tl_scale: false, last_depth: None, last_pv: None, stderr, stderr_reader: Some(stderr_reader) };
         p.send("5duci")?;
         p.wait_for("5duciok", Duration::from_secs(30))?;
         p.send("setoption name debug value false")?;
@@ -338,6 +341,10 @@ impl Proc {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
                 Ok(l) if l.starts_with(prefix) => return Ok(l),
+                Ok(l) if l == "id scale timelines" => {
+                    self.tl_scale = true;
+                    continue;
+                }
                 Ok(l) if prefix == "bestmove" && l.starts_with("nobestmove") => return Ok(l),
                 Ok(l) => {
                     if l.starts_with("info")
@@ -701,6 +708,8 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
         pv_played: prog.pv_played.clone(),
         crash: None,
     };
+    // `State::repetition_key` of the game's positions, newest first (`web::tree::loops_of`).
+    let mut keys: Vec<u64> = Vec::new();
     loop {
         let player = s.get_present().1;
         // 0 = NEW, 1 = BASE
@@ -716,6 +725,12 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
                 _ => (GameResult::Draw, "stalemate"),
             };
             return Ok(finish(r.0, r.1.into(), prog));
+        }
+        // Seven times round an unbroken loop (the site's rule, docs/repetition_rule.md; mate and
+        // stalemate come first): a draw.
+        keys.insert(0, s.repetition_key());
+        if kairos::web::tree::loops_of(&keys) >= kairos::web::tree::REPETITION_DRAW {
+            return Ok(finish(GameResult::Draw, "repetition".into(), prog));
         }
         if prog.actions >= cfg.max_actions {
             return Ok(finish(GameResult::Draw, "action limit".into(), prog));
@@ -760,7 +775,12 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
                 None => return Ok(finish(new_result(false), "time forfeit".into(), prog)),
             }
         }
-        prog.evals.push(proc.last_score);
+        // Records keep the linear scale (eval_scale): a per-timeline display is converted back.
+        let ev = match proc.last_score {
+            Some(x) if proc.tl_scale && x.abs() < 20000 => Some(display_to_record(x, { let (a, b) = s.get_lines_range(); (b - a + 1).max(1) as usize })),
+            x => x,
+        };
+        prog.evals.push(ev);
         prog.depths.push(proc.last_depth);
         prog.pv_played.push(proc.last_pv.as_deref().is_some_and(|pv| reply.split_whitespace().skip(1).collect::<Vec<_>>().join(" ") == pv));
         if reply.starts_with("nobestmove") {
@@ -866,6 +886,11 @@ fn main() {
     let new_cmd = arg(&args, "--new").expect("--new <cmd>");
     let base_cmd = arg(&args, "--base").expect("--base <cmd>");
     let book: Vec<Opening> = arg(&args, "--book").map(|p| parse_book(&p)).unwrap_or_default();
+    // Generated openings repeat, which makes a match's error bars too small: never by accident.
+    if book.is_empty() && !args.iter().any(|a| a == "--unpaired" || a == "--generated-openings") {
+        eprintln!("no opening book: pass --book data/books/mixed.g (or --generated-openings to play without one)");
+        std::process::exit(2);
+    }
     let book_plies: usize = arg(&args, "--book-plies").and_then(|v| v.parse().ok()).unwrap_or(6);
     let conc: usize = arg(&args, "--concurrency").and_then(|v| v.parse().ok()).unwrap_or(8);
     let max_games: usize = arg(&args, "--max-games")

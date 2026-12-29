@@ -33,9 +33,11 @@
 #   again), and the shard download retries until the artifacts come.
 set -euo pipefail
 NAME=$1 BASE_SHA=$2 PATCH=$3 GAMES=$4 TC=${5:-tc 10+0.1} E0=${6:-0} E1=${7:-5}
-R=$(git rev-parse --show-toplevel); W="$R/../5d-sprt-branch"
+R=${ROOT:-$(git rev-parse --show-toplevel)}; W="$R/../5d-sprt-branch"
 [ "$PATCH" = "-" ] || PATCH=$(realpath "$PATCH")
 mkdir -p "$R/games/sprt"
+# A git network call, retried for 15 minutes.
+net() { for _ in $(seq 60); do "$@" && return; sleep 15; done; return 1; }
 # A gh call retried (60 s timeout each, a hung TLS handshake included) for up to GH_RETRY_S.
 ghr() {
   local o end=$(( $(date +%s) + ${GH_RETRY_S:-1800} )) n=0
@@ -51,7 +53,7 @@ REPO=$(ghr gh repo view --json nameWithOwner -q .nameWithOwner)
 if [ -n "${RUN_ID:-}" ]; then
   ID=$RUN_ID; SHA=$(ghr gh run view "$ID" --json headSha -q .headSha)
 else
-  git -C "$R" fetch -q origin
+  net git -C "$R" fetch -q origin
   if [ ! -d "$W" ]; then
     if git -C "$R" ls-remote --exit-code --heads origin sprt > /dev/null; then
       git -C "$R" worktree add -q -B sprt "$W" origin/sprt
@@ -60,16 +62,19 @@ else
     fi
   fi
   cd "$W"
-  git ls-remote --exit-code --heads origin sprt > /dev/null && git reset -q --hard origin/sprt
+  ! git rev-parse -q --verify origin/sprt > /dev/null || git reset -q --hard origin/sprt
   git merge -q --no-edit -m "merge main into sprt" "$BASE_SHA"
   if ! git diff --quiet "$BASE_SHA" HEAD -- . ':!.github/sprt.json'; then
     echo "sprt branch differs from $BASE_SHA outside .github/sprt.json; record or revert the last test first" >&2
     exit 1
   fi
   [ "$PATCH" = "-" ] || git apply "$PATCH"
+# Without a book every shard generates its own openings and they repeat a few of them hundreds of
+# times: only for self-play data.
+if [ -n "${SELFPLAY:-}" ]; then BK=""; else BK="${BOOK:-data/books/mixed.g}"; fi
   jq -n --arg n "$NAME" --arg o "${OLD_SHA:-$BASE_SHA}" --arg tc "$TC" --argjson g "$GAMES" \
         --argjson e0 "$E0" --argjson e1 "$E1" --argjson sh "${SHARDS:-40}" \
-        --arg na "${NEW_ARGS:-}" --arg oa "${OLD_ARGS:-}" --arg b "${BASE:-self}" --arg bk "${BOOK:-}" --argjson ms "$(( ${MAX_MIN:-20} * 60 - 360 ))" --argjson th "${THREADS:-1}"         --argjson sp "$([ -n "${SELFPLAY:-}" ] && echo true || echo false)" --argjson bp "${BOOK_PLIES:-10}" --argjson bm "${BOOK_MARGIN:-1200}" --argjson sb "${SEED_BASE:-0}" --arg tcn "${TC_NEW:-}" \
+        --arg na "${NEW_ARGS:-}" --arg oa "${OLD_ARGS:-}" --arg b "${BASE:-self}" --arg bk "$BK" --argjson ms "$(( ${MAX_MIN:-20} * 60 - 360 ))" --argjson th "${THREADS:-1}"         --argjson sp "$([ -n "${SELFPLAY:-}" ] && echo true || echo false)" --argjson bp "${BOOK_PLIES:-10}" --argjson bm "${BOOK_MARGIN:-1200}" --argjson sb "${SEED_BASE:-0}" --arg tcn "${TC_NEW:-}" \
         '{name:$n, old:$o, games:$g, shards:$sh, tc:$tc, elo0:$e0, elo1:$e1, new_args:$na, old_args:$oa, base:$b, book:$bk, max_seconds:$ms, threads:$th, selfplay:$sp, book_plies:$bp, book_margin:$bm, seed_base:$sb, tc_new:$tcn}' \
         > .github/sprt.json
   git add -A && git commit -q -m "test: $NAME"
@@ -77,8 +82,8 @@ else
   for try in 1 2 3 4 5; do git push -q origin sprt && break; [ $try = 5 ] && exit 1; sleep 10; done
   ID=""
   for _ in $(seq 60); do
-    ID=$(gh run list --branch sprt --limit 10 --json databaseId,headSha,workflowName \
-         -q ".[] | select(.headSha==\"$SHA\" and .workflowName==\"SPRT remote\") | .databaseId" | head -1)
+    ID=$(timeout 60 gh run list --branch sprt --limit 10 --json databaseId,headSha,workflowName \
+         -q ".[] | select(.headSha==\"$SHA\" and .workflowName==\"SPRT remote\") | .databaseId" | head -1) || true
     [ -n "$ID" ] && break; sleep 5
   done
 fi

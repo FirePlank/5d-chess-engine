@@ -78,7 +78,26 @@ pub fn eval<RU: Rules>(p: &Pos, s: usize) -> i32 {
 /// The handcrafted value for seat `s`, and with `feats` the net's inputs from `s`'s view
 /// (`s` is the seat to move whenever the search evaluates).
 pub fn eval_full<RU: Rules>(p: &Pos, s: usize, feats: Option<&mut [f32; NI]>) -> i32 {
+    eval_parts::<RU>(p, s, feats).0
+}
+
+/// Kairos's weaker levels: the value as a player who understands only `understanding` percent
+/// of the multiverse sees it. The board-local part (material, centralisation, pawn progress,
+/// king safety, every timeline's board at full weight) is always seen; the rest (timeline slots,
+/// boards to move, inactive timelines counting half, the residual net) only in part.
+pub fn eval_skill<RU: Rules>(p: &Pos, s: usize, understanding: i32) -> i32 {
+    let full = eval::<RU>(p, s);
+    if understanding >= 100 {
+        return full;
+    }
+    let local = eval_parts::<RU>(p, s, None).1;
+    local + ((full as i64 - local as i64) * understanding as i64 / 100) as i32
+}
+
+/// The handcrafted value for seat `s` and its board-local part (see [`eval_skill`]).
+fn eval_parts<RU: Rules>(p: &Pos, s: usize, feats: Option<&mut [f32; NI]>) -> (i32, i32) {
     let g = &*p.geo;
+    let mut local = [0i32; 2];
     // Per seat: [0..5) material counts P N B R Q on active boards, [5..10) on inactive ones,
     // 10 other pieces (active), 11 centralisation, 12 pawn progress, 13 king terms (pawns,
     // active), 14 active boards without its king, 15 timelines it created, 16 active boards it
@@ -174,6 +193,8 @@ pub fn eval_full<RU: Rules>(p: &Pos, s: usize, feats: Option<&mut [f32; NI]>) ->
         }
         sc[0] += side[0] * wt;
         sc[1] += side[1] * wt;
+        local[0] += side[0];
+        local[1] += side[1];
     }
     // Kairos's timeline slots: each seat may lead the other by one timeline and keep it active,
     // so a spare slot is a threat (a new active board) the other side can't answer in kind.
@@ -199,7 +220,7 @@ pub fn eval_full<RU: Rules>(p: &Pos, s: usize, feats: Option<&mut [f32; NI]>) ->
         gl[3] = p.must(s).len() as f32;
         gl[4] = if p.to_move() == s { 1.0 } else { 0.0 };
     }
-    base
+    (base, local[s] - local[1 - s] + if p.to_move() == s { tempo } else { -tempo })
 }
 
 /// The default timeline weights (slot, board to move), in centipawns.

@@ -154,7 +154,9 @@ def main():
         games = read_games(path)
         for g in games:
             reasons[g["reason"].split(" (")[0]] = reasons.get(g["reason"].split(" (")[0], 0) + 1
-            wdl[{1.0: 0, 0.5: 1, 0.0: 2}[float(g["score"])]] += 1
+            # (4-player free-for-all scores are placement fractions: above a half wins.)
+            sc = float(g["score"])
+            wdl[0 if sc > 0.5 else 2 if sc < 0.5 else 1] += 1
         counts = [x + y for x, y in zip(counts, pair_counts(games))]
         merged += games
     if a.out:

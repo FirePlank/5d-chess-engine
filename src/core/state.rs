@@ -101,6 +101,11 @@ impl State {
     pub fn hash(&self) -> u64 {
         self.m.hash() ^ (self.player as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ (self.present as u64).wrapping_mul(0xd6e8feb86659fd93)
     }
+    /// The repetition rule's key: the boards in play and the side to move, without their times
+    /// (see `Multiverse::repetition_hash`).
+    pub fn repetition_key(&self) -> u64 {
+        self.m.repetition_hash(tc_to_v(self.present, self.player), self.m.get_active_range()) ^ (self.player as u64).wrapping_mul(0x9e3779b97f4a7c15)
+    }
     /// Hash of the position in play: every timeline's last board, side to move and stored
     /// present, but none of the earlier boards. Positions reached by different move orders
     /// share it (the opening book's key: theory is move-order independent).
@@ -420,6 +425,20 @@ impl State {
             let (lo, hi) = self.get_lines_range();
             let cp = CheckPosition::with_range_in(self, lo, hi, b.take());
             let r = cp.first_check(attacker, true).is_some();
+            b.set(cp.into_buf());
+            r
+        })
+    }
+
+    /// Whether a pass on timeline `l`'s latest board would let the other side take a royal on
+    /// another board from there.
+    pub fn pass_checked(&self, l: i32) -> bool {
+        CHECK_BUF.with(|b| {
+            let (t, c) = self.m.get_timeline_end(l);
+            let (lo, hi) = self.get_lines_range();
+            let mut cp = CheckPosition::with_range_in(self, lo, hi, b.take());
+            cp.add_board(l, next_turn((t, c)), self.m.board(l, t, c));
+            let r = cp.first_check_in(!c, &[l]).is_some();
             b.set(cp.into_buf());
             r
         })

@@ -27,7 +27,10 @@
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. d4 {know} / Nf6 {play 10}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. e4 {play 2} / Nf6 {play 10}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. c4 {know} / Nf6 {play 10}
-[Board "Standard - Turn Zero"] [Mode "5D"] 1. c3 {know} / Nf6 {play 10}
+# 1. c3 (nikita, 12-20): 1...e6 is best, since it shuts out the Qa4-b3>>xf7 travel, which after
+# 1...Nf6 leads to games where White's kings go into exile (game HmSM1w). Nf6 stays, rarely.
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. c3 {know} / e6 {play 10}
+[Board "Standard - Turn Zero"] [Mode "5D"] 1. c3 {know} / Nf6 {play 2}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. Nc3 {know} / Nf6 {play 10}
 [Board "Standard - Turn Zero"] [Mode "5D"] 1. d3 {know} / Nf6 {play 10}
 

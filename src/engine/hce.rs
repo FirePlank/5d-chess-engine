@@ -281,36 +281,77 @@ pub fn tuned_weights() -> Weights {
     ])
 }
 
-#[inline(always)]
-pub(crate) fn centrality(sq: i32, w: i32, h: i32) -> i32 {
-    let x = sq & 7;
-    let y = sq >> 3;
-    let dx = (2 * x - (w - 1)).abs();
-    let dy = (2 * y - (h - 1)).abs();
-    ((w + h - 2) - dx - dy).max(0) / 2
+/// The files and the ranks at least 1, 2 and 3 squares in from the edges of a `w` x `h` board: a
+/// square's centrality is how many of the six it is in.
+#[inline]
+fn inner(w: i32, h: i32) -> [Bitboard; 6] {
+    std::array::from_fn(|i| {
+        let (k, n) = ((i % 3) as i32 + 1, if i < 3 { w } else { h });
+        match n - 2 * k {
+            ..=0 => 0,
+            m if i < 3 => A_FILE * (0xff >> (8 - m) << k),
+            m => !0 >> (64 - 8 * m) << (8 * k),
+        }
+    })
 }
 
-pub(crate) const ORTH: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-pub(crate) const DIAG: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
+/// The sum of the centrality of the squares of `b`.
+#[inline]
+fn centrality(b: Bitboard, inner: &[Bitboard; 6]) -> i32 {
+    inner.iter().map(|m| (b & m).count_ones() as i32).sum()
+}
 
-/// Rays from `sq` that leave the board without meeting a piece of `own`.
-pub(crate) fn open_rays(sq: i32, own: Bitboard, dirs: &[(i32, i32)], w: i32, h: i32) -> i32 {
-    let (x0, y0) = (sq & 7, sq >> 3);
-    let mut n = 0;
-    for &(dx, dy) in dirs {
-        let (mut x, mut y) = (x0 + dx, y0 + dy);
-        let mut open = true;
-        while x >= 0 && y >= 0 && x < w && y < h {
-            if own & pmask(x + 8 * y) != 0 {
-                open = false;
-                break;
-            }
+
+/// Rays of `RAYS[dirs]` from `sq` that leave the board without meeting a piece of `own`.
+pub(crate) fn open_rays(sq: i32, own: Bitboard, dirs: std::ops::Range<usize>, board: Bitboard) -> i32 {
+    RAYS[dirs].iter().map(|r| (r[sq as usize] & board & own == 0) as i32).sum()
+}
+
+/// The squares beyond each square in the four orthogonal and the four diagonal directions.
+static RAYS: [[Bitboard; 64]; 8] = {
+    let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+    let mut t = [[0; 64]; 8];
+    let mut i = 0;
+    while i < 8 * 64 {
+        let (dx, dy) = dirs[i / 64];
+        let (mut x, mut y) = ((i % 8) as i32 + dx, (i % 64 / 8) as i32 + dy);
+        while x >= 0 && y >= 0 && x < 8 && y < 8 {
+            t[i / 64][i % 64] |= 1 << (x + 8 * y);
             x += dx;
             y += dy;
         }
-        n += open as i32;
+        i += 1;
     }
-    n
+    t
+};
+
+/// The squares of a `w` x `h` board.
+#[inline]
+fn board_squares(w: i32, h: i32) -> Bitboard {
+    (A_FILE * (0xff >> (8 - w))) & (!0 >> (64 - 8 * h))
+}
+
+/// The ranks after `sq`'s (down the board if `down`).
+#[inline]
+fn ahead_rank(sq: i32, down: bool) -> Bitboard {
+    let y = sq >> 3;
+    if down { (1 << (8 * y)) - 1 } else { (!0 << (8 * y)) << 8 }
+}
+
+/// Every square further along its file (up for white, down for black) than one of `b`.
+#[inline]
+fn ahead_of(b: Bitboard, black: bool) -> Bitboard {
+    if black {
+        let b = b >> 8;
+        let b = b | b >> 8;
+        let b = b | b >> 16;
+        b | b >> 32
+    } else {
+        let b = b << 8;
+        let b = b | b << 8;
+        let b = b | b << 16;
+        b | b << 32
+    }
 }
 
 pub fn kind_value10(b: &Board, sq: i32) -> i32 {
@@ -536,31 +577,18 @@ fn ring2(sq: i32) -> Bitboard {
 fn board_extra(b: &Board, extra: &mut [[i32; ex::COUNT]; 2], w: i32, h: i32, att_nr: [Bitboard; 2]) {
     let colors = [b.white() & !b.black(), b.black() & !b.white()];
     let occ = b.occupied();
+    let board = board_squares(w, h);
+    let free = board & !occ;
     for c in 0..2 {
         let (me, them) = (colors[c], colors[1 - c]);
         let (own_p, their_p) = (b.lpawn() & me, b.lpawn() & them);
         let f = &mut extra[c];
-        for sq in marked_pos(own_p) {
-            let (x, y) = (sq & 7, sq >> 3);
-            let file = A_FILE << x;
-            let adj = if x > 0 { A_FILE << (x - 1) } else { 0 } | if x < 7 { A_FILE << (x + 1) } else { 0 };
-            let ahead = if c == 0 {
-                if y >= 7 { 0 } else { u64::MAX << (8 * (y + 1)) }
-            } else if y == 0 {
-                0
-            } else {
-                (1u64 << (8 * y)) - 1
-            };
-            if their_p & (file | adj) & ahead == 0 {
-                f[ex::PASSED] += 1;
-            }
-            if own_p & file & ahead != 0 {
-                f[ex::DOUBLED] += 1;
-            }
-            if own_p & adj == 0 {
-                f[ex::ISOLATED] += 1;
-            }
-        }
+        let sides = |x: Bitboard| shift_west(x) | shift_east(x);
+        let front = ahead_of(their_p, c == 0);
+        f[ex::PASSED] += (own_p & !(front | sides(front))).count_ones() as i32;
+        f[ex::DOUBLED] += (own_p & ahead_of(own_p, c == 0)).count_ones() as i32;
+        let files = own_p | ahead_of(own_p, false) | ahead_of(own_p, true);
+        f[ex::ISOLATED] += (own_p & !sides(files)).count_ones() as i32;
         let pieces = me & !b.lpawn() & !b.royal();
         for k in marked_pos(b.royal() & them) {
             let r = ring2(k);
@@ -602,32 +630,19 @@ fn board_extra(b: &Board, extra: &mut [[i32; ex::COUNT]; 2], w: i32, h: i32, att
                 continue;
             }
             let weak = king_attack(k) & front_rank & !att_nr[1 - c] & !(occ & !(b.lpawn() & them));
+            f[ex::F7_WEAK] += weak.count_ones() as i32;
+            // Lines from it towards this side whose first two squares are empty.
+            let up = |x: Bitboard| (if c == 0 { shift_south(x) } else { shift_north(x) }) & free;
+            let (l, r) = (up(shift_west(weak)), up(shift_east(weak)));
+            f[ex::F7_OPEN] += (up(up(weak)).count_ones() + up(shift_west(l)).count_ones() + up(shift_east(r)).count_ones()) as i32;
             for sq in marked_pos(weak) {
-                f[ex::F7_WEAK] += 1;
-                let mut lines = 0u64;
-                let mut queen_on = false;
-                for dx in -1..=1 {
-                    let (mut x, mut y) = ((sq & 7) + dx, (sq >> 3) + dy);
-                    let mut n = 0;
-                    while x >= 0 && y >= 0 && x < w && y < h {
-                        let z = pmask(x + 8 * y);
-                        if occ & z != 0 {
-                            queen_on |= queens & z != 0;
-                            break;
-                        }
-                        lines |= z;
-                        n += 1;
-                        x += dx;
-                        y += dy;
-                    }
-                    f[ex::F7_OPEN] += (n >= 2) as i32;
-                }
-                f[ex::F7_QREACH] += (queen_on || qreach & lines != 0) as i32;
-                // The bishop's route back in time up the file is open once the pawn in front
-                // of it has moved (the past boards' squares are what matter, not this one's).
-                let file = sq & 7;
-                f[ex::F7_BROUTE] += (bishops & pmask(file + 8 * my_back) != 0 && b.lpawn() & me & pmask(file + 8 * (my_back - dy)) == 0) as i32;
+                let lines = (rook_attack(sq, occ) | bishop_attack(sq, occ)) & ahead_rank(sq, c == 0) & board;
+                f[ex::F7_QREACH] += (lines & queens != 0 || lines & qreach & !occ != 0) as i32;
             }
+            // The bishop's route back in time up the file is open once the pawn in front
+            // of it has moved (the past boards' squares are what matter, not this one's).
+            let routes = bishops >> (8 * my_back) & !((b.lpawn() & me) >> (8 * (my_back - dy)));
+            f[ex::F7_BROUTE] += (weak >> (8 * (home + dy)) & routes & 0xff).count_ones() as i32;
         }
     }
 }
@@ -654,32 +669,29 @@ fn board_sides(b: &Board, side: &mut [[i32; si::COUNT]; 2], w: i32, h: i32) -> [
     }
     let groups = [b.knight(), b.bishop(), b.rook(), b.queen() | b.princess(), b.unicorn() | b.dragon() | b.common_king()];
     let att = [side_attacks(b, false), side_attacks(b, true)];
+    let (inner, board) = (inner(w, h), board_squares(w, h));
     for c in 0..2 {
         let (me, them) = (colors[c], colors[1 - c]);
         let f = &mut side[c];
         for (g, bb) in groups.iter().enumerate() {
-            for sq in marked_pos(bb & me) {
-                f[si::CENT + g] += centrality(sq, w, h);
-            }
+            f[si::CENT + g] += centrality(bb & me, &inner);
         }
-        for sq in marked_pos(b.lpawn() & me) {
-            let rank = sq >> 3;
-            let adv = if c == 1 { h - 1 - rank } else { rank };
-            f[si::PAWN_ADV] += (adv - 1).max(0);
-            f[si::PAWN_NEAR] += (adv >= h - 3) as i32;
-        }
+        // Pawns at least `k` ranks from their own side.
+        let past = |k: i32| (b.lpawn() & me & if c == 1 { !0 >> (64 - 8 * (h - k)) } else { !0 << (8 * k) }).count_ones() as i32;
+        f[si::PAWN_ADV] += (2..h).map(past).sum::<i32>();
+        f[si::PAWN_NEAR] += past(h - 3);
         for k in 0..5 {
             f[si::MOB + k] += att[c].mob[k];
         }
         let (my_att, their_att) = (att[c].attacks, att[1 - c].attacks);
         let own = b.friendly(c == 1);
         for k in marked_pos(b.royal() & me) {
-            f[si::KING_CENT] += centrality(k, w, h);
+            f[si::KING_CENT] += centrality(pmask(k), &inner);
             let zone = king_attack(k);
             f[si::K_HOLES] += (zone & !b.occupied()).count_ones() as i32;
             f[si::K_KNIGHTS] += (knight_attack(k) & b.knight() & them).count_ones() as i32;
-            f[si::K_OPEN_ORTH] += open_rays(k, own, &ORTH, w, h);
-            f[si::K_OPEN_DIAG] += open_rays(k, own, &DIAG, w, h);
+            f[si::K_OPEN_ORTH] += open_rays(k, own, 0..4, board);
+            f[si::K_OPEN_DIAG] += open_rays(k, own, 4..8, board);
             let fwd = if c == 1 { shift_south(pmask(k)) } else { shift_north(pmask(k)) };
             f[si::K_SHIELD] += ((fwd | shift_west(fwd) | shift_east(fwd)) & b.lpawn() & me).count_ones() as i32;
             f[si::K_ZONE_ATT] += (zone & their_att).count_ones() as i32;
@@ -698,8 +710,9 @@ fn board_sides(b: &Board, side: &mut [[i32; si::COUNT]; 2], w: i32, h: i32) -> [
 /// also what it contributes while inactive).
 #[derive(Clone, Copy)]
 pub struct BoardTerms {
-    side: [[i32; si::COUNT]; 2],
-    extra: [[i32; ex::COUNT]; 2],
+    // (Small counts: 16 bits halve what a cached board takes.)
+    side: [[i16; si::COUNT]; 2],
+    extra: [[i16; ex::COUNT]; 2],
     heavy: i32,
     /// Squares each color attacks: all pieces, and pieces other than royals.
     att: [Bitboard; 2],
@@ -718,17 +731,25 @@ impl BoardTerms {
 
 pub fn board_terms(b: &Board, w: i32, h: i32) -> BoardTerms {
     let mut t = BoardTerms::ZERO;
-    let att = board_sides(b, &mut t.side, w, h);
+    let (mut side, mut extra) = ([[0i32; si::COUNT]; 2], [[0i32; ex::COUNT]; 2]);
+    let att = board_sides(b, &mut side, w, h);
     t.att = [att[0].attacks, att[1].attacks];
     t.att_nr = [att[0].attacks_nr, att[1].attacks_nr];
-    board_extra(b, &mut t.extra, w, h, t.att_nr);
+    board_extra(b, &mut extra, w, h, t.att_nr);
+    let narrow = |x: i32| {
+        debug_assert!(x as i16 as i32 == x);
+        x as i16
+    };
+    t.side = side.map(|f| f.map(narrow));
+    t.extra = extra.map(|f| f.map(narrow));
     t.heavy = (b.queen() | b.bishop() | b.princess()).count_ones() as i32;
     t
 }
 
 /// Where `sides` gets each board's terms.
 pub trait TermSource {
-    fn terms(&mut self, b: &Board, w: i32, h: i32) -> &BoardTerms;
+    /// (`key`: the board's `board_key`, which places it in a cache.)
+    fn terms(&mut self, b: &Board, key: u64, w: i32, h: i32) -> &BoardTerms;
     /// Memoized `past_line` results by `past_key`.
     fn past_get(&mut self, _key: u64) -> Option<[i32; 2]> {
         None
@@ -736,25 +757,27 @@ pub trait TermSource {
     fn past_put(&mut self, _key: u64, _v: [i32; 2]) {}
     /// The terms of board `b` and, when `chess`, its standard-chess terms
     /// (`chess::board_chess`), memoized where the terms are.
-    fn terms_chess(&mut self, b: &Board, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
+    fn terms_chess(&mut self, b: &Board, key: u64, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
         let bc = chess.then(|| chess::board_chess(b, w, h));
-        (bc, self.terms(b, w, h))
+        (bc, self.terms(b, key, w, h))
     }
 }
 
 /// Terms computed on every request.
 struct Direct(BoardTerms);
 impl TermSource for Direct {
-    fn terms(&mut self, b: &Board, w: i32, h: i32) -> &BoardTerms {
+    fn terms(&mut self, b: &Board, _key: u64, w: i32, h: i32) -> &BoardTerms {
         self.0 = board_terms(b, w, h);
         &self.0
     }
 }
 
-/// Board terms memoized by board contents (direct-mapped; a hit is an exact board match).
+/// Board terms memoized by board (direct-mapped; a hit is a full key match).
 pub struct TermCache {
     size: (i32, i32),
-    slots: Vec<(Board, bool, BoardTerms)>,
+    /// Each slot's `board_key` with the lowest bit set; 0 for none.
+    keys: Vec<u64>,
+    slots: Vec<BoardTerms>,
     /// Each slot's standard-chess terms, once asked for (`chess`).
     chess: Vec<Option<BoardChess>>,
     past: Vec<(u64, [i32; 2])>,
@@ -764,43 +787,32 @@ impl Default for TermCache {
     fn default() -> Self {
         TermCache {
             size: (0, 0),
-            slots: vec![(Board::default(), false, BoardTerms::ZERO); 1 << 12],
+            keys: vec![0; 1 << 12],
+            slots: vec![BoardTerms::ZERO; 1 << 12],
             chess: vec![None; 1 << 12],
             past: vec![(0, [0; 2]); 1 << 14],
         }
     }
 }
 
-/// Multipliers of `TermCache::slot`, one per word of `Board::raw_bbs`.
-const SLOT_MUL: [u64; 12] = [
-    0x4164d8399f767c45, 0x5bc8fbbcbde5c099, 0xb0c11fdecb91ce37, 0xd76d4330f1446beb, 0xa6eb8c9ebd69fe29, 0x87b0b125ec1d7da1,
-    0xd7210dff076ce2ef, 0xc6a5387777330bdb, 0x3fc1ea36f17fd375, 0x0d464138a6233255, 0x2827688de6a16a3b, 0x5f2dd97f1cfb10f7,
-];
-
 impl TermCache {
-    /// The slot of board `b` (words multiplied independently, then mixed once).
+    /// The slot of the board with `board_key` `key`.
     #[inline]
-    fn slot(&self, b: &Board) -> usize {
-        let mut k = 0u64;
-        for (x, m) in b.raw_bbs().iter().zip(SLOT_MUL) {
-            k = k.wrapping_add((x ^ (x >> 32)).wrapping_mul(m));
-        }
-        k ^= k >> 29;
-        k = k.wrapping_mul(0xbf58476d1ce4e5b9);
-        (k >> 52) as usize & (self.slots.len() - 1)
+    fn slot(&self, key: u64) -> usize {
+        (key.wrapping_mul(0x9e3779b97f4a7c15) >> 52) as usize & (self.slots.len() - 1)
     }
 
     /// The slot holding board `b`'s terms, computed into it if it held something else.
     #[inline]
-    fn fill(&mut self, b: &Board, w: i32, h: i32) -> usize {
+    fn fill(&mut self, b: &Board, key: u64, w: i32, h: i32) -> usize {
         if self.size != (w, h) {
             self.size = (w, h);
-            self.slots.iter_mut().for_each(|e| e.1 = false);
+            self.keys.fill(0);
         }
-        let i = self.slot(b);
-        let e = &mut self.slots[i];
-        if !e.1 || e.0 != *b {
-            *e = (*b, true, board_terms(b, w, h));
+        let i = self.slot(key);
+        if self.keys[i] != key | 1 {
+            self.keys[i] = key | 1;
+            self.slots[i] = board_terms(b, w, h);
             self.chess[i] = None;
         }
         i
@@ -818,23 +830,24 @@ impl TermSource for TermCache {
         self.past[(key >> 50) as usize] = (key, v);
     }
     #[inline]
-    fn terms(&mut self, b: &Board, w: i32, h: i32) -> &BoardTerms {
-        let i = self.fill(b, w, h);
-        &self.slots[i].2
+    fn terms(&mut self, b: &Board, key: u64, w: i32, h: i32) -> &BoardTerms {
+        let i = self.fill(b, key, w, h);
+        &self.slots[i]
     }
     #[inline]
-    fn terms_chess(&mut self, b: &Board, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
-        let i = self.fill(b, w, h);
+    fn terms_chess(&mut self, b: &Board, key: u64, w: i32, h: i32, chess: bool) -> (Option<BoardChess>, &BoardTerms) {
+        let i = self.fill(b, key, w, h);
         let bc = chess.then(|| *self.chess[i].get_or_insert_with(|| chess::board_chess(b, w, h)));
-        (bc, &self.slots[i].2)
+        (bc, &self.slots[i])
     }
 }
 
 pub fn sides(s: &State) -> Sides {
-    sides_with(s, &mut Direct(BoardTerms::ZERO))
+    sides_with(s, &mut Direct(BoardTerms::ZERO), true)
 }
 
-pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
+/// The counts of `s`; the standard-chess terms (only the handcrafted score reads them) if `chess`.
+pub fn sides_with(s: &State, src: &mut impl TermSource, chess: bool) -> Sides {
     let mut sd = Sides {
         side: [[0; si::COUNT]; 2],
         heavy: 0,
@@ -851,23 +864,30 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
     let present = s.get_present();
     let (il_min, il_max) = s.get_initial_lines_range();
     let mut atts = [[0u64; 4]; ATT_LINES];
-    let chess_on = amax - amin < CHESS_MAX_LINES;
+    // Each line's white and black pieces other than pawns and royals (`KING_PROX_5D` below).
+    let mut officers = [[0u64; 2]; ATT_LINES];
+    let officers_of = |b: &Board| {
+        let p = !(b.lpawn() | b.royal());
+        [b.white() & !b.black() & p, b.black() & !b.white() & p]
+    };
+    let chess_on = chess && amax - amin < CHESS_MAX_LINES;
     sd.chess_on = chess_on;
     for l in l_min..=l_max {
         let (t, c) = s.get_timeline_end(l);
         let b = s.board(l, t, c);
         let active = l >= amin && l <= amax;
-        let (bc, bt) = src.terms_chess(b, w, h, active && chess_on);
+        let (bc, bt) = src.terms_chess(b, s.multiverse().key_of(l, t, c), w, h, active && chess_on);
         if let Some(a) = atts.get_mut((l - l_min) as usize) {
             *a = [bt.att[0], bt.att[1], bt.att_nr[0], bt.att_nr[1]];
+            officers[(l - l_min) as usize] = officers_of(b);
         }
         if active {
             for c in 0..2 {
                 for i in 0..si::COUNT {
-                    sd.side[c][i] += bt.side[c][i];
+                    sd.side[c][i] += bt.side[c][i] as i32;
                 }
                 for i in 0..ex::COUNT {
-                    sd.extra[c][i] += bt.extra[c][i];
+                    sd.extra[c][i] += bt.extra[c][i] as i32;
                 }
             }
             if let Some(bc) = bc {
@@ -884,17 +904,17 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
             sd.mandatory += ((t, c) == present) as i32;
             for d in 0..2 {
                 if c as usize != d {
-                    sd.extra[d][ex::DEF_HOT] += bt.extra[d][ex::DEF_BOARD];
+                    sd.extra[d][ex::DEF_HOT] += bt.extra[d][ex::DEF_BOARD] as i32;
                 }
             }
             sd.extra[c as usize][ex::TO_MOVE] += 1;
             if (t, c) == present {
                 for d in 0..2 {
-                    sd.extra[d][ex::ZONE_MAND] += bt.side[d][si::K_ZONE_ATT];
+                    sd.extra[d][ex::ZONE_MAND] += bt.side[d][si::K_ZONE_ATT] as i32;
                 }
             }
             for d in 0..2 {
-                let z = bt.side[d][si::K_ZONE_ATT];
+                let z = bt.side[d][si::K_ZONE_ATT] as i32;
                 if c as usize != d {
                     sd.extra[d][ex::ZONE_HOT] += z;
                 }
@@ -903,7 +923,7 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
         } else {
             for c in 0..2 {
                 for k in 0..10 {
-                    sd.side[c][si::MAT_I + k] += bt.side[c][si::MAT_A + k];
+                    sd.side[c][si::MAT_I + k] += bt.side[c][si::MAT_A + k] as i32;
                 }
             }
             sd.inactive += 1;
@@ -916,6 +936,9 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
     }
     // Pieces on neighbouring timelines near each active royal.
     for l in amin..=amax {
+        if l_min == l_max {
+            break;
+        }
         let (t, c) = s.get_timeline_end(l);
         let b = s.board(l, t, c);
         for col in 0..2usize {
@@ -926,10 +949,14 @@ pub fn sides_with(s: &State, src: &mut impl TermSource) -> Sides {
                     if l2 == l {
                         continue;
                     }
-                    let (t2, c2) = s.get_timeline_end(l2);
-                    let b2 = s.board(l2, t2, c2);
-                    let enemy = if col == 0 { b2.black() & !b2.white() } else { b2.white() & !b2.black() };
-                    sd.extra[1 - col][ex::KING_PROX_5D] += (r & enemy & !b2.lpawn() & !b2.royal()).count_ones() as i32;
+                    let enemy = match officers.get((l2 - l_min) as usize) {
+                        Some(o) => o[1 - col],
+                        None => {
+                            let (t2, c2) = s.get_timeline_end(l2);
+                            officers_of(s.board(l2, t2, c2))[1 - col]
+                        }
+                    };
+                    sd.extra[1 - col][ex::KING_PROX_5D] += (r & enemy).count_ones() as i32;
                 }
             }
         }
@@ -1259,7 +1286,7 @@ fn royal_5d(s: &State, sd: &mut Sides, src: &mut impl TermSource, atts: &[[Bitbo
         let at4 = match atts.get((l2 - lo) as usize) {
             Some(a) => *a,
             None => {
-                let t = src.terms(b2, w, h);
+                let t = src.terms(b2, tl2.keys().last().copied().unwrap_or(0), w, h);
                 [t.att[0], t.att[1], t.att_nr[0], t.att_nr[1]]
             }
         };
@@ -1772,7 +1799,7 @@ mod royal_tests {
                 let (att_c, def_nr) = match atts.get((l2 - lo) as usize) {
                     Some(a) => (a[ci], a[2 + d]),
                     None => {
-                        let t = src.terms(b2, w, h);
+                        let t = src.terms(b2, g.m.timeline(l2).keys().last().copied().unwrap_or(0), w, h);
                         (t.att[ci], t.att_nr[d])
                     }
                 };
@@ -1947,7 +1974,7 @@ mod royal_tests {
         let mut atts = [[0u64; 4]; ATT_LINES];
         for l in l_min..=l_max {
             let (t, c) = s.get_timeline_end(l);
-            let bt = src.terms(s.board(l, t, c), w, h);
+            let bt = src.terms(s.board(l, t, c), s.multiverse().key_of(l, t, c), w, h);
             if let Some(a) = atts.get_mut((l - l_min) as usize) {
                 *a = [bt.att[0], bt.att[1], bt.att_nr[0], bt.att_nr[1]];
             }
