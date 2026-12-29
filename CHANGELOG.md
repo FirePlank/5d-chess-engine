@@ -22,6 +22,7 @@ The bold line under a release is one direct match against the release before it,
 - Atomic, Duck and Hex: with a fixed time per move, the engine stopped once half of it was gone. It now uses all
   of it and plays about 36 Elo better (+36 ± 7 at 0.3 s per move, 6,220 games).
 - 4-player Teams: the same, at full strength.
+- In rare positions with several timelines, the search looked only at moves to other timelines and skipped the rest.
 - The browser engine knows which positions of the game were there before, so it sees a draw by repetition coming, as
   the desktop engine does.
 

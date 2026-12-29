@@ -2594,15 +2594,15 @@ impl AlphaBeta {
     /// Travels touching an optional board (left out by `without_future`) that create no
     /// timeline, each its own hypercuboid: captures appended to `first` (searched first, best
     /// victim first), quiet ones from an optional board inserted at its front (searched last).
-    /// Returns how many capturing hypercuboids were appended.
-    fn optional_travels(&mut self, s: &State, info: &HcInfo, ss: &SearchSpace, first: &mut SearchSpace) -> usize {
+    /// Returns how many capturing hypercuboids were appended and how many quiet ones inserted.
+    fn optional_travels(&mut self, s: &State, info: &HcInfo, ss: &SearchSpace, first: &mut SearchSpace) -> (usize, usize) {
         let mut b = std::mem::take(&mut self.ot);
         let k = Self::optional_travels_with(&mut b, s, info, ss, first);
         self.ot = b;
         k
     }
 
-    fn optional_travels_with(b: &mut OptionalTravelBufs, s: &State, info: &HcInfo, ss: &SearchSpace, first: &mut SearchSpace) -> usize {
+    fn optional_travels_with(b: &mut OptionalTravelBufs, s: &State, info: &HcInfo, ss: &SearchSpace, first: &mut SearchSpace) -> (usize, usize) {
         let dim = info.dimension();
         let fba = info.first_branch_axis();
         let present = s.get_present();
@@ -2612,7 +2612,7 @@ impl AlphaBeta {
         optional.clear();
         optional.extend((lo..=hi).filter(|&l| !(l >= amin && l <= amax && s.get_timeline_end(l) == present)).filter_map(|l| info.line_to_axis(l)));
         if optional.is_empty() || fba > 64 {
-            return 0;
+            return (0, 0);
         }
         captures.clear();
         quiet.clear();
@@ -2632,7 +2632,7 @@ impl AlphaBeta {
             }
         }
         if captures.is_empty() && quiet.is_empty() {
-            return 0;
+            return (0, 0);
         }
         // Per hypercuboid of `ss` with every branch axis able to pass: the optional axes that
         // cannot pass (bit per axis).
@@ -2668,6 +2668,7 @@ impl AlphaBeta {
         for t in quiet.iter() {
             lone(t, front);
         }
+        let quiets = front.len();
         first.hcs.splice(0..0, front.drain(..));
         // The last hypercuboid comes first.
         captures.sort_by_key(|t| t.0);
@@ -2675,7 +2676,7 @@ impl AlphaBeta {
         for t in captures.iter() {
             lone(t, &mut first.hcs);
         }
-        first.hcs.len() - k
+        (first.hcs.len() - k, quiets)
     }
 
     /// Whether the action `cursor` just found is a capturing travel's (its class is one of the
@@ -3808,7 +3809,7 @@ impl AlphaBeta {
         let tm = format!("mate {:?} checks [{}]", mate.as_ref().map(fmt), tchecks.iter().map(fmt).collect::<Vec<_>>().join(", "));
         let t = Instant::now();
         let mut first = Self::without_future(&s, &nb.info, &ss);
-        let travels = self.optional_travels(&s, &nb.info, &ss, &mut first);
+        let (travels, _) = self.optional_travels(&s, &nb.info, &ss, &mut first);
         let mut full = Some(ss);
         {
             let NodeBufs { info, cursor, order, .. } = &mut *nb;
@@ -4428,6 +4429,9 @@ impl AlphaBeta {
                 if !known_low && pb < MATE - 1000 {
                     self.prev_keys[ply] = remembered_key(s, &ta);
                     if let Some(mark) = Self::make_checked(s, &ta) {
+                        // (Not a sibling line's counts.)
+                        self.sing_exts[ply + 1] = self.sing_exts[ply];
+                        self.sac_exts[ply + 1] = self.sac_exts[ply];
                         let v = -self.negamax(s, depth - 3, ply + 1, -pb, -pb + 1, false);
                         s.unmake(mark);
                         if self.aborted {
@@ -4643,7 +4647,9 @@ impl AlphaBeta {
         let mut first = Self::without_future(s, &nb.info, &ss);
         let star_hcs = first.hcs.clone();
         // Capturing travels first: the first classes of the cursor (see `travel_class`).
-        let travels = self.optional_travels(s, &nb.info, &ss, &mut first);
+        let (travels, quiet_travels) = self.optional_travels(s, &nb.info, &ss, &mut first);
+        // The first of the classes of quiet travels, the last ones (the star adds a class).
+        let mut quiet_class = (first.hcs.len() - quiet_travels) as i32;
         let mut full = Some(ss);
         // The star (see `star`) right after them, unless in check (evasions are searched as
         // they come); its actions are searched only once (`pre_tried`).
@@ -4658,6 +4664,7 @@ impl AlphaBeta {
                 if !star.is_empty() {
                     cursor.restart_with(info, again, star, travels as i32);
                     star_class = travels as i32;
+                    quiet_class += 1;
                 }
             }
             cursor.limit_classes(travels as i32, TRAVEL_CAPTURE_STEPS);
@@ -4668,6 +4675,9 @@ impl AlphaBeta {
         // check is tested in full until one agrees, and a standing check through time shows then.
         let mut flags_hold: Option<bool> = None;
         let mut generated = 0usize;
+        // An action other than `optional_travels`' was generated: moves on the boards that must be
+        // played are enough for a legal action.
+        let mut plain = false;
         // Actions pruned unsearched (futile, SEE): they count toward the cap.
         let mut pruned = 0usize;
         let mut exhausted = false;
@@ -4729,9 +4739,9 @@ impl AlphaBeta {
                             break 'search Some(0);
                         }
                         Ok(None) => {
-                            // Every legal action may need a move on an optional board. (The
-                            // ordering is unchanged: nothing was searched since it was made.)
-                            if generated == 0
+                            // Every legal action may need a move on an optional board (then
+                            // `optional_travels` are only some of them).
+                            if !plain
                                 && let Some(f) = full.take() {
                                     {
                                         let NodeBufs { info, cursor, order, .. } = &mut *nb;
@@ -4747,12 +4757,14 @@ impl AlphaBeta {
                         Ok(Some(act)) => {
                             generated += 1;
                             let travel = full.is_some() && Self::travel_class(&mut nb.cursor, travels);
+                            let quiet_travel = full.is_some() && nb.cursor.last_class() >= quiet_class;
+                            plain |= !travel && !quiet_travel;
                             // (The board reply's moves may come in another order.)
                             if pre_tried.contains(&act) || board_reply.as_ref().is_some_and(|a| same_moves(a, &act)) {
                                 continue;
                             }
                             let in_star = star_class >= 0 && nb.cursor.last_class() == star_class;
-                            if travel || in_star {
+                            if travel || quiet_travel || in_star {
                                 // (One creating a timeline comes again among those actions, a
                                 // star action in the rest of the space.)
                                 pre_tried.push(act.clone());
@@ -6083,7 +6095,10 @@ impl AlphaBeta {
         let mut agen = BestFirstCursor::default();
         let mut first = Self::without_future(root, &hc, &ss);
         let star_hcs = first.hcs.clone();
-        let travels = self.optional_travels(root, &hc, &ss, &mut first);
+        let (travels, quiet_travels) = self.optional_travels(root, &hc, &ss, &mut first);
+        let mut quiet_class = (first.hcs.len() - quiet_travels) as i32;
+        // An action other than those was generated (as at interior nodes).
+        let mut plain = false;
         let mut travel_acts: Vec<MoveSeq> = Vec::new();
         // The star (see `star`) right after the capturing travels: every board's moves are
         // root actions however many combinations the cap leaves out.
@@ -6095,6 +6110,7 @@ impl AlphaBeta {
             if !star.is_empty() {
                 agen.restart_with(&hc, again, star, travels as i32);
                 star_class = travels as i32;
+                quiet_class += 1;
             }
         }
         let mut star_acts: std::collections::HashSet<MoveSeq> = std::collections::HashSet::new();
@@ -6126,6 +6142,9 @@ impl AlphaBeta {
             match next {
                 Some(a) => {
                     unclocked = None;
+                    let class = agen.last_class();
+                    let travel = full.is_some() && ((class as usize) < travels || class >= quiet_class);
+                    plain |= !travel;
                     // Restricted: the cap counts only the actions that may be searched.
                     if restricted && self.root_excluded(&a) {
                         continue;
@@ -6140,7 +6159,8 @@ impl AlphaBeta {
                     if !part.is_empty() {
                         root_checks.insert(a.clone(), part);
                     }
-                    if full.is_some() && Self::travel_class(&mut agen, travels) {
+                    if travel {
+                        Self::travel_class(&mut agen, travels);
                         travel_acts.push(a.clone());
                         roots.push((self.action_score(root, &a, 0), a));
                     } else if star_class >= 0 && agen.last_class() == star_class {
@@ -6153,8 +6173,9 @@ impl AlphaBeta {
                 }
                 None if interrupted() && roots.is_empty() && unclocked.is_none() => unclocked = Some(interrupt_off()),
                 None if interrupted() => break,
-                None if roots.is_empty() && full.is_some() => {
+                None if (!plain || roots.is_empty()) && full.is_some() => {
                     star_class = -1;
+                    gen_bounded = false;
                     agen.restart(&hc, full.take().unwrap())
                 }
                 // Out of steps with actions found: the root searches those.
