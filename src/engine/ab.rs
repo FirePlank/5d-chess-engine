@@ -65,7 +65,7 @@ const WASTED_GEN: usize = 4;
 /// them no longer goes through tens of thousands of actions.
 const LMP: [usize; 5] = [0, 6, 10, 14, 18];
 /// Multiplier for the PV-node action cap.
-use super::tn;
+const PV_CAP_MULT: usize = 3;
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
 /// Actions generated (and sorted by action score) at a time at interior nodes: the first
@@ -194,7 +194,7 @@ fn lmr(depth: i32, index: usize) -> i32 {
 /// `lmr` in 1/1024 plies: what adjusts a reduction adds up before it is rounded down.
 #[inline]
 fn lmr_fine(depth: i32, index: usize) -> i32 {
-    (tn::lmr_base() as f32 * 10.24 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() * 102_400.0 / tn::lmr_div() as f32) as i32
+    ((0.9 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) * 1024.0) as i32
 }
 /// Ordering bonus of a checking semimove (above every capture).
 const CHECK_BONUS: i32 = 30_000;
@@ -2501,7 +2501,7 @@ impl AlphaBeta {
             };
             if check {
                 out.push(act);
-                if out.len() >= tn::lone_checks() as usize {
+                if out.len() >= LONE_CHECKS {
                     break;
                 }
             }
@@ -4117,7 +4117,7 @@ impl AlphaBeta {
         let mut defence_axes: Option<Vec<usize>> = None;
         let mut excluded_any = false;
         // At the last quiescence ply the evasions' children are leaves: fewer defences there.
-        let cap = if qd <= 1 { tn::qcap_last() } else { tn::qcap() } as usize;
+        let cap = if qd <= 1 { QCAP_LAST } else { QCAP };
         let aborted = 'search: {
             while tried < cap {
                 if self.check_abort() {
@@ -4361,7 +4361,7 @@ impl AlphaBeta {
         let tt_pv = pv || tt_was_pv;
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
-        let depth = if tt_action.is_none() && depth >= tn::iir_depth() && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
+        let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
         // the static evaluation that let the null move be tried misses it. The node's actions
@@ -4376,7 +4376,7 @@ impl AlphaBeta {
                 // a larger one, as that gain may not last.
                 let above = |k: usize, sign: i32| ply >= k && self.node_eval[ply - k] != i32::MIN && e > sign * self.node_eval[ply - k];
                 let plies = 100 * depth - RFP_IMPROVING * above(2, 1) as i32 + RFP_WORSENING * above(1, -1) as i32;
-                if e - tn::rfp() * plies / 100 >= beta {
+                if e - RFP_MARGIN * plies / 100 >= beta {
                     return e;
                 }
             }
@@ -4387,7 +4387,7 @@ impl AlphaBeta {
             // puts the evaluation that far below, and quiescence sees no mate in one.
             if !evaded {
                 let e = self.static_eval(s);
-                if e < beta - 1 - tn::razor_base() - tn::razor_sq() * depth * depth {
+                if e < beta - 1 - RAZOR_BASE - RAZOR_SQ * depth * depth {
                     let v = self.qsearch_here(s, ply, beta - 1, beta, QDEPTH, Some(false));
                     if self.aborted {
                         return 0;
@@ -4399,7 +4399,7 @@ impl AlphaBeta {
                 }
             }
             if self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
-                let r = (tn::nmp_r() + tn::nmp_rd() * depth) / 64;
+                let r = (NMP_R + NMP_PER_PLY * depth) / 64;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
                 let null_child = std::mem::replace(&mut self.null_child, ply + 1);
@@ -4423,7 +4423,7 @@ impl AlphaBeta {
             // doesn't).
             if depth >= 4 && !threat
                 && let Some(ta) = tt_action.clone() && Self::is_tactical(s, &ta) {
-                let pb = beta + tn::probcut();
+                let pb = beta + PROBCUT_MARGIN;
                 let known_low = self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && mate_from_tt(e.score, ply) < pb).unwrap_or(false);
                 if !known_low && pb < MATE - 1000 {
                     self.prev_keys[ply] = remembered_key(s, &ta);
@@ -4435,7 +4435,7 @@ impl AlphaBeta {
                         }
                         if v >= pb && v < MATE - 1000 {
                             self.proven = false;
-                            return v - tn::probcut();
+                            return v - PROBCUT_MARGIN;
                         }
                     }
                 }
@@ -4456,8 +4456,7 @@ impl AlphaBeta {
             let base = (base * (100 - 8 * lines)).div_ceil(100);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
-            let base = (base * tn::lmp() as usize).div_ceil(100);
-            if pv { base * tn::pv_cap() as usize } else { base }
+            if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
         // a mated score made of the actions the cap let in claims mates the side to move
@@ -4468,12 +4467,12 @@ impl AlphaBeta {
         // then the killers.
         let mut pre_tried = Tried::default();
         let mut tt_ext = 0;
-        if depth >= tn::sing_depth() && !excl_node && ply > 0 && self.sing_exts[ply] < tn::sing_cap() as u8
+        if depth >= SING_DEPTH && !excl_node && ply > 0 && self.sing_exts[ply] < SING_LINE_CAP
             && let Some(ta) = tt_action.clone() {
                 let info = self.tt.probe(key, |e| (mate_from_tt(e.score, ply), e.depth as i32, e.bound));
                 if let Some((sc, ed, bound)) = info
                     && ed >= depth - 3 && matches!(bound, Bound::Lower | Bound::Exact) && sc.abs() < MATE - 1000 {
-                        let sb = sc - tn::sing_margin() * depth;
+                        let sb = sc - SING_MARGIN * depth;
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
@@ -4690,7 +4689,7 @@ impl AlphaBeta {
         // What a quiet action of this history can reach at most, as the `index`-th searched.
         let futile_value = |e: i32, index: usize, stat: i32| {
             let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
-            e + (tn::fut_base() + tn::fut_ply() * lmr_d) * fut_tl / 3
+            e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3
         };
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
         let tt_cap = tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a));
@@ -4883,7 +4882,7 @@ impl AlphaBeta {
                     // searched; the margin grows with depth, so it converges.
                     if quiet && !pv && !pressure && !threat && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
                         let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
-                        sloss > (tn::see_quiet() * lmr_d * lmr_d).max(tn::see_quiet_min())
+                        sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
                     } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
                         pruned += 1;
@@ -5830,15 +5829,6 @@ impl AlphaBeta {
             }
             return true;
         }
-        if key == "Tune" {
-            match value {
-                OptionValue::Str(v) => tn::set(v),
-                _ => tn::set(""),
-            }
-            // (They hold scores made with the old settings.)
-            self.new_game();
-            return true;
-        }
         if key == "OwnBook" {
             self.own_book = match value {
                 OptionValue::Bool(b) => *b,
@@ -6455,7 +6445,7 @@ impl AlphaBeta {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
                             // Late root actions are reduced, never pruned.
-                            let child_check = if depth >= 2 && k >= tn::root_lmr_index() as usize { Some(self.in_check(&work)) } else { None };
+                            let child_check = if depth >= 2 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
                             // Where the formula alone reaches the whole depth (very late actions
                             // at many-board roots: index 76+ at depth 2, 235+ at depth 3), the
                             // child is a quiescence search (re-searched at full depth if it
@@ -6786,7 +6776,7 @@ impl AlphaBeta {
                     _ => -self.negamax(work, child_depth - 1, 1, -INF, INF, true),
                 }
             } else {
-                let child_check = if depth >= 3 && k >= tn::root_lmr_index() as usize { Some(self.in_check(work)) } else { None };
+                let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(work)) } else { None };
                 let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
                 self.known_check = child_check;
                 let mut v = -self.negamax(work, child_depth - 1 - r, 1, -bar - 1, -bar, false);
