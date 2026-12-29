@@ -4462,11 +4462,6 @@ impl AlphaBeta {
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
-        // When every action searched loses to a mate, the cap is raised once by its own size:
-        // a mated score made of the actions the cap let in claims mates the side to move
-        // escapes (see `mated_cap`).
-        let mut cap_raised = false;
-
         // Remembered actions first, before paying for the action space: the TT action,
         // then the killers.
         let mut pre_tried = Tried::default();
@@ -4712,7 +4707,7 @@ impl AlphaBeta {
             // the index each would have had, for its reduction).
             let mut put_off = Vec::new();
             while !exhausted || !put_off.is_empty() {
-                let last = exhausted || (searched + pruned + put_off.len() >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best));
+                let last = exhausted || (searched + pruned + put_off.len() >= cap && !Self::mated_cap(&mut cap, best));
                 if last && put_off.is_empty() {
                     capped = true;
                     break;
@@ -4828,7 +4823,7 @@ impl AlphaBeta {
                         }
                     }
                     let (sc, act, in_star, off, cpart, checks, sloss) = item;
-                    if searched + pruned + if last { 0 } else { put_off.len() } >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
+                    if searched + pruned + if last { 0 } else { put_off.len() } >= cap && !Self::mated_cap(&mut cap, best) {
                         skipped = true;
                         capped = true;
                         break;
@@ -5254,14 +5249,14 @@ impl AlphaBeta {
         best
     }
 
-    /// Doubles the action cap once when the node's best score `best` is mated, returning whether
-    /// it did, since the escape often lies past the cap.
+    /// Doubles the action cap while the node's best score `best` is mated, returning whether it
+    /// did: the escape often lies past the cap, and a mated score of the actions the cap let in
+    /// alone is nearly always wrong.
     #[inline]
-    fn mated_cap(cap: &mut usize, raised: &mut bool, best: i32) -> bool {
-        if *raised || best >= -(MATE - 1000) {
+    fn mated_cap(cap: &mut usize, best: i32) -> bool {
+        if best >= -(MATE - 1000) {
             return false;
         }
-        *raised = true;
         *cap *= 2;
         true
     }
