@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- About 1 to 2% faster with the same search, most with several timelines.
+
 ## [3.3.5] - 2026-12-29
 
 **About 55 Elo better than 3.3.4 with a fixed time per move** (+55 ± 10 at 0.2 s per move, 3,388 games). On a clock it

@@ -80,6 +80,8 @@ const GAIN_MEMO_BITS: u32 = 12;
 const MATED_MEMO_BITS: u32 = 14;
 /// Slots of `AlphaBeta::lone_memo`, log2.
 const LONE_MEMO_BITS: u32 = 14;
+/// Slots of `AlphaBeta::lone_checks`, log2.
+const LONE_CHECK_BITS: u32 = 12;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
 const IIR_DEPTH: i32 = 3;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -1038,6 +1040,9 @@ pub struct AlphaBeta {
     lone_buf: CheckBuf,
     /// Positions without a `lone_mate` (as `mated_memo`).
     lone_memo: Vec<u64>,
+    /// `lone_check_captures`' travels tested before: the position's hash, which of its first 64
+    /// candidates were tested, and which of those are legal and give check.
+    lone_checks: Vec<(u64, u64, u64)>,
     /// The board NNUE that replaces the handcrafted evaluation at full strength (`EvalFile`),
     /// and its board embeddings.
     nnue: Option<Arc<super::nnue::Model>>,
@@ -1600,6 +1605,7 @@ impl AlphaBeta {
             mated_memo: vec![0; 1 << MATED_MEMO_BITS],
             lone_buf: CheckBuf::default(),
             lone_memo: vec![0; 1 << LONE_MEMO_BITS],
+            lone_checks: vec![(0, 0, 0); 1 << LONE_CHECK_BITS],
             nnue: super::nnue::embedded(),
             nnue_cache: Box::default(),
             nnue_blend: 100,
@@ -2421,8 +2427,39 @@ impl AlphaBeta {
         }
         let mut caps: Vec<(i32, FullMove)> = Vec::new();
         let player = s.get_present().1;
+        // Alone, a travel only ends the turn if the present passes to the opponent: the two
+        // earliest boards of the timelines active with the new one, to see that at once.
+        let (lo, hi) = s.get_lines_range();
+        let new = s.new_line();
+        let (na, nb) = active_range_for(s.multiverse().layout(), lo.min(new), hi.max(new));
+        let new_active = na <= new && new <= nb;
+        let mut early = [((i32::MAX, false), i32::MAX); 2];
+        for l in na.max(lo)..=nb.min(hi) {
+            let e = (s.get_timeline_end(l), l);
+            if e.0 < early[0].0 {
+                early = [e, early[0]];
+            } else if e.0 < early[1].0 {
+                early[1] = e;
+            }
+        }
+        let ends_turn = |m: &FullMove| {
+            if s.get_timeline_end(m.to.l()) == (m.to.t(), player) {
+                return true; // (creates no timeline: left to the full test)
+            }
+            let mut present = early[(early[0].1 == m.from.l()) as usize].0;
+            if (na..=nb).contains(&m.from.l()) {
+                present = present.min(next_turn((m.from.t(), player)));
+            }
+            if new_active {
+                present = present.min(next_turn((m.to.t(), player)));
+            }
+            present.1 != player
+        };
         for i in info.get_universe()[fba].iter() {
             let Some((m, _, _)) = info.branch_departure(i) else { continue };
+            if !ends_turn(&m) {
+                continue;
+            }
             let (mover, victim) = mover_victim(s, &m);
             // Captures by victim value, then quiet travels checking a royal on the board they land on.
             let value = if victim != NO_PIECE {
@@ -2437,15 +2474,31 @@ impl AlphaBeta {
             }
         }
         caps.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, m) in caps {
+        let key = s.hash() | 1;
+        let slot = (key >> (64 - LONE_CHECK_BITS)) as usize;
+        let (mut known, mut checking) = match self.lone_checks[slot] {
+            (k, known, checking) if k == key => (known, checking),
+            _ => (0, 0),
+        };
+        for (i, (_, m)) in caps.into_iter().enumerate() {
             let mut act = MoveSeq::new();
             act.push(m);
             if tried.contains(&act) || seen.iter().any(|a| a[0] == m) {
                 continue;
             }
-            let Some(mark) = Self::make_checked(s, &act) else { continue };
-            let check = self.in_check(s);
-            s.unmake(mark);
+            let bit = if i < 64 { 1u64 << i } else { 0 };
+            let check = if known & bit != 0 {
+                checking & bit != 0
+            } else {
+                let check = Self::make_checked(s, &act).is_some_and(|mark| {
+                    let check = self.in_check(s);
+                    s.unmake(mark);
+                    check
+                });
+                known |= bit;
+                checking |= if check { bit } else { 0 };
+                check
+            };
             if check {
                 out.push(act);
                 if out.len() >= LONE_CHECKS {
@@ -2453,6 +2506,7 @@ impl AlphaBeta {
                 }
             }
         }
+        self.lone_checks[slot] = (key, known, checking);
         out
     }
 
@@ -4822,48 +4876,7 @@ impl AlphaBeta {
                     // statScore).
                     let stat = if quiet { self.quiet_stat(s, &act, nb.order.cont) } else { 0 };
                     let mark = Self::make(s, &act);
-                    let mut r = 0;
                     let mut child_check = None;
-                    // Checking actions are not reduced: mating lines run through them. Nor is any
-                    // action at a mate threat (see `threat`).
-                    // A new capture set is reduced one ply where earlier actions here keep being
-                    // refuted (see `cutoff_cnt`): at 2+ boards these are the largest class of
-                    // late actions searched at full depth.
-                    let refuted = self.cutoff_cnt[ply + 1] > 3;
-                    if !threat && depth >= LMR_MIN_DEPTH && index >= LMR_MIN_INDEX && (reducible || refuted) {
-                        let ic = self.in_check(s);
-                        child_check = Some(ic);
-                        if !reducible {
-                            if !ic && !pv {
-                                r = 1.min(depth - 2);
-                            }
-                        } else if !ic || check_variant {
-                            // (In 1/1024 plies until the end.)
-                            r = lmr_fine(depth, index) - 800 * tt_pv as i32;
-                            // A combination whose every move failed alone, clearly.
-                            if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
-                                r += 1024;
-                            }
-                            // Earlier actions here were mostly refuted (their replies cut):
-                            // a late one likely is too.
-                            if refuted {
-                                r += 1400;
-                            }
-                            if pressure && !pressure_variant {
-                                r = 0;
-                            }
-                            r -= (stat * 1024 / HIST_LMR_DIV).clamp(-2048, 2048);
-                            // A quiet action where the TT action is tactical: a ply more (Stockfish).
-                            r += 1300 * (quiet && tt_cap) as i32;
-                            // The evaluation right after the action (the child needs it anyway): of
-                            // late actions searched in full, 6-10% beat alpha where it is above
-                            // alpha, 0.7% at up to 50 cp below, 0.1% further down.
-                            if !ic {
-                                r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
-                            }
-                            r = (r >> 10).clamp(0, depth - 2);
-                        }
-                    }
                     // SEE pruning (Stockfish): a quiet action hanging a moved piece by more than a
                     // margin growing with its reduced depth (squared), giving no check, is not
                     // searched; the margin grows with depth, so it converges.
@@ -4893,6 +4906,48 @@ impl AlphaBeta {
                             best = best.max(fut);
                             all_proven = false;
                             continue;
+                        }
+                    }
+                    // The reduction, after the tests above: it evaluates the action's position, which the
+                    // actions they drop never need.
+                    let mut r = 0;
+                    // Checking actions are not reduced: mating lines run through them. Nor is any
+                    // action at a mate threat (see `threat`).
+                    // A new capture set is reduced one ply where earlier actions here keep being
+                    // refuted (see `cutoff_cnt`): at 2+ boards these are the largest class of
+                    // late actions searched at full depth.
+                    let refuted = self.cutoff_cnt[ply + 1] > 3;
+                    if !threat && depth >= LMR_MIN_DEPTH && index >= LMR_MIN_INDEX && (reducible || refuted) {
+                        let ic = *child_check.get_or_insert_with(|| self.in_check(s));
+                        if !reducible {
+                            if !ic && !pv {
+                                r = 1.min(depth - 2);
+                            }
+                        } else if !ic || check_variant {
+                            // (In 1/1024 plies until the end.)
+                            r = lmr_fine(depth, index) - 800 * tt_pv as i32;
+                            // A combination whose every move failed alone, clearly.
+                            if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
+                                r += 1024;
+                            }
+                            // Earlier actions here were mostly refuted (their replies cut):
+                            // a late one likely is too.
+                            if refuted {
+                                r += 1400;
+                            }
+                            if pressure && !pressure_variant {
+                                r = 0;
+                            }
+                            r -= (stat * 1024 / HIST_LMR_DIV).clamp(-2048, 2048);
+                            // A quiet action where the TT action is tactical: a ply more (Stockfish).
+                            r += 1300 * (quiet && tt_cap) as i32;
+                            // The evaluation right after the action (the child needs it anyway): of
+                            // late actions searched in full, 6-10% beat alpha where it is above
+                            // alpha, 0.7% at up to 50 cp below, 0.1% further down.
+                            if !ic {
+                                r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
+                            }
+                            r = (r >> 10).clamp(0, depth - 2);
                         }
                     }
                     let mut v;
