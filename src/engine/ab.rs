@@ -63,7 +63,7 @@ const WASTED_GEN: usize = 4;
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
-const LMP: [usize; 5] = [0, 5, 8, 11, 14];
+const LMP: [usize; 5] = [0, 6, 10, 14, 18];
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 3;
 /// Root actions considered.
@@ -209,7 +209,7 @@ const RFP_DEPTH: i32 = 3;
 const RAZOR_BASE: i32 = 5600;
 const RAZOR_SQ: i32 = 3200;
 /// ProbCut's margin over beta.
-const PROBCUT_MARGIN: i32 = 4600;
+const PROBCUT_MARGIN: i32 = 3800;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 800;
 const FUT_PER_PLY: i32 = 1200;
