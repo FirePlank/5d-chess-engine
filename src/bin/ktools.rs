@@ -632,6 +632,9 @@ fn main() {
         "nnuerecs" => nnuerecs(&args[2..], &mut out),
         "nnuerel" => nnuerel(&args[2..], &mut out),
         "labelpick" => labelpick(&args[2..], &mut out),
+        "missprobe" => missprobe(&args[2..], &mut out),
+        "swings" => swings(&args[2..], &mut out),
+        "hardgen" => hardgen(&args[2..], &mut out),
         "leafgen" => leafgen(&args[2..], &mut out),
         "labelrun" => labelrun(&args[2..], &mut out),
         "netcheck" => {
@@ -5531,6 +5534,7 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                 let root = st[(z >> 20) as usize % st.len()].clone();
                 let mut e = AlphaBeta::new();
                 e.set_option("Hash", &OptionValue::Int(16));
+                e.set_option("MateVerify", &OptionValue::Int(3));
                 LEAVES.with_borrow_mut(|l| { *l = Default::default(); l.cap = if quiet { leaves * 3 } else { leaves }; l.rng = z | 1; });
                 e.find_best_move(&root, &Limits { nodes: Some(nodes as u64), ..Default::default() }, &stop, &mut |_| {});
                 let got = LEAVES.with_borrow_mut(|l| { l.cap = 0; std::mem::take(&mut l.got) });
@@ -5599,5 +5603,261 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     } });
     let mut o = sink.into_inner().unwrap();
     for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7, &mut o.8] { w.flush().unwrap(); }
+    writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
+}
+
+/// `missprobe missed.jsonl n maxnodes off,off,...`: the position after the loser's move, searched to
+/// the depth its mate needed with some rules switched off. Rows: index, left, off, mate seen, nodes, depth done.
+fn missprobe(args: &[String], out: &mut impl Write) {
+    use kairos::engine::ab::{AlphaBeta, OFF};
+    use kairos::engine::{Limits, OptionValue};
+    let text = std::fs::read_to_string(&args[0]).expect("file");
+    let all: Vec<&str> = text.lines().collect();
+    let (n, cap) = (args[1].parse::<usize>().unwrap(), args[2].parse::<u64>().unwrap());
+    let extra: i32 = args.get(4).map_or(0, |x| x.parse().unwrap());
+    let step = (all.len() / n).max(1);
+    let int = |l: &str, k: &str| l.rsplit(&format!("\"{k}\": ")).next().unwrap().split([',', '}']).next().unwrap().trim().parse::<i32>().unwrap();
+    for off in args[3].split(',') {
+        OFF.store(off.parse().unwrap(), std::sync::atomic::Ordering::Relaxed);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let sink = std::sync::Mutex::new(Vec::<String>::new());
+        std::thread::scope(|sc| for _ in 0..12 {
+            let (all, next, sink) = (&all, &next, &sink);
+            std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if k >= n || k * step >= all.len() { break; }
+                    let l = all[k * step];
+                    let (at, left) = (int(l, "at") as usize, int(l, "left"));
+                    let mut st = Vec::new();
+                    let _ = replay_game(l, |s, _, _| st.push(s.clone()));
+                    let Some(s) = st.get(at + 1) else { continue };
+                    let mut e = AlphaBeta::new();
+                    e.set_option("Hash", &OptionValue::Int(32));
+                    let mut last = (0u64, 0i32);
+                    e.find_best_move(s, &Limits { nodes: Some(cap), depth: Some((left + extra) as _), ..Default::default() }, &stop, &mut |i| {
+                        let get = |k: &str| i.split_whitespace().skip_while(|w| *w != k).nth(1).and_then(|w| w.parse::<u64>().ok());
+                        if let (Some(d), Some(n)) = (get("depth"), get("nodes")) { last = (n, d as i32); }
+                    });
+                    sink.lock().unwrap().push(format!("{k}\t{left}\t{off}\t{}\t{}\t{}", (e.last_score() >= 90000000 || e.last_proven() && e.last_score() > 0) as u8, last.0, last.1));
+                }
+            }).unwrap();
+        });
+        for l in sink.into_inner().unwrap() { writeln!(out, "{l}").unwrap(); }
+    }
+}
+
+/// `swings games.jsonl per_bucket nodes`: the score after each finished depth on game positions with
+/// 1, 2, 3-4 and 5+ active timelines. Rows: bucket, game, ply, then depth:score:move.
+fn swings(args: &[String], out: &mut impl Write) {
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::{Limits, OptionValue};
+    let text = std::fs::read_to_string(&args[0]).expect("file");
+    let all: Vec<&str> = text.lines().collect();
+    let (n, nodes) = (args[1].parse::<usize>().unwrap(), args[2].parse::<u64>().unwrap());
+    let mut jobs = Vec::new();
+    let mut have = [0usize; 4];
+    for (g, l) in all.iter().enumerate() {
+        let mut st = Vec::new();
+        let _ = replay_game(l, |s, ev, _| st.push((s.clone(), ev)));
+        let mut z = (g as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+        let want = (0..4).min_by_key(|&b| have[b]).unwrap();
+        let fit: Vec<usize> = (4..st.len()).filter(|&i| {
+            let (a, y) = st[i].0.get_active_range();
+            let b = match y - a + 1 { 1 => 0, 2 => 1, 3 | 4 => 2, _ => 3 };
+            b == want && st[i].1.is_some_and(|e| e.abs() < 9600)
+        }).collect();
+        if fit.is_empty() { continue; }
+        z ^= z >> 29;
+        let i = fit[z as usize % fit.len()];
+        have[want] += 1;
+        jobs.push((want, g, i, st[i].0.clone()));
+        if have.iter().all(|&h| h >= n) { break; }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let sink = std::sync::Mutex::new(Vec::<String>::new());
+    std::thread::scope(|sc| for _ in 0..12 {
+        let (jobs, next, sink) = (&jobs, &next, &sink);
+        std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= jobs.len() { break; }
+                let (b, g, i, s) = &jobs[k];
+                let mut e = AlphaBeta::new();
+                e.set_option("Hash", &OptionValue::Int(64));
+                let mut rows = Vec::new();
+                e.find_best_move(s, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |x| rows.push(x));
+                sink.lock().unwrap().push(format!("{b}\t{g}\t{i}\t{}", rows.join("|")));
+            }
+        }).unwrap();
+    });
+    for l in sink.into_inner().unwrap() { writeln!(out, "{l}").unwrap(); }
+}
+
+/// `hardgen out-prefix nodes start_nodes games.jsonl`: games played to the end from hard positions: one
+/// of a recorded game (three times out of four with 3+ active timelines), then a playable action the
+/// engine did not choose (a travel where one is playable, twice out of three). Records as `nnuedata`'s
+/// (score, result, -1 - game, what the engine adds to the net), quiet positions after that action only;
+/// `.td`: how the game went on (lambda HARD_TDL, .95), per record. `.sta`, per game: game, timelines,
+/// kind (0 plain, 1 travel to a latest board, 2 a new timeline), turns back, active timelines after it, score
+/// before it, after it (both at start_nodes, the mover's view), the mover's result, plies, plies till the score left +-1.00.
+fn hardgen(args: &[String], out: &mut impl Write) {
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::{hce, nnue, Limits, OptionValue};
+    let (nodes, start_nodes) = (args[1].parse::<u64>().unwrap(), args[2].parse::<u64>().unwrap());
+    let text = std::fs::read_to_string(&args[3]).expect("games");
+    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (cap, tdl) = (env("LEAF_SECONDS", f64::MAX), env("HARD_TDL", 0.95) as f32);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
+    let sink = std::sync::Mutex::new((open("rec"), open("idx"), open("brd"), open("ft1"), open("rel"), [0u64; 4], open("xc"), open("lnk"), open("td"), open("sta")));
+    let t0 = Instant::now();
+    let threads = std::thread::available_parallelism().map_or(1, |x| x.get()).min(13);
+    let working = std::sync::atomic::AtomicUsize::new(threads);
+    std::thread::scope(|sc| { sc.spawn(|| while working.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if t0.elapsed().as_secs_f64() > cap + 90.0 {
+            let mut o = sink.lock().unwrap();
+            let o = &mut *o;
+            for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7, &mut o.8, &mut o.9] { w.flush().unwrap(); }
+            std::process::exit(0);
+        }
+    }); for _ in 0..threads {
+        let (all, next, sink, working) = (&all, &next, &sink, &working);
+        std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let vals = kairos::engine::local::values_from(&hce::tuned_weights()[hce::fi::MAT_A..hce::fi::MAT_A + 10]);
+            let mut cache = nnue::Cache::new();
+            let lines = |s: &State| { let (a, y) = s.get_active_range(); y - a + 1 };
+            let win = |x: f32| 1.0 / (1.0 + (-x / 4350.0).exp());
+            loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if t0.elapsed().as_secs_f64() > cap || k >= all.len() * 8 { break; }
+                let mut z = (k as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15) | 1;
+                let mut rnd = |n: usize| { z ^= z << 13; z ^= z >> 7; z ^= z << 17; (z >> 11) as usize % n.max(1) };
+                for _ in 0..4 { rnd(2); }
+                let mut st = Vec::new();
+                let _ = replay_game(all[k % all.len()], |s, ev, _| st.push((s.clone(), ev)));
+                let many = rnd(4) > 0;
+                let fit: Vec<usize> = (3..st.len()).filter(|&i| st[i].1.is_some_and(|e| e.abs() < 9600) && (!many || lines(&st[i].0) >= 3)).collect();
+                if fit.is_empty() { continue; }
+                let root = st[fit[rnd(fit.len())]].0.clone();
+                let mut e = AlphaBeta::new();
+                e.set_option("Hash", &OptionValue::Int(16));
+                e.set_option("MateVerify", &OptionValue::Int(3)); // (the mate-in-one scan before depth 1 takes up to a second without a clock)
+                let Some(best) = e.find_best_move(&root, &Limits { nodes: Some(start_nodes), ..Default::default() }, &stop, &mut |_| {}) else { continue };
+                let before = e.last_score();
+                if before.abs() > 12000 { continue; }
+                let chosen: Vec<_> = best.moves().iter().map(|m| (m.fm.from.0, m.fm.to.0)).collect();
+                let order = e.node_order(&root, 600);
+                let jumps = |a: &kairos::core::action::MoveSeq| a.iter().any(|m| m.from.tl() != m.to.tl());
+                let want = rnd(3) > 0;
+                let pool: Vec<_> = if want { order.iter().filter(|a| jumps(a)).collect() } else { order.iter().take(40).filter(|a| !jumps(a)).collect() };
+                let low = if want { (before - 14400).max(-16000) } else { before - 7200 };
+                let mut start = None;
+                for t in 0..14 {
+                    let _ = t;
+                    if pool.is_empty() { break; }
+                    let a = pool[rnd(pool.len())];
+                    if a.iter().map(|m| (m.from.0, m.to.0)).eq(chosen.iter().copied()) { continue; }
+                    let mut b = root.clone();
+                    if !a.iter().all(|m| b.apply_move::<false>(*m)) || !b.submit::<false>() { continue; }
+                    e.new_game();
+                    if e.find_best_move(&b, &Limits { nodes: Some(start_nodes / 8), ..Default::default() }, &stop, &mut |_| {}).is_none() || -e.last_score() < low { continue; }
+                    e.new_game();
+                    if e.find_best_move(&b, &Limits { nodes: Some(start_nodes), ..Default::default() }, &stop, &mut |_| {}).is_none() || -e.last_score() < low { continue; }
+                    let made = b.get_lines_range() != root.get_lines_range();
+                    let back = a.iter().filter(|m| m.from.tl() != m.to.tl()).map(|m| root.get_timeline_end(m.to.l()).0 - m.to.t()).max().unwrap_or(0);
+                    start = Some((b, if made { 2 } else if jumps(a) { 1 } else { 0 }, back, -e.last_score()));
+                    break;
+                }
+                let Some((mut s, kind, back, after)) = start else { continue };
+                let mover = root.get_present().1;
+                let after_lines = lines(&s);
+                e.new_game();
+                // Played on: (position, the side to move's score).
+                let mut game: Vec<(State, f32)> = Vec::new();
+                let (mut sure, mut res) = (0, f32::NAN); // (res: White's result)
+                for _ in 0..160 {
+                    let white = !s.get_present().1;
+                    let n = nodes * (80 + rnd(41) as u64) / 100;
+                    let Some(act) = e.find_best_move(&s, &Limits { nodes: Some(n), ..Default::default() }, &stop, &mut |_| {}) else {
+                        res = if s.has_phantom_check() { if white { 0.0 } else { 1.0 } } else { 0.5 };
+                        break;
+                    };
+                    let v = e.last_score();
+                    if v.abs() > 20000 && e.last_proven() { res = if (v > 0) == white { 1.0 } else { 0.0 }; break; }
+                    game.push((s.clone(), v.clamp(-40000, 40000) as f32));
+                    sure = if v.abs() > 24000 { sure + 1 } else { 0 };
+                    if sure >= 4 { res = if (v > 0) == white { 1.0 } else { 0.0 }; break; }
+                    let mut ok = true;
+                    for em in act.moves() {
+                        let Some(nm) = s.normalize_promotion(*em) else { ok = false; break };
+                        ok &= s.apply_ext::<false>(nm);
+                    }
+                    if !ok || !s.submit::<false>() { break; }
+                }
+                if game.is_empty() { continue; }
+                // How each position's game went on, White's view.
+                let w = |i: usize| { let q = win(game[i].1); if game[i].0.get_present().1 { 1.0 - q } else { q } };
+                let mut g = vec![0f32; game.len()];
+                let mut ahead = if res.is_nan() { w(game.len() - 1) } else { res };
+                for i in (0..game.len()).rev() {
+                    g[i] = ahead;
+                    ahead = (1.0 - tdl) * w(i) + tdl * ahead;
+                }
+                let open_plies = game.iter().position(|x| x.1.abs() > 4800.0).unwrap_or(game.len());
+                let mut rows = Vec::new();
+                for (i, (s, v)) in game.iter().enumerate() {
+                    let p = s.get_present();
+                    let (x, y) = s.get_active_range();
+                    if s.has_phantom_check() || (x..=y).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, s.get_board_size().1, &vals)).sum::<i32>() > 0 { continue; }
+                    let Some(nn) = e.eval_parts(s).1 else { continue };
+                    let add = e.eval_of(s) - nn;
+                    if add.abs() > 12000 { continue; }
+                    let h = s.get_board_size().1;
+                    let sd = hce::sides(s);
+                    let dense = nnue::dense(&sd, s);
+                    let mut fb = [0u16; nnue::MAX_BOARD_FEATURES];
+                    let boards: Vec<(u8, u8, Vec<u16>)> = nnue::boards(s).map(|bi| { let n = nnue::board_features(bi.board, h, p.1, &mut fb); (bi.role, nnue::linked(s, &bi).map_or(255, |(line, back)| (line * 8 + back) as u8), fb[..n].to_vec()) }).collect();
+                    let cross = nnue::embedded().expect("net").cross_of(s, &sd, &mut cache);
+                    let mut rf = Vec::new(); nnue::relation_features(s, &mut rf);
+                    let side = |x: f32| if p.1 { 1.0 - x } else { x };
+                    rows.push(([if v.abs() > 20000.0 { f32::NAN } else { *v }, side(res), -1.0 - k as f32, add as f32], side(g[i]), dense, boards, cross, rf, h));
+                }
+                let mut o = sink.lock().unwrap();
+                let (rec, idx, brd, ftr, rel, c, xc, lnk, td, sta) = &mut *o;
+                let mres = if mover { 1.0 - res } else { res };
+                writeln!(sta, "{k}\t{}\t{kind}\t{back}\t{after_lines}\t{before}\t{after}\t{mres}\t{}\t{open_plies}", lines(&root), game.len()).unwrap();
+                for (head, g, dense, boards, cross, rf, h) in rows {
+                    td.write_all(&g.to_le_bytes()).unwrap();
+                    for x in &cross { xc.write_all(&(*x as i16).to_le_bytes()).unwrap(); }
+                    for x in head { rec.write_all(&x.to_le_bytes()).unwrap(); }
+                    for x in &dense { rec.write_all(&x.to_le_bytes()).unwrap(); }
+                    idx.write_all(&c[1].to_le_bytes()).unwrap();
+                    idx.write_all(&c[3].to_le_bytes()).unwrap();
+                    for x in &rf { rel.write_all(&x.to_le_bytes()).unwrap(); }
+                    c[3] += rf.len() as u64;
+                    for (role, place, f) in &boards {
+                        lnk.write_all(&[*place]).unwrap();
+                        brd.write_all(&(c[0] as u32).to_le_bytes()).unwrap();
+                        brd.write_all(&(*role as u16 | (h as u16) << 8).to_le_bytes()).unwrap();
+                        brd.write_all(&(f.len() as u16).to_le_bytes()).unwrap();
+                        brd.write_all(&c[2].to_le_bytes()).unwrap();
+                        for x in f { ftr.write_all(&x.to_le_bytes()).unwrap(); }
+                        c[2] += f.len() as u64;
+                        c[1] += 1;
+                    }
+                    c[0] += 1;
+                }
+            }
+            working.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }).unwrap();
+    } });
+    let mut o = sink.into_inner().unwrap();
+    for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7, &mut o.8, &mut o.9] { w.flush().unwrap(); }
     writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
 }

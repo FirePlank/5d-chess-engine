@@ -969,6 +969,8 @@ pub struct Leaves { pub cap: usize, pub seen: u64, pub rng: u64, pub got: Vec<(S
 pub struct Tree { pub cap: usize, pub seen: u64, pub rng: u64, pub keys: std::collections::HashSet<u64>, pub got: Vec<(State, i32, u8, i32)> }
 thread_local! { pub static TREE: std::cell::RefCell<Tree> = Default::default(); }
 pub const TREE_DEPTH: i32 = 4;
+pub static OFF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn on(b: u32) -> bool { OFF.load(std::sync::atomic::Ordering::Relaxed) & b == 0 }
 thread_local! { pub static LEAVES: std::cell::RefCell<Leaves> = Default::default(); }
 
 pub struct AlphaBeta {
@@ -4389,7 +4391,7 @@ impl AlphaBeta {
         let tt_pv = pv || tt_was_pv;
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
-        let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
+        let depth = if on(256) && tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
         // the static evaluation that let the null move be tried misses it. The node's actions
@@ -4397,7 +4399,7 @@ impl AlphaBeta {
         let mut threat = false;
         self.cutoff_cnt[ply + 1] = 0;
         if !pv && !excl_node && beta.abs() < MATE - 1000 && !known_check.unwrap_or_else(|| self.in_check(s)) {
-            if depth <= RFP_DEPTH {
+            if on(1) && depth <= RFP_DEPTH {
                 let e = self.static_eval(s);
                 // Improving (the evaluation above its value two plies up, same side to move): a
                 // smaller margin (Stockfish). Better than the opponent's evaluation a ply up said:
@@ -4413,7 +4415,7 @@ impl AlphaBeta {
             // October test used 500 at depth 1, about a twentieth of Stockfish's margin. Not right
             // after the opponent answered a check: the material a mating attack gave up is what
             // puts the evaluation that far below, and quiescence sees no mate in one.
-            if !evaded {
+            if on(2) && !evaded {
                 let e = self.static_eval(s);
                 if e < beta - 1 - RAZOR_BASE - RAZOR_SQ * depth * depth {
                     let v = self.qsearch_here(s, ply, beta - 1, beta, QDEPTH, Some(false));
@@ -4426,7 +4428,7 @@ impl AlphaBeta {
                     }
                 }
             }
-            if self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
+            if on(4) && self.null_child != ply && Self::has_null_material(s) && self.static_eval(s) >= beta {
                 let r = (NMP_R + NMP_PER_PLY * depth) / 64;
                 let mark = s.make_null();
                 self.prev_keys[ply] = NO_KEY;
@@ -4449,7 +4451,7 @@ impl AlphaBeta {
             // ProbCut (Stockfish): the TT's capture, searched three plies shallower, beating beta
             // by a wide margin cuts here (unless a TT entry almost as deep already says it
             // doesn't).
-            if depth >= 4 && !threat
+            if on(8) && depth >= 4 && !threat
                 && let Some(ta) = tt_action.clone() && Self::is_tactical(s, &ta) {
                 let pb = beta + PROBCUT_MARGIN;
                 let known_low = self.tt.probe(key, |e| e.depth as i32 >= depth - 3 && mate_from_tt(e.score, ply) < pb).unwrap_or(false);
@@ -4487,6 +4489,7 @@ impl AlphaBeta {
             let base = (base * (100 - 8 * lines)).div_ceil(100);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
+            let base = if on(64) { base } else { base * 8 };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
@@ -4718,7 +4721,7 @@ impl AlphaBeta {
         let mut pressure_seen: Vec<Vec<FullMove>> = Vec::new();
         // Futility of quiet actions (Stockfish): the node's static evaluation, out of check at
         // non-PV nodes, and the margin's timeline scale (as reverse futility's).
-        let fut_eval = if !pv && !node_check && !excl_node { Some(self.static_eval(s)) } else { None };
+        let fut_eval = if on(32) && !pv && !node_check && !excl_node { Some(self.static_eval(s)) } else { None };
         let fut_tl = {
             let (amin, amax) = s.get_active_range();
             (amax - amin + 1).max(3)
@@ -4919,7 +4922,7 @@ impl AlphaBeta {
                     // SEE pruning (Stockfish): a quiet action hanging a moved piece by more than a
                     // margin growing with its reduced depth (squared), giving no check, is not
                     // searched; the margin grows with depth, so it converges.
-                    if quiet && !pv && !pressure && !threat && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
+                    if on(16) && quiet && !pv && !pressure && !threat && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
                         let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
                     } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
@@ -4956,7 +4959,7 @@ impl AlphaBeta {
                     // refuted (see `cutoff_cnt`): at 2+ boards these are the largest class of
                     // late actions searched at full depth.
                     let refuted = self.cutoff_cnt[ply + 1] > 3;
-                    if !threat && depth >= LMR_MIN_DEPTH && index >= LMR_MIN_INDEX && (reducible || refuted) {
+                    if on(128) && !threat && depth >= LMR_MIN_DEPTH && index >= LMR_MIN_INDEX && (reducible || refuted) {
                         let ic = *child_check.get_or_insert_with(|| self.in_check(s));
                         if !reducible {
                             if !ic && !pv {
