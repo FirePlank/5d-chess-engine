@@ -5660,19 +5660,20 @@ fn swings(args: &[String], out: &mut impl Write) {
     let mut have = [0usize; 4];
     for (g, l) in all.iter().enumerate() {
         let mut st = Vec::new();
-        let _ = replay_game(l, |s, ev, _| st.push((s.clone(), ev)));
+        let res = replay_game(l, |s, ev, _| st.push((s.clone(), ev)));
+        let by_boards = std::env::var_os("SW_BOARDS").is_some();
         let mut z = (g as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
         let want = (0..4).min_by_key(|&b| have[b]).unwrap();
         let fit: Vec<usize> = (4..st.len()).filter(|&i| {
             let (a, y) = st[i].0.get_active_range();
-            let b = match y - a + 1 { 1 => 0, 2 => 1, 3 | 4 => 2, _ => 3 };
+            let b = if by_boards { let p = st[i].0.get_present(); let k = (a..=y).filter(|&l| st[i].0.get_timeline_end(l) == p).count(); if a == y { 0 } else { k.clamp(1, 3) } } else { match y - a + 1 { 1 => 0, 2 => 1, 3 | 4 => 2, _ => 3 } };
             b == want && st[i].1.is_some_and(|e| e.abs() < 9600)
         }).collect();
         if fit.is_empty() { continue; }
         z ^= z >> 29;
         let i = fit[z as usize % fit.len()];
         have[want] += 1;
-        jobs.push((want, g, i, st[i].0.clone()));
+        jobs.push((want, g, i, st[i].0.clone(), res.map_or(f32::NAN, |r| if (st[i].0.get_present().1) { 1.0 - r } else { r })));
         if have.iter().all(|&h| h >= n) { break; }
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -5684,12 +5685,13 @@ fn swings(args: &[String], out: &mut impl Write) {
             loop {
                 let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if k >= jobs.len() { break; }
-                let (b, g, i, s) = &jobs[k];
+                let (b, g, i, s, r) = &jobs[k];
                 let mut e = AlphaBeta::new();
                 e.set_option("Hash", &OptionValue::Int(64));
                 let mut rows = Vec::new();
+                e.set_option("MateVerify", &OptionValue::Int(3));
                 e.find_best_move(s, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |x| rows.push(x));
-                sink.lock().unwrap().push(format!("{b}\t{g}\t{i}\t{}", rows.join("|")));
+                sink.lock().unwrap().push(format!("{b}\t{g}\t{i}\tresult {r} static {}|{}", e.eval_of(s), rows.join("|")));
             }
         }).unwrap();
     });
