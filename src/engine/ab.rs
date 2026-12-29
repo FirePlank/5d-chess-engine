@@ -5411,48 +5411,20 @@ impl AlphaBeta {
     /// of the last action that cut on that exact board (`board_cuts`), else the killers' move
     /// from it. With several boards a whole killer is rarely legal again (a filler move on one
     /// board changes it), while each board recurs all over the tree with the same refutation.
-    /// A board another one's piece travels onto is played by that travel: it needs no move.
     fn board_reply(&self, s: &State, ply: usize) -> Option<MoveSeq> {
         let player = s.get_present().1;
-        let mut moves: Vec<(i32, Option<(FullMove, bool)>)> = Vec::new();
+        let mut out = MoveSeq::new();
+        let mut hit = false;
         for l in s.mandatory_lines() {
             let (t, _) = s.get_timeline_end(l);
             s.get_board_ptr(l, t, player)?;
             let k = s.multiverse().key_of(l, t, player);
             let e = self.board_cuts[k as usize & (BOARD_CUTS - 1)];
-            let m = if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
-                Some((e.1, true))
+            if e.0 == k && e.1.from.l() == l && e.1.from.t() == t {
+                out.push(e.1);
+                hit = true;
             } else {
-                self.killers[ply].iter().flatten().flat_map(|k| k.iter()).find(|m| m.from.l() == l && m.from.t() == t).map(|m| (*m, false))
-            };
-            moves.push((l, m));
-        }
-        // The boards travelled onto (every mandatory board is at the present).
-        let present = s.get_present().0;
-        let mut landed = vec![false; moves.len()];
-        for i in 0..moves.len() {
-            let Some((m, _)) = moves[i].1 else { continue };
-            if m.to.t() != present || m.to.l() == m.from.l() {
-                continue;
-            }
-            if let Some(j) = moves.iter().position(|x| x.0 == m.to.l()) {
-                if landed[j] {
-                    return None;
-                }
-                landed[j] = true;
-                moves[j].1 = None;
-            }
-        }
-        let mut out = MoveSeq::new();
-        let mut hit = false;
-        for (&(_, m), &landed) in moves.iter().zip(&landed) {
-            match m {
-                Some((m, h)) => {
-                    out.push(m);
-                    hit |= h;
-                }
-                None if landed => {}
-                None => return None,
+                out.push(*self.killers[ply].iter().flatten().flat_map(|k| k.iter()).find(|m| m.from.l() == l && m.from.t() == t)?);
             }
         }
         hit.then_some(out)
