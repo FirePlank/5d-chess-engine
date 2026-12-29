@@ -16,7 +16,7 @@ const DELAY_MOVES_TO_GO: u64 = 16;
 const DELAY_SAFETY_DIV: u64 = 25;
 /// How much more of the time an action gets with all of both clocks' time on the own one, and
 /// less with all of it on the opponent's.
-const CLOCK_LEAD: f64 = 0.6;
+const CLOCK_LEAD: f64 = 0.4;
 /// Below this many increments on the clock, an action gets most of one increment.
 const LOW_CLOCK_INCS: u64 = 6;
 
@@ -71,7 +71,7 @@ impl TimePlan {
         let free = delay.saturating_sub(safety);
         let left = (remaining + inc * (DELAY_MOVES_TO_GO - 1)).saturating_sub(MOVE_OVERHEAD * 2);
         let mut base_opt = (left as f64 * scale / DELAY_MOVES_TO_GO as f64) as u64;
-        let mut base_max = (base_opt * 5).min(remaining / 3);
+        let mut base_max = (base_opt * 4).min(remaining / 3);
         if inc > 0 && remaining < inc * LOW_CLOCK_INCS {
             let survive = inc * 9 / 10;
             base_opt = base_opt.min(survive);
