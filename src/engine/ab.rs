@@ -65,6 +65,7 @@ const WASTED_GEN: usize = 4;
 /// them no longer goes through tens of thousands of actions.
 const LMP: [usize; 5] = [0, 5, 8, 11, 14];
 /// Multiplier for the PV-node action cap.
+use super::tn;
 const PV_CAP_MULT: usize = 3;
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
@@ -5829,6 +5830,15 @@ impl AlphaBeta {
             }
             return true;
         }
+        if key == "Tune" {
+            match value {
+                OptionValue::Str(v) => tn::set(v),
+                _ => tn::set(""),
+            }
+            // (They hold scores made with the old settings.)
+            self.new_game();
+            return true;
+        }
         if key == "OwnBook" {
             self.own_book = match value {
                 OptionValue::Bool(b) => *b,
@@ -6005,7 +6015,7 @@ impl AlphaBeta {
                 let lines = ((amax - amin) as f64 - 1.0).min(4.0);
                 // (The base time only: a delay clock's free time is used whole in any case.)
                 let free = p.free.min(p.optimum);
-                let base = ((p.optimum - free) as f64 * (1.0 + 0.25 * late) * (1.0 + 0.05 * lines)) as u64;
+                let base = ((p.optimum - free) as f64 * (1.0 + tn::late() as f64 / 100.0 * late) * (1.0 + tn::lines() as f64 / 100.0 * lines)) as u64;
                 p.optimum = (free + base).max(5).min(p.maximum);
             }
             p
@@ -6664,17 +6674,17 @@ impl AlphaBeta {
             let mut on_free = false;
             if let Some(p) = plan.filter(|p| p.clock) {
                 changes = changes / 2.0 + if depth > 1 && best != prev_best { 1.0 } else { 0.0 };
-                let falling = avg_score.map_or(1.0, |a| (1.0 + (a - best_score) as f64 / (150.0 * 48.0)).clamp(0.75, 1.6));
+                let falling = avg_score.map_or(1.0, |a| (1.0 + (a - best_score) as f64 / (150.0 * 48.0)).clamp(0.75, tn::fall() as f64 / 100.0));
                 avg_score = Some(avg_score.map_or(best_score, |a| (a + best_score) / 2));
                 if main {
                     self.prev_move_score = Some(best_score);
                 }
-                let instability = (0.8 + 1.35 * changes).min(2.7);
+                let instability = (0.8 + tn::change() as f64 / 100.0 * changes).min(2.7);
                 // Most root actions lose to a mate while the best still holds: a narrow escape
                 // (sudden mates come from such positions), worth more time.
                 let mated = scores.iter().filter(|&&v| v < -(MATE - 1000)).count();
                 let narrow = scores.len() >= 4 && best_score > -(MATE - 1000) && 2 * mated >= scores.len();
-                let instability = if narrow { instability * NARROW_TIME } else { instability };
+                let instability = if narrow { instability * tn::narrow() as f64 / 100.0 } else { instability };
                 let instability = if check_streak { instability * CHECK_STREAK_TIME } else { instability };
                 // The best action branches (travels to a board that is not its timeline's
                 // playable end, or to one an earlier move of the action left): a new timeline
@@ -6684,12 +6694,12 @@ impl AlphaBeta {
                 let branches = best.iter().enumerate().any(|(i, m)| {
                     root.get_timeline_end(m.to.l()) != (m.to.t(), player) || best[..i].iter().any(|p| p.from.l() == m.to.l())
                 });
-                let instability = if branches { instability * BRANCH_TIME } else { instability };
+                let instability = if branches { instability * tn::branch() as f64 / 100.0 } else { instability };
                 // The next depth costs about as much as all before it together: none is
                 // started past 0.73 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
-                let settled = if effort > ROOT_EFFORT_HIGH && changes < 0.5 { ROOT_EFFORT_SCALE } else { 1.0 };
-                if elapsed * 1000.0 > p.target(falling, instability) * 0.73 * settled {
+                let settled = if effort > ROOT_EFFORT_HIGH && changes < 0.5 { tn::settled() as f64 / 100.0 } else { 1.0 };
+                if elapsed * 1000.0 > p.target(falling, instability) * (tn::start() as f64 / 100.0) * settled {
                     if elapsed * 1000.0 >= p.free as f64 {
                         break;
                     }

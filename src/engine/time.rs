@@ -44,9 +44,9 @@ impl TimePlan {
         let inc = limits.increment.unwrap_or(0);
         // An action on several boards is several moves' worth of decisions, with a branching
         // factor that multiplies per board.
-        let scale = (1.0 + 0.15 * (boards.max(1) - 1) as f64).min(1.6);
+        let scale = (1.0 + super::tn::boards() as f64 / 100.0 * (boards.max(1) - 1) as f64).min(1.6);
         let lead = limits.other_time.map_or(0.0, |o| (remaining as f64 - o as f64) / ((remaining + o) as f64).max(1.0));
-        let scale = scale * (1.0 + CLOCK_LEAD * lead);
+        let scale = scale * (1.0 + super::tn::lead() as f64 / 100.0 * lead);
         let delay = limits.delay.unwrap_or(0) + limits.delay_per_timeline.unwrap_or(0) * timelines as u64;
         if delay > 0 {
             return Some(Self::with_delay(remaining, inc, delay, scale));
@@ -69,9 +69,10 @@ impl TimePlan {
     fn with_delay(remaining: u64, inc: u64, delay: u64, scale: f64) -> TimePlan {
         let safety = MOVE_OVERHEAD.max(delay / DELAY_SAFETY_DIV);
         let free = delay.saturating_sub(safety);
-        let left = (remaining + inc * (DELAY_MOVES_TO_GO - 1)).saturating_sub(MOVE_OVERHEAD * 2);
-        let mut base_opt = (left as f64 * scale / DELAY_MOVES_TO_GO as f64) as u64;
-        let mut base_max = (base_opt * 4).min(remaining / 3);
+        let mtg = super::tn::d_moves() as u64;
+        let left = (remaining + inc * (mtg - 1)).saturating_sub(MOVE_OVERHEAD * 2);
+        let mut base_opt = (left as f64 * scale / mtg as f64) as u64;
+        let mut base_max = (base_opt * super::tn::d_max() as u64 / 10).min(remaining * super::tn::d_third() as u64 / 100);
         if inc > 0 && remaining < inc * LOW_CLOCK_INCS {
             let survive = inc * 9 / 10;
             base_opt = base_opt.min(survive);
