@@ -1050,6 +1050,11 @@ impl Search {
             self.lim_nodes = if have { lim_nodes } else { 0 };
             let v = self.negamax(d, -INF, INF, mover, 0, true, 0, false);
             if self.stopped && have {
+                // The clock ran out inside this depth: the best turn it had found (it starts with
+                // the last depth's).
+                if skill.is_none() && !self.pv[0].is_empty() {
+                    best_pv = self.pv[0].clone();
+                }
                 break;
             }
             if self.pv[0].is_empty() && have {
@@ -1093,7 +1098,8 @@ impl Search {
             if self.stopped || (v.abs() >= MATE_BOUND && (MATE - v.abs()) % TURN < TURN - 1 && d >= (MATE - v.abs()) % TURN + 1) {
                 break;
             }
-            if let Some(mt) = lim.movetime {
+            // (Levels 1 to 7 need time for the candidates after it.)
+            if let Some(mt) = lim.movetime.filter(|_| skill.is_some()) {
                 if t0.elapsed() * 2 > mt {
                     break;
                 }

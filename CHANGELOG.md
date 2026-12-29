@@ -17,6 +17,11 @@ The bold line under a release is one direct match against the release before it,
 - About 1 to 2% faster with the same search, most with several timelines.
 - Fewer late moves are looked at near the end of a line, and an early cutoff needs a wider margin.
 
+### Fixed
+
+- Atomic, Duck and Hex: with a fixed time per move, the engine stopped once half of it was gone. It now uses all
+  of it and plays about 36 Elo better (+36 ± 7 at 0.3 s per move, 6,220 games).
+
 ## [3.3.5] - 2026-12-29
 
 **About 55 Elo better than 3.3.4 with a fixed time per move** (+55 ± 10 at 0.2 s per move, 3,388 games). On a clock it
