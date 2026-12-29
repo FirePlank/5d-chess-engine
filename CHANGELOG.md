@@ -16,6 +16,9 @@ The bold line under a release is one direct match against the release before it,
 
 - With a fixed time per move, the engine stopped once half of it was gone and lost the rest. It now uses all of
   it (+55 ± 10 Elo at 0.2 s per move, 3,388 games). Games on a clock are unchanged.
+- The extra time for being in check two moves running got lost after thinking on the opponent's time or
+  playing a forced move.
+- On delay clocks, the free delay time was scaled along with the base time.
 
 ## [3.3.4] - 2026-12-28
 

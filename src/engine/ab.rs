@@ -5948,7 +5948,10 @@ impl AlphaBeta {
                 let newest = (amin..=amax).map(|l| root.get_timeline_end(l).0).max().unwrap_or(0) as f64;
                 let late = ((newest - 14.0) / 14.0).clamp(-1.0, 1.0);
                 let lines = ((amax - amin) as f64 - 1.0).min(4.0);
-                p.optimum = ((p.optimum as f64 * (1.0 + 0.25 * late) * (1.0 + 0.05 * lines)) as u64).max(5).min(p.maximum);
+                // (The base time only: a delay clock's free time is used whole in any case.)
+                let free = p.free.min(p.optimum);
+                let base = ((p.optimum - free) as f64 * (1.0 + 0.25 * late) * (1.0 + 0.05 * lines)) as u64;
+                p.optimum = (free + base).max(5).min(p.maximum);
             }
             p
         });
@@ -6115,6 +6118,7 @@ impl AlphaBeta {
         let roots_complete = complete && !hc.wasted_cut.get() && !full.as_ref().is_some_and(|f| Self::trims_future(root, &hc, f));
         // A forced action on the clock is played at once.
         if complete && !hc.wasted_cut.get() && roots.len() == 1 && plan.as_ref().is_some_and(|p| p.clock) && future_mate.is_none() {
+            self.prev_root_check = self.in_check(root);
             return Some(Action::from_seq(&roots[0].1, root));
         }
         // A checking travel the root's actions come to late or never (one creating a timeline
@@ -6297,7 +6301,8 @@ impl AlphaBeta {
         // in one), worth more time.
         let root_check = main && self.in_check(root);
         let check_streak = root_check && self.prev_root_check;
-        if main {
+        // (Not a search on the opponent's time: that is no move of ours.)
+        if main && plan.is_some_and(|p| p.clock) {
             self.prev_root_check = root_check;
         }
         // The optional-board root actions and the ones with wasted moves were added: the root was losing to a mate.
