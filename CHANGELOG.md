@@ -15,6 +15,7 @@ The bold line under a release is one direct match against the release before it,
 ### Changed
 
 - About 1 to 2% faster with the same search, most with several timelines.
+- Fewer late moves are looked at near the end of a line, and an early cutoff needs a wider margin.
 
 ## [3.3.5] - 2026-12-29
 
