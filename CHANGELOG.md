@@ -14,6 +14,8 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
+- Atomic, Duck and Hex: a small network for each that sees where every piece stands on every board. They play about 105
+  Elo better (+105 ± 8 at 0.3 s per move, 6,650 games).
 - About 1 to 2% faster with the same search, most with several timelines.
 - Fewer late moves are looked at near the end of a line, and an early cutoff needs a wider margin.
 
