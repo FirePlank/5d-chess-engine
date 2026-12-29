@@ -12,10 +12,15 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+## [3.3.5] - 2026-12-29
+
+**About 55 Elo better than 3.3.4 with a fixed time per move** (+55 ± 10 at 0.2 s per move, 3,388 games). On a clock it
+plays about the same.
+
 ### Fixed
 
 - With a fixed time per move, the engine stopped once half of it was gone and lost the rest. It now uses all of
-  it (+55 ± 10 Elo at 0.2 s per move, 3,388 games). Games on a clock are unchanged.
+  it.
 - The extra time for being in check two moves running got lost after thinking on the opponent's time or
   playing a forced move.
 - On delay clocks, the free delay time was scaled along with the base time.
@@ -415,7 +420,8 @@ The first packaged release. Development began on 2026-10-15; everything before t
 - The standard game with full 5D rules on boards up to 8x8 and all fairy pieces, over 5DUCI: clocks with increment and delay, `MultiPV`, `Threads`, `Hash`, an optional opening book (`OwnBook`) and strength levels 1 to 8 (`Skill Level`)
 - An evaluation made of a neural network (75%) and handcrafted terms (25%)
 
-[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.4...HEAD
+[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.5...HEAD
+[3.3.5]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.4...v3.3.5
 [3.3.4]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.3...v3.3.4
 [3.3.3]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.2...v3.3.3
 [3.3.2]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.1...v3.3.2
