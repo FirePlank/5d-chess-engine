@@ -668,7 +668,7 @@ pub fn vdata_cli(args: &[String]) {
                 let mut out: Vec<(usize, Vec<u8>)> = Vec::new();
                 let result = with_rules!(kind, RU, {
                     let mut p = start(kind);
-                    let open = 2 + rng.below(3);
+                    let open = 2 + rng.below(6);
                     let mut turn = 0;
                     let mut last = (0usize, 0i32);
                     // (Past 12 timelines a game goes to the side its last search liked.)

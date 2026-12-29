@@ -1,1 +1,1 @@
-{"variants":"atomic,duck,hex","games":10000000,"nodes":4000,"shards":38,"max_seconds":900,"seed_base":1000}
+{"variants":"atomic,duck,hex","games":10000000,"nodes":4000,"shards":38,"max_seconds":1000,"seed_base":2000}
