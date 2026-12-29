@@ -636,10 +636,7 @@ pub fn vsprt_cli(args: &[String]) {
 /// (teacher), the result for the mover (1, 0.5, 0) and the game number, as float32. Searches
 /// use `nodes` +-15%. Files: <out-dir>/vdata_<variant>_<seed>.bin.
 pub fn vdata_cli(args: &[String]) {
-    if args[0] == "four" {
-        return super::four_search::board_data_cli(args);
-    }
-    use super::eval::{eval_full, NI};
+    use super::eval::eval;
     use std::io::Write;
     let kinds: Vec<(Kind, String)> = args[0].split(',').map(|s| (Kind::parse(s).expect("variant"), s.to_string())).collect();
     let games: usize = args[1].parse().expect("games");
@@ -668,23 +665,39 @@ pub fn vdata_cli(args: &[String]) {
                 let vi = g % kinds.len();
                 let kind = kinds[vi].0;
                 let mut rng = Rng((seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (g as u64 + 1).wrapping_mul(104_729)) | 1);
-                let mut out: Vec<([f32; NI], f32, f32, usize)> = Vec::new();
+                let mut out: Vec<(usize, Vec<u8>)> = Vec::new();
                 let result = with_rules!(kind, RU, {
                     let mut p = start(kind);
-                    let open = 2 + rng.below(3);
+                    let open = 2 + rng.below(6);
                     let mut turn = 0;
-                    while p.over.is_none() && turn < 200 {
+                    let mut last = (0usize, 0i32);
+                    // (Past 12 timelines a game goes to the side its last search liked.)
+                    while p.over.is_none() && turn < 200 && p.lmax - p.lmin < 12 {
                         let mover = p.to_move();
                         let steps = if turn < open {
                             random_turn::<RU>(&mut p, &mut rng)
                         } else {
                             let n = nodes * (85 + rng.below(31) as u64) / 100;
                             let mut s = Search::<RU>::new(p.clone(), 8);
-                            let t = s.think(&Limits { depth: 64, nodes: n, movetime: Some(Duration::from_secs(60)), level: 8, multipv: 1 }, &mut |_| {});
+                            let t = s.think(&Limits { depth: 64, nodes: n, movetime: Some(Duration::from_millis(400)), level: 8, multipv: 1 }, &mut |_| {});
+                            last = (mover, t.score);
                             if !t.turn.is_empty() && !p.in_check::<RU>(mover) {
-                                let mut x = [0f32; NI];
-                                let base = eval_full::<RU>(&p, mover, Some(&mut x));
-                                out.push((x, base as f32, t.score.clamp(-3000, 3000) as f32, mover));
+                                let n = (p.geo.w * p.geo.h) as usize;
+                                let (a, z) = p.active_range();
+                                let mut raw = vec![0u8, n as u8, p.geo.w as u8, mover as u8];
+                                raw.extend_from_slice(&(eval::<RU>(&p, mover).clamp(-3000, 3000) as i16).to_le_bytes());
+                                raw.extend_from_slice(&(t.score.clamp(-3000, 3000) as i16).to_le_bytes());
+                                raw.extend_from_slice(&[0, p.must(mover).len() as u8]);
+                                raw.extend_from_slice(&(turn as u16).to_le_bytes());
+                                raw.extend_from_slice(&(g as u32).to_le_bytes());
+                                for l in p.lmin..=p.lmax {
+                                    let Some(line) = p.line(l) else { continue };
+                                    let v = line.start + line.boards.len() as i32 - 1;
+                                    raw[0] += 1;
+                                    raw.push(if l < a || l > z { 2 } else { (((v + 1) & 1) as usize != mover) as u8 });
+                                    raw.extend_from_slice(&line.last().sq[..n]);
+                                }
+                                out.push((mover, raw));
                             }
                             if t.turn.is_empty() { None } else { Some(t.turn) }
                         };
@@ -705,15 +718,14 @@ pub fn vdata_cli(args: &[String]) {
                     }
                     match p.over {
                         Some(Some(w)) => w as i32,
+                        None if last.1.abs() >= 200 => (if last.1 > 0 { last.0 } else { 1 - last.0 }) as i32,
                         _ => -1,
                     }
                 });
-                let mut buf = Vec::with_capacity(out.len() * (NI + 4) * 4);
-                for (x, base, teach, mover) in &out {
-                    let r = if result < 0 { 0.5 } else if result as usize == *mover { 1.0 } else { 0.0 };
-                    for v in x.iter().chain([*base, *teach, r, g as f32].iter()) {
-                        buf.extend_from_slice(&v.to_le_bytes());
-                    }
+                let mut buf = Vec::new();
+                for (mover, raw) in &mut out {
+                    raw[8] = if result < 0 { 1 } else if result as usize == *mover { 2 } else { 0 };
+                    buf.extend_from_slice(raw);
                 }
                 recs.fetch_add(out.len(), Ordering::SeqCst);
                 let mut f = files[vi].lock().unwrap();
