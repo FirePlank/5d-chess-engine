@@ -47,6 +47,8 @@ pub struct State {
     /// Board mutations since tracking was enabled, for `unmake`.
     ops: Vec<Op>,
     track: bool,
+    /// Whether a piece travelled to another timeline's latest board this turn, and the turn before.
+    hops: [bool; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +63,7 @@ pub struct Mark {
     ops: usize,
     present: i32,
     player: bool,
+    hops: [bool; 2],
 }
 
 /// Timelines split by playability for the player to move.
@@ -81,7 +84,7 @@ impl TimelineStatus {
 impl State {
     pub fn new(m: Multiverse, promotions: PromotionOptions) -> State {
         let (present, player) = m.get_present();
-        State { m, present, player, promotions, ops: Vec::new(), track: false }
+        State { m, present, player, promotions, ops: Vec::new(), track: false, hops: [false; 2] }
     }
 
     #[inline(always)]
@@ -186,7 +189,13 @@ impl State {
 
     #[inline]
     pub fn mark(&self) -> Mark {
-        Mark { ops: self.ops.len(), present: self.present, player: self.player }
+        Mark { ops: self.ops.len(), present: self.present, player: self.player, hops: self.hops }
+    }
+
+    /// Whether the last action moved a piece to another timeline's latest board.
+    #[inline]
+    pub fn hopped(&self) -> bool {
+        self.hops[1]
     }
 
     /// Undo every move and submit since `mark` (requires `enable_undo`).
@@ -199,6 +208,7 @@ impl State {
         }
         self.present = mark.present;
         self.player = mark.player;
+        self.hops = mark.hops;
     }
 
     #[inline]
@@ -333,6 +343,7 @@ impl State {
             self.append(p.l(), b.replace_piece(p.xy(), NO_PIECE));
             let nb = self.arrival_board(&b, fm, promote_to);
             self.append(q.l(), nb);
+            self.hops[0] = true;
         } else {
             let b = *self.m.board(p.l(), p.t(), player);
             self.append(p.l(), b.replace_piece(p.xy(), NO_PIECE));
@@ -406,6 +417,7 @@ impl State {
         }
         self.present = t;
         self.player = c;
+        self.hops = [false, self.hops[0]];
         true
     }
 
