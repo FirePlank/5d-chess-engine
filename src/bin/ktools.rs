@@ -8,10 +8,10 @@ unsafe impl std::alloc::GlobalAlloc for CountAlloc {
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) { unsafe { std::alloc::System.dealloc(p, l) } }
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 { kairos::misc::prof::note_alloc(); unsafe { std::alloc::System.realloc(p, l, n) } }
 }
-#[cfg(feature = "prof")]
+#[cfg(all(feature = "prof", not(target_arch = "wasm32")))]
 #[global_allocator]
 static GA: CountAlloc = CountAlloc;
-#[cfg(not(feature = "prof"))]
+#[cfg(not(any(feature = "prof", target_arch = "wasm32")))]
 #[global_allocator]
 static GA: kairos::misc::small_alloc::SmallAlloc = kairos::misc::small_alloc::SmallAlloc;
 

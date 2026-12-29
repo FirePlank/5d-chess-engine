@@ -25,7 +25,7 @@ ROLES = int(__import__('os').environ.get('NNUE_ROLES', 6))
 # Dense inputs (nnue::ND); NNUE_ND for exports made with more of the handcrafted terms.
 ND = int(__import__('os').environ.get('NNUE_ND', 2 * 54 + 2 * 30 + 4))
 NR = 2 * 12 * 9 * 5 * 2 * 2 + 2 * 12 * 12 * 5 * 2  # relation features (nnue::NR)
-MAGIC = b'KNNUE017'
+MAGIC = b'KNNUE018'
 # One head per bucket of the active timeline count (nnue::bucket): 1, 2, 3-4, 5 or more.
 BUCKETS, LINES = 4, ND - 4
 REC = np.dtype([('h', '<f4', 4), ('d', '<i2', ND)])
@@ -579,7 +579,11 @@ class Net(torch.nn.Module):
         """Keep the weights inside what the engine's integers hold (i8 at scale 64 after the
         first layer; first-layer accumulators inside i16)."""
         with torch.no_grad():
-            self.att.weight.clamp_(-1, 1)    # i8 at scale ONE
+            # i8 at scale ONE << FINE; the checks have two rows each in the engine.
+            top = 127 / (ONE << FINE)
+            self.att.weight.clamp_(-2 * top, 2 * top)
+            for rows in (self.att.weight[:CHECKS], self.att.weight[CHECKS + NC:]):
+                rows.clamp_(-top, top)
             for m in ('zone', 'thr'):
                 if hasattr(self, m):
                     getattr(self, m).weight.clamp_(-FT_MAX, FT_MAX)
@@ -589,12 +593,12 @@ class Net(torch.nn.Module):
                 w.clamp_(-127 / 64, 127 / 64)
 
     def quantize(self):
-        """The engine's integer model (src/engine/nnue.rs, KNNUE017), as numpy arrays."""
+        """The engine's integer model (src/engine/nnue.rs, KNNUE018), as numpy arrays."""
         g = lambda t: t.detach().cpu().double().numpy()
         r = lambda a: np.floor(a + 0.5).astype(np.int64)
         q = {
-            'ft_b': r(g(self.b1) * ONE).astype(np.int16),
-            'att_w': r(g(self.att.weight) * ONE).astype(np.int8),
+            'ft_b': r(g(self.b1) * (ONE << FINE)).astype(np.int16) + np.int16(1 << (FINE - 1)),
+            'att_w': r(g(self.att.weight) * (ONE << FINE)).astype(np.int16),
             'l2_w': np.clip(r(g(self.l2.weight).T * 64), -128, 127).astype(np.int8),
             'l2_b': r(g(self.l2.bias) * ONE * 64).astype(np.int32),
             'link_w': np.clip(r(np.stack(np.split(g(self.link.weight), NL)).transpose(0, 2, 1) * 64), -128, 127).astype(np.int8),
@@ -617,6 +621,8 @@ class Net(torch.nn.Module):
 
 FT_MAX = 1.9       # |bias of the first layer|, and |zone or threat weight|
 ONE = 127          # nnue::ONE
+FINE = 2           # nnue::FINE
+CHECKS = NA + NM + NS   # the first check row
 SHIFT = 6          # nnue::SHIFT
 HEAD_SHIFT = 8     # nnue::HEAD_SHIFT
 FIX = 16           # nnue::FIX
@@ -625,7 +631,12 @@ FIX = 16           # nnue::FIX
 def qbytes(q):
     assert not q.get('pool_max'), 'max pooling has no engine format'
     out = bytearray(MAGIC)
-    out += struct.pack('<11I', NROWS, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], NL)
+    out += struct.pack('<11I', NROWS + NC, q['acc'], q['emb'], ROLES, ND, q['hidden'], NR, q['racc'], int(q['use_dense']), q['heads'], NL)
+    att = q['att_w'].reshape(NROWS, q['acc'])
+    chk = att[CHECKS:CHECKS + NC]
+    att = np.concatenate([att[:CHECKS], chk >> 1, chk - (chk >> 1), att[CHECKS + NC:]])
+    assert np.abs(att).max() <= 127, 'an attack row past i8'
+    q = dict(q, att_w=att.astype(np.int8))
     for k in ('ft_b', 'att_w', 'l2_w', 'l2_b', 'link_w', 'link_b', 'rel_w', 'rel_b', 'dense_m', 'head_w', 'head_b', 'out_w', 'out_b'):
         out += np.ascontiguousarray(q[k]).astype(q[k].dtype.newbyteorder('<')).tobytes()
     out += struct.pack('<i', q['out_q'])
@@ -649,7 +660,7 @@ def qforward(q, b):
         for att in (fo, ft):
             s = q['ft_b'].astype(np.int64) + attw[att[fb[k]:fb[k + 1]]].sum(0)
             assert np.all(np.abs(s) <= 32767), 'accumulator past i16'
-            a.append(np.clip(s, 0, ONE))
+            a.append(np.clip(s >> FINE, 0, ONE))
         a = np.concatenate(a)
         out_e[k] = (q['l2_b'].astype(np.int64) + a @ q['l2_w'].reshape(2 * acc, emb).astype(np.int64)) >> SHIFT
     tell = q['link_b'].reshape(1, NL, emb) + np.einsum('bi,tie->bte', np.clip(out_e, 0, ONE), q['link_w'].reshape(NL, emb, emb).astype(np.int64))

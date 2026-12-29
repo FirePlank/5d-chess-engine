@@ -12,6 +12,148 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- Atomic, Duck and Hex: the networks went through three more rounds of training on games they played themselves. Each
+  round plays better than the one before it at 0.15 s per move: +90 ± 25 (732 games), +89 ± 19 (1,370 games) and
+  +53 ± 18 (1,350 games).
+
+## [3.4.0] - 2026-12-29
+
+**Atomic, Duck and Hex play about 105 Elo better, standard 5D about 8 Elo (+7.9 ± 6.9 over 3.3.5, 6,310 games).**
+
+### Changed
+
+- Atomic, Duck and Hex: a small network for each that sees where every piece stands on every board. They play about 105
+  Elo better (+105 ± 8 at 0.3 s per move, 6,650 games).
+- About 1 to 2% faster with the same search, most with several timelines.
+- Fewer late moves are looked at near the end of a line, and an early cutoff needs a wider margin.
+
+### Fixed
+
+- Atomic, Duck and Hex: with a fixed time per move, the engine stopped once half of it was gone. It now uses all
+  of it and plays about 36 Elo better (+36 ± 7 at 0.3 s per move, 6,220 games).
+- 4-player Teams: the same, at full strength.
+- In rare positions with several timelines, the search looked only at moves to other timelines and skipped the rest.
+- The browser engine knows which positions of the game were there before, so it sees a draw by repetition coming, as
+  the desktop engine does.
+
+## [3.3.5] - 2026-12-29
+
+**About 55 Elo better than 3.3.4 with a fixed time per move** (+55 ± 10 at 0.2 s per move, 3,388 games). On a clock it
+plays about the same.
+
+### Fixed
+
+- With a fixed time per move, the engine stopped once half of it was gone and lost the rest. It now uses all of
+  it.
+- The extra time for being in check two moves running got lost after thinking on the opponent's time or
+  playing a forced move.
+- On delay clocks, the free delay time was scaled along with the base time.
+
+## [3.3.4] - 2026-12-28
+
+**About 14 Elo better than 3.3.3** (+13.8 ± 6.8, 6,362 games).
+
+### Changed
+
+- New network, trained on corrected data and on the newest games.
+
+### Fixed
+
+- A line shown with an ordinary score could end in checkmate. The last position of a line is now
+  checked for mate, and short lines are only extended with moves the search settled on.
+- Replies remembered from elsewhere in the search were tied to the turn they were played on, so a quarter to
+  half of them could never be used. They now apply on any later turn.
+
+## [3.3.3] - 2026-12-28
+
+**About 10 Elo better than 3.3.2** (+9.6 ± 6.3, 6,316 games).
+
+### Changed
+
+- A side that can't branch, because its next branch would activate a timeline where it has to move in
+  check, is no longer credited with an advantage it can't use. The other side is scored up to 1.07
+  higher, more the more pieces it has left on its weakest timeline. This is what the strategy of moving
+  all kings to inactive timelines relies on.
+
+## [3.3.2] - 2026-12-28
+
+**About 9 Elo better than 3.3.1** (+9.2 ± 6.8, 6,420 games).
+
+### Changed
+
+- New evaluation network. Earlier ones had learned from positions scored wrongly when the present is
+  12 or more turns behind; this one learned from corrected positions and 3.5 million newer ones. The
+  correction alone gained +8.8 ± 6.4, the network on top of it +10.0 ± 6.9. The one now in use copies
+  the average answer of six such networks.
+- The side whose travel holds the present 12 or more turns back is scored up to 0.50 higher, as game
+  results say (+6.7 ± 6.4).
+
+## [3.3.1] - 2026-12-28
+
+**About 9 Elo better than 3.3.0** (+9.1 ± 6.9, 6,390 games).
+
+### Changed
+
+- New evaluation network, trained to copy the average answer of five earlier ones (+8.8 ± 6.9)
+- The network's first layer is stored in steps four times finer, with a network trained for it. `EvalFile` loads only networks in this new format (`KNNUE018`)
+- Opening book checked again with 3.3.0: 95 moves it rated clearly worse than its own choice are no longer played, 59 are played less often. 13 more are out because they score 43% or less in real games
+
+### Removed
+
+- Three search rules that made no difference: the bonus for repeating moves that worked on the same board, the smaller reduction when passing the turn almost caused a cutoff, and the ordering penalty for quiet travels
+
+## [3.3.0] - 2026-12-27
+
+**About 21 Elo better than 3.2.0** (+21.3 ± 6.9, 6,332 games).
+
+### Added
+
+- The search remembers the last two actions that refuted each opponent action (was one)
+- More time is spent late in the game and with many active timelines, and less early on
+
+### Changed
+
+- How much shallower late moves are searched is counted in fractions of a ply, and is higher where a refutation is expected. Even fewer unlikely quiet moves are searched, more positions that are clearly good already are cut off early, and the penalties for lagging behind the present and for short trips back were retuned. All of it comes from a fourth match that tested 101 settings and ideas at once. Together with the two additions: +7.9 ± 6.9
+- Settings from a fifth match of 100: fewer late quiet moves with several active timelines, a shallower test of whether the best move is the only good one, and about ten smaller changes. Together with the clock change below and three removals, measured in two steps: +8.2 ± 7.0 and +8.9 ± 6.9
+- With more time left than the opponent, a move may take longer, and with less, it takes less. The engine protocol passes the opponent's clock on for this, and the web interface takes it as `otherTime`
+- Settings from a sixth match of 93: a clear refutation teaches the search more, good positions are cut off early less readily when the evaluation has just improved, and about a dozen smaller changes
+
+### Removed
+
+- The ordering penalty for travels that capture nothing, the minimum depth for passing the turn as a test, and the clearing of remembered quiet moves two plies further down
+- The rules that favoured moving an attacked piece, reduced late moves more where a refutation is expected, and ordered whole actions by the history of their quiet moves
+
+## [3.2.0] - 2026-12-27
+
+**About 36 Elo better than 3.1.3** (+35.6 ± 6.9, 6,460 games).
+
+### Added
+
+- The search tries two more remembered actions early: the last one that refuted the same opponent action, and the last capture that worked at the same depth of the line
+
+### Changed
+
+- What the search has learned about quiet moves and captures is kept whole from move to move (was halved), and a quiet move that improves the score without ending the search there is learned from too. When another action holds as well, the remembered best one is searched a ply shallower. Late quiet moves, passing the turn and three other settings were retuned. Together with the two remembered actions: +38.3 ± 10.6
+- Twelve search and clock settings were retuned again from a second match of the same kind. Mainly, still fewer late quiet moves are searched, and more time may be spent on a hard move
+
+### Removed
+
+- The extra search that confirmed a cutoff found by passing the turn near the root
+
+## [3.1.3] - 2026-12-27
+
+**About 18 Elo better than 3.1.2** (+17.9 ± 6.9, 6,632 games).
+
+### Changed
+
+- The network was trained further on 1,061,000 newly scored positions from inside searches, and half of the positions in which no king can castle are shown to it mirrored left to right, all boards of the position together. A last pass counted the positions from inside searches once instead of twice
+- The browser build evaluates positions with fewer instructions, so it searches 3 to 7% more positions per second
+- Sixteen search and clock settings were retuned together from one match in which each game pair played with a random half of 74 settings raised and the rest lowered. Mainly, fewer late quiet moves are searched, passing the turn as a test is searched to a smaller depth, and more time is spent when the best move changes or creates a timeline (+29.0 ± 10.1)
+- Where the search ends with one 8x8 timeline, captures still open to the side to move count one and a half times their value (was one and a quarter), which is closer to what deeper searches find (+7.5 ± 6.7)
+- With several threads on Windows, no two of them share a processor core while there are cores enough, for about 3% more positions per second
+
 ## [3.1.2] - 2026-12-26
 
 **About 8 Elo better than 3.1.1** (+7.8 ± 6.9, 6,624 games).
@@ -304,7 +446,16 @@ The first packaged release. Development began on 2026-10-15; everything before t
 - The standard game with full 5D rules on boards up to 8x8 and all fairy pieces, over 5DUCI: clocks with increment and delay, `MultiPV`, `Threads`, `Hash`, an optional opening book (`OwnBook`) and strength levels 1 to 8 (`Skill Level`)
 - An evaluation made of a neural network (75%) and handcrafted terms (25%)
 
-[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.1.2...HEAD
+[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.0...HEAD
+[3.4.0]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.5...v3.4.0
+[3.3.5]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.4...v3.3.5
+[3.3.4]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.3...v3.3.4
+[3.3.3]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.2...v3.3.3
+[3.3.2]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.1...v3.3.2
+[3.3.1]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.0...v3.3.1
+[3.3.0]: https://github.com/FirePlank/5d-chess-engine/compare/v3.2.0...v3.3.0
+[3.2.0]: https://github.com/FirePlank/5d-chess-engine/compare/v3.1.3...v3.2.0
+[3.1.3]: https://github.com/FirePlank/5d-chess-engine/compare/v3.1.2...v3.1.3
 [3.1.2]: https://github.com/FirePlank/5d-chess-engine/compare/v3.1.1...v3.1.2
 [3.1.1]: https://github.com/FirePlank/5d-chess-engine/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/FirePlank/5d-chess-engine/compare/v3.0.2...v3.1.0

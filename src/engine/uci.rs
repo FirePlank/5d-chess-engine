@@ -30,13 +30,14 @@ pub fn parse_go(toks: &[&str], black: bool) -> Limits {
             "nodes" => limits.nodes = v,
             "wtime" if !black => limits.time_left = v,
             "btime" if black => limits.time_left = v,
+            "wtime" | "btime" => limits.other_time = v,
             "winc" if !black => limits.increment = v,
             "binc" if black => limits.increment = v,
             "wdelay" if !black => limits.delay = v,
             "bdelay" if black => limits.delay = v,
             "wtldelay" if !black => limits.delay_per_timeline = v,
             "btldelay" if black => limits.delay_per_timeline = v,
-            "wtime" | "btime" | "winc" | "binc" | "wdelay" | "bdelay" | "wtldelay" | "btldelay" => {}
+            "winc" | "binc" | "wdelay" | "bdelay" | "wtldelay" | "btldelay" => {}
             _ => {
                 k += 1;
                 continue;
@@ -256,6 +257,7 @@ mod tests {
         assert_eq!((w.time_left, w.increment, w.delay, w.delay_per_timeline), (Some(300000), Some(0), Some(500), Some(3000)));
         let b = parse_go(&toks, true);
         assert_eq!((b.time_left, b.increment, b.delay, b.delay_per_timeline), (Some(290000), Some(0), Some(700), Some(2000)));
+        assert_eq!((w.other_time, b.other_time), (Some(290000), Some(300000)));
         let m = parse_go(&["movetime", "100", "foo", "nodes", "5"], false);
         assert_eq!((m.movetime, m.nodes, m.delay), (Some(100), Some(5), None));
     }
