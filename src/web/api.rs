@@ -312,13 +312,25 @@ impl Api {
 
     /// The position of a 5DUCI `position` argument (with optional `moves`).
     fn uci_state(pos: &str) -> Result<crate::core::state::State, String> {
+        Ok(Self::uci_game(pos)?.0)
+    }
+
+    /// `uci_state` and `State::repetition_key` of every position of the game up to it (the
+    /// search draws by repetition with them, as in `engine::uci`).
+    fn uci_game(pos: &str) -> Result<(crate::core::state::State, Vec<u64>), String> {
         let (p, moves) = match pos.find(" moves") {
             Some(i) => (&pos[..i], &pos[i + 6..]),
             None => (pos, ""),
         };
         let mut s = if p.trim() == "startpos" { crate::core::variants::startpos() } else { position_from_uci(p)? };
-        crate::core::variants::apply_uci_moves(&mut s, moves)?;
-        Ok(s)
+        let mut keys = vec![s.repetition_key()];
+        for tok in moves.split_whitespace() {
+            crate::core::variants::apply_uci_moves(&mut s, tok)?;
+            if tok == "submit" {
+                keys.push(s.repetition_key());
+            }
+        }
+        Ok((s, keys))
     }
 
     /// A search's restriction (Hand and Brain): `draft`, the moves of this turn already played
@@ -363,7 +375,7 @@ impl Api {
     /// Takes search limits, clock fields (`timeLeft`, `otherTime`, `increment`, `delay`, `delayPerTimeline`)
     /// and `multiPV` (see README).
     fn search(&mut self, j: &Json, info: &mut dyn FnMut(&str)) -> Result<Json, String> {
-        let s = Self::uci_state(j.get("position").str().ok_or("missing position")?)?;
+        let (s, keys) = Self::uci_game(j.get("position").str().ok_or("missing position")?)?;
         let limits = Limits {
             depth: j.get("depth").int().map(|d| d as u32),
             movetime: j.get("movetime").int().map(|d| d as u64),
@@ -397,6 +409,7 @@ impl Api {
         let skill = j.get("skillLevel").int().or_else(|| int_option(options, "Skill Level")).unwrap_or(8);
         eng.set_option("Skill Level", &OptionValue::Int(skill));
         eng.set_root_require(Self::root_require(&s, j)?);
+        eng.set_game_history(&keys);
         let stop = AtomicBool::new(false);
         let best = eng.find_best_move(&s, &limits, &stop, &mut |m| info(&m));
         let bestmove = best.map(|a| super::tree::action_lan(&s, &a));
