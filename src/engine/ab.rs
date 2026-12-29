@@ -201,7 +201,7 @@ const CHECK_BONUS: i32 = 30_000;
 /// A search whose chosen root action took more than this share of an iteration's nodes, with
 /// the best action stable, starts no next depth past this share of the usual time.
 const ROOT_EFFORT_HIGH: f64 = 0.86;
-const ROOT_EFFORT_SCALE: f64 = 0.75;
+const ROOT_EFFORT_SCALE: f64 = 0.62;
 /// Reverse futility pruning: at non-PV nodes up to this depth, return the static eval when
 /// it beats beta by RFP_MARGIN per ply.
 const RFP_DEPTH: i32 = 3;
@@ -5996,7 +5996,7 @@ impl AlphaBeta {
         }
         let start = Instant::now();
         let plan = TimePlan::new(limits, Self::mandatory_boards(root), root.active_timelines()).map(|mut p| {
-            // A quarter more late in the game and a quarter less early, and 5% more per active
+            // 45% more late in the game and 45% less early, and 5% more per active
             // timeline after the second (up to six, 5% less with one).
             if p.clock {
                 let (amin, amax) = root.get_active_range();
@@ -6005,7 +6005,7 @@ impl AlphaBeta {
                 let lines = ((amax - amin) as f64 - 1.0).min(4.0);
                 // (The base time only: a delay clock's free time is used whole in any case.)
                 let free = p.free.min(p.optimum);
-                let base = ((p.optimum - free) as f64 * (1.0 + 0.25 * late) * (1.0 + 0.05 * lines)) as u64;
+                let base = ((p.optimum - free) as f64 * (1.0 + 0.45 * late) * (1.0 + 0.05 * lines)) as u64;
                 p.optimum = (free + base).max(5).min(p.maximum);
             }
             p
@@ -6686,10 +6686,10 @@ impl AlphaBeta {
                 });
                 let instability = if branches { instability * BRANCH_TIME } else { instability };
                 // The next depth costs about as much as all before it together: none is
-                // started past 0.73 of the target.
+                // started past 0.64 of the target.
                 // One action taking nearly all the nodes of a stable search is settled.
                 let settled = if effort > ROOT_EFFORT_HIGH && changes < 0.5 { ROOT_EFFORT_SCALE } else { 1.0 };
-                if elapsed * 1000.0 > p.target(falling, instability) * 0.73 * settled {
+                if elapsed * 1000.0 > p.target(falling, instability) * 0.64 * settled {
                     if elapsed * 1000.0 >= p.free as f64 {
                         break;
                     }
