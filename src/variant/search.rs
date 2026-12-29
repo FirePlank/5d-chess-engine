@@ -106,6 +106,8 @@ pub struct Search<RU: Rules> {
     lim_nodes: u64,
     deadline: Option<Instant>,
     pub stopped: bool,
+    /// A root step of the running depth scored above its window (see `think`).
+    raised: bool,
     killers: Vec<[u64; 2]>,
     history: Vec<i32>,
     pv: Vec<Vec<Step>>,
@@ -139,6 +141,7 @@ impl<RU: Rules> Search<RU> {
             lim_nodes: 0,
             deadline: None,
             stopped: false,
+            raised: false,
             killers: vec![[0; 2]; MAXPLY + 2],
             history: vec![0; 2 * 16 * MAXSQ],
             pv: vec![Vec::new(); MAXPLY + 2],
@@ -449,6 +452,7 @@ impl<RU: Rules> Search<RU> {
                 self.pv[ply + 1] = tail;
                 if v > alpha {
                     alpha = v;
+                    self.raised |= ply == 0;
                     if alpha >= beta {
                         if let Step::Move(m) = st {
                             if m.cap == 0 {
@@ -706,6 +710,7 @@ impl<RU: Rules> Search<RU> {
             self.excluded.clear();
             // Aspiration: a window around the last depth's score, widened on a fail.
             let mut v;
+            self.raised = false;
             if have && d >= 4 && best.score.abs() < MATE_BOUND {
                 let mut w = ASP_WINDOW;
                 let (mut lo, mut hi) = (best.score - w, best.score + w);
@@ -715,6 +720,7 @@ impl<RU: Rules> Search<RU> {
                         break;
                     }
                     w *= 2;
+                    self.raised = false;
                     if v <= lo && lo > -INF {
                         lo = (v - w).max(-INF);
                     } else if v >= hi && hi < INF {
@@ -731,6 +737,10 @@ impl<RU: Rules> Search<RU> {
                 v = self.negamax(d, -INF, INF, mover, 0, true);
             }
             if self.stopped && have {
+                // The clock ran out inside this depth: the best turn it had found so far.
+                if skill.is_none() && self.raised && !self.pv[0].is_empty() {
+                    best.pv = self.pv[0].clone();
+                }
                 break;
             }
             if self.pv[0].is_empty() && have {
@@ -760,11 +770,6 @@ impl<RU: Rules> Search<RU> {
             }
             if v.abs() >= MATE_BOUND && d as i32 >= (MATE - v.abs()) + 1 {
                 break;
-            }
-            if let Some(mt) = lim.movetime {
-                if t0.elapsed() * 2 > mt {
-                    break;
-                }
             }
         }
         // Levels 1 to 7: a plausible turn among the candidates, not always the best.
