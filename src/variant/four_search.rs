@@ -2255,3 +2255,158 @@ pub fn data_cli(args: &[String]) {
     });
     eprintln!("v4data: {} records in {:.0} s", recs.load(Ordering::SeqCst), t0.elapsed().as_secs_f64());
 }
+
+/// Whole-board records: `vdata four <games> <nodes> <seed> <dir> <threads> <max seconds>` (even seeds Teams, odd free-for-all).
+pub fn board_data_cli(args: &[String]) {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    let games: usize = args[1].parse().expect("games");
+    let nodes: u64 = args[2].parse().expect("nodes");
+    let seed: u64 = args[3].parse().expect("seed");
+    let teams = seed % 2 == 0;
+    let _ = std::fs::create_dir_all(&args[4]);
+    let out = Mutex::new(std::io::BufWriter::new(std::fs::File::create(format!("{}/vdata_{}_{seed}.bin", args[4], if teams { "teams" } else { "ffa" })).expect("out")));
+    let threads: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(8);
+    let max_s: u64 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let max_turns: usize = 160;
+    let max_ms: u64 = 400;
+    let next = AtomicUsize::new(0);
+    let recs = AtomicUsize::new(0);
+    let t0 = Instant::now();
+    // One position's record: [boards, teams, mover, alive, points 4 x u16, terms 4 x i32, score i32, results 4, turn u16, 0 0, game u32], boards.
+    let record = |p: &Pos, mover: usize, turns: usize, g: usize| -> Vec<u8> {
+        let sr = Search::new(p.clone(), 1);
+        let st = sr.seat_terms();
+        // [boards, teams, mover, alive, points 4 x u16, terms 4 x i32, score i32, turn u16, results 4, final points.., game u32]
+        let mut row = vec![0u8, teams as u8, mover as u8, (0..4).fold(0, |m, s| m | (p.alive[s] as u8) << s)];
+        for s in 0..4 {
+            row.extend_from_slice(&(p.points[s].clamp(0, 65535) as u16).to_le_bytes());
+        }
+        for s in 0..4 {
+            row.extend_from_slice(&st[s].to_le_bytes());
+        }
+        row.extend_from_slice(&[0; 4]);
+        row.extend_from_slice(&[0; 4]);
+        row.extend_from_slice(&(turns as u16).to_le_bytes());
+        row.extend_from_slice(&[0; 2]);
+        row.extend_from_slice(&(g as u32).to_le_bytes());
+        for l in p.lmin..=p.lmax {
+            let Some(line) = p.line(l) else { continue };
+            row[0] += 1;
+            row.push(seat_of(line.end()) as u8 | (p.is_active(l) as u8) << 2);
+            row.extend_from_slice(&line.last().sq[..N]);
+        }
+        row
+    };
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| loop {
+                if max_s > 0 && t0.elapsed().as_secs() >= max_s {
+                    break;
+                }
+                let g = next.fetch_add(1, Ordering::SeqCst);
+                if g >= games {
+                    break;
+                }
+                let mut rng = (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (g as u64 + 1).wrapping_mul(104_729)) | 1;
+                let mut rnd = |n: usize| {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    (rng % n.max(1) as u64) as usize
+                };
+                let mut p = Pos::start(teams);
+                let open = 4 + rnd(6);
+                let mut rows: Vec<Vec<u8>> = Vec::new();
+                let mut turns = 0;
+                let mut last = (0usize, 0i32);
+                while p.over.is_none() && turns < max_turns && p.lmax - p.lmin < 12 {
+                    let mover = p.to_move();
+                    let turn = if turns < open {
+                        let mut order = |_: &Pos, ms: &mut Vec<Move>| {
+                            for i in (1..ms.len()).rev() {
+                                ms.swap(i, rnd(i + 1));
+                            }
+                        };
+                        p.legal_path(mover, 3000, &mut order).unwrap_or_default()
+                    } else {
+                        rows.push(record(&p, mover, turns, g));
+                        let n = nodes * (75 + rnd(51) as u64) / 100;
+                        let mut s = Search::new(p.clone(), 8);
+                        let lim = Limits { params: Params::parse(DEFAULT_PARAMS), depth: 64, nodes: n, movetime: Some(Duration::from_millis(max_ms)), level: 8, paranoid: false, multipv: 1 };
+                        let t = s.think(&lim, &mut |_, _, _, _| {});
+                        rows.last_mut().unwrap()[28..32].copy_from_slice(&t.score.to_le_bytes());
+                        last = (mover, t.score);
+                        // The same position after a random turn, scored by a search of its own (no result: 255).
+                        let mut q = p.clone();
+                        let mut order = |_: &Pos, ms: &mut Vec<Move>| {
+                            for i in (1..ms.len()).rev() {
+                                ms.swap(i, rnd(i + 1));
+                            }
+                        };
+                        if let Some(path) = q.legal_path(mover, 3000, &mut order) {
+                            for m in &path {
+                                std::mem::forget(q.apply(m));
+                            }
+                            if q.over.is_none() && q.can_submit(mover) {
+                                std::mem::forget(q.submit(mover));
+                                if q.over.is_none() {
+                                    let mv = q.to_move();
+                                    let mut row = record(&q, mv, turns + 1, g);
+                                    let mut s = Search::new(q.clone(), 8);
+                                    row[28..32].copy_from_slice(&s.think(&lim, &mut |_, _, _, _| {}).score.to_le_bytes());
+                                    row[32..36].fill(255);
+                                    rows.push(row);
+                                }
+                            }
+                        }
+                        t.turn
+                    };
+                    if turn.is_empty() {
+                        std::mem::forget(p.stuck(mover));
+                    } else {
+                        for m in &turn {
+                            std::mem::forget(p.apply(m));
+                        }
+                        if !p.can_submit(mover) {
+                            std::mem::forget(p.stuck(mover));
+                        } else {
+                            std::mem::forget(p.submit(mover));
+                        }
+                    }
+                    turns += 1;
+                }
+                let mut res = [0f32; 4];
+                if teams {
+                    for s in 0..4 {
+                        res[s] = match p.over {
+                            Some(o) if !o.draw => (o.winners >> s & 1) as f32,
+                            None if last.1.abs() >= 400 => ((TEAM[s] == TEAM[last.0]) == (last.1 > 0)) as i32 as f32,
+                            _ => 0.5,
+                        };
+                    }
+                } else {
+                    for (place, &s) in p.ranking().iter().enumerate() {
+                        res[s] = (3 - place) as f32;
+                    }
+                }
+                let mut buf = Vec::new();
+                for r in &mut rows {
+                    for q in 0..if r[32] == 255 { 0 } else { 4 } {
+                        r[32 + q] = (res[q] * if teams { 2.0 } else { 1.0 }) as u8;
+                    }
+                    buf.extend_from_slice(r);
+                }
+                recs.fetch_add(rows.len(), Ordering::SeqCst);
+                let mut o = out.lock().unwrap();
+                let _ = o.write_all(&buf);
+                let _ = o.flush();
+                if g % 200 == 0 {
+                    eprintln!("game {g}: {turns} turns, points {:?} alive {:?} over {:?}, {} records, {:.0} s", p.points, p.alive, p.over, recs.load(Ordering::SeqCst), t0.elapsed().as_secs_f64());
+                }
+            });
+        }
+    });
+    eprintln!("vdata four: {} records in {:.0} s", recs.load(Ordering::SeqCst), t0.elapsed().as_secs_f64());
+}
