@@ -83,12 +83,11 @@ impl TimePlan {
         TimePlan { optimum, maximum, clock: true, free: free.min(maximum) }
     }
 
-    /// Time (ms) after which a clock search should stop: the optimum, its base time longer while the score
+    /// Time (ms) after which a clock search should stop: the optimum, longer while the score
     /// is falling (`falling` > 1) or the best action keeps changing (`instability` > 1), and
     /// never before the free time of a delay clock.
     pub fn target(&self, falling: f64, instability: f64) -> f64 {
-        let free = self.free.min(self.optimum) as f64;
-        (free + (self.optimum as f64 - free) * falling * instability).max(free).min(self.maximum as f64)
+        (self.optimum as f64 * falling * instability).max(self.free as f64).min(self.maximum as f64)
     }
 }
 
