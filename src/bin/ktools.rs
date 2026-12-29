@@ -5774,6 +5774,24 @@ fn hardgen(args: &[String], out: &mut impl Write) {
                     let made = b.get_lines_range() != root.get_lines_range();
                     let back = a.iter().filter(|m| m.from.tl() != m.to.tl()).map(|m| root.get_timeline_end(m.to.l()).0 - m.to.t()).max().unwrap_or(0);
                     start = Some((b, if made { 2 } else if jumps(a) { 1 } else { 0 }, back, -e.last_score()));
+                    if std::env::var_os("HARD_DRY").is_some() {
+                        // The start alone: `.why`: game, score before and after, then per move of the action
+                        // kind, taken kind, from line/turn/boards behind the newest, to line/turn, active lines.
+                        let (b2, _) = (&start.as_ref().unwrap().0, ());
+                        let (p, (x, y)) = (root.get_present(), root.get_active_range());
+                        let mut q = root.clone();
+                        let mut t = format!("{k}\t{before}\t{}\t{}\t{}\t{x}\t{y}\t{}", start.as_ref().unwrap().3, b2.has_phantom_check() as u8, p.0, mover_boards(&root));
+                        for m in a.iter() {
+                            let (fl, ft, tl, tt) = (m.from.l(), m.from.t(), m.to.l(), m.to.t());
+                            let c = p.1;
+                            let (ka, kb) = (q.board(fl, ft, c).kind(m.from.xy()), q.board(tl, tt, c).kind(m.to.xy()));
+                            t += &format!("\t{ka:?},{kb:?},{fl},{ft},{tl},{tt},{}", (root.get_timeline_end(tl) == (tt, c)) as u8);
+                            q.apply_move::<false>(*m);
+                        }
+                        let mut o = sink.lock().unwrap();
+                        writeln!(o.9, "{t}").unwrap();
+                        start = None;
+                    }
                     break;
                 }
                 let Some((mut s, kind, back, after)) = start else { continue };
@@ -5862,4 +5880,10 @@ fn hardgen(args: &[String], out: &mut impl Write) {
     let mut o = sink.into_inner().unwrap();
     for w in [&mut o.0, &mut o.1, &mut o.2, &mut o.3, &mut o.4, &mut o.6, &mut o.7, &mut o.8, &mut o.9] { w.flush().unwrap(); }
     writeln!(out, "{} records -> {}.*", o.5[0], args[0]).unwrap();
+}
+
+/// Boards the side to move must play on.
+fn mover_boards(s: &State) -> usize {
+    let (p, (x, y)) = (s.get_present(), s.get_active_range());
+    (x..=y).filter(|&l| s.get_timeline_end(l) == p).count()
 }
