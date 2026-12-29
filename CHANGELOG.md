@@ -14,9 +14,9 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
-- Atomic, Duck and Hex: the networks went through two more rounds of training on games they played themselves. The first
-  round plays about 90 Elo better (+90 ± 25 at 0.15 s per move, 732 games), the second about 89 on top of it
-  (+89 ± 19, 1,370 games).
+- Atomic, Duck and Hex: the networks went through three more rounds of training on games they played themselves. Each
+  round plays better than the one before it at 0.15 s per move: +90 ± 25 (732 games), +89 ± 19 (1,370 games) and
+  +53 ± 18 (1,350 games).
 
 ## [3.4.0] - 2026-12-29
 
