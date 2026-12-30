@@ -6018,7 +6018,7 @@ impl AlphaBeta {
                 let lines = ((amax - amin) as f64 - 1.0).min(4.0);
                 // (The base time only: a delay clock's free time is used whole in any case.)
                 let free = p.free.min(p.optimum);
-                let base = ((p.optimum - free) as f64 * (1.0 + 0.25 * late) * (1.0 + 0.2 * lines)) as u64;
+                let base = ((p.optimum - free) as f64 * (1.0 + 0.25 * late) * (1.0 + (0.4 * lines).max(-0.3))) as u64;
                 p.optimum = (free + base).max(5).min(p.maximum);
             }
             p
