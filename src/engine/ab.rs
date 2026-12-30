@@ -4669,8 +4669,6 @@ impl AlphaBeta {
             }
             cursor.limit_classes(travels as i32, TRAVEL_CAPTURE_STEPS);
         }
-        // The lowest evaluation (for the opponent) after a reduced action so far.
-        let mut lowest = i32::MAX;
         // The star's single moves' scores (fail-soft, below alpha when they failed low).
         let mut singles: Vec<((usize, Index), i32)> = Vec::new();
         // Whether the ordering sees every check here (`plays_check`): a futile action it calls no
@@ -4959,13 +4957,7 @@ impl AlphaBeta {
                             // late actions searched in full, 6-10% beat alpha where it is above
                             // alpha, 0.7% at up to 50 cp below, 0.1% further down.
                             if !ic {
-                                let e = self.static_eval(s);
-                                r += ((alpha + e) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
-                                // Better for the mover than after every reduced action before it: a ply back.
-                                if e < lowest {
-                                    r -= 1024 * (lowest < i32::MAX) as i32;
-                                    lowest = e;
-                                }
+                                r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
                             }
                             r = (r >> 10).clamp(0, depth - 2);
                         }
