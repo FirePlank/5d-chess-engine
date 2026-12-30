@@ -14,6 +14,7 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
+- Search: fewer late actions are tried where the position is already clearly worse than needed: +8.1 ± 6.9 Elo.
 - On a clock, more time goes to positions with three or more timelines, where most mistakes are made, and less to those
   with one.
 - Atomic, Duck and Hex: the networks went through three more rounds of training on games they played themselves. Each
