@@ -4463,7 +4463,11 @@ impl AlphaBeta {
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             // Fewer where the evaluation is short of alpha: a late action rarely makes that up.
-            let base = if !pv && self.node_eval[ply] != i32::MIN && self.node_eval[ply] < alpha - CAP_SHORT { (base * 3).div_ceil(5) } else { base };
+            let e = self.node_eval[ply];
+            let base = if e != i32::MIN && e < alpha - CAP_SHORT { (base * 3).div_ceil(5) } else { base };
+            // Also fewer where it is no better than at this side's previous turn.
+            let falling = !pv && ply >= 2 && e != i32::MIN && self.node_eval[ply - 2] != i32::MIN && e <= self.node_eval[ply - 2];
+            let base = if falling { (base * 17).div_ceil(20) } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
