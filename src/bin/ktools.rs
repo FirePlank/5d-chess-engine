@@ -162,6 +162,7 @@ fn main() {
                 out.flush().unwrap();
             }
         }
+        "weak" => weak(&args[2..]),
         "blunders" => blunders(
             args.get(2).map(|s| s.as_str()).unwrap_or("games/sprt/games_hce_v8.jsonl"),
             args.get(3).and_then(|s| s.parse().ok()).unwrap_or(100),
@@ -5500,6 +5501,9 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     // LEAF_TREE=n: also up to n quiet positions each labelling search scored itself, with their
     // bounds in <prefix>.bnd (0 own search or exact, 1 at least, 2 at most; plus 4 x depth).
     let tree: usize = std::env::var("LEAF_TREE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    // LEAF_FILTER="nodes points": only positions where a search of so many nodes moves the static win
+    // chance by so many points get their label (the ones the network misjudges).
+    let filter: Option<(u64, f64)> = std::env::var("LEAF_FILTER").ok().and_then(|v| { let (a, b) = v.split_once(' ')?; Some((a.parse().ok()?, b.parse().ok()?)) });
     let threads = std::thread::available_parallelism().map_or(1, |x| x.get());
     // A minute past the time limit whatever is written is kept and the rest given up (one search
     // of a huge position can go on for hours).
@@ -5552,8 +5556,16 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                     let lone = a == z && s.get_board_size() == (8, 8);
                     let lv = if lone { &vals1 } else { &vals };
                     let g: i32 = (a..=z).filter(|&l| s.get_timeline_end(l) == p).map(|l| kairos::engine::local::capture_gain(s.board(l, p.0, p.1), p.1, h, lv)).sum();
-                    let add = match z - a + 1 { _ if lone => g * 5 / 4, 2 => g * 2, 3 | 4 => g * 3 / 2, _ => g * 5 / 4 };
+                    let gain = match z - a + 1 { _ if lone => g * 3 / 2, 2 => g * 7 / 4, 3 | 4 => g * 3 / 2, _ => g * 5 / 4 };
+                    // (And what the static evaluation adds to the network: `present_behind`, `locked`.)
+                    let Some(nn) = e.eval_parts(&s).1 else { continue };
+                    let add = gain + e.eval_of(&s) - nn;
                     kept += 1;
+                    if let Some((few, points)) = filter {
+                        let win = |v: i32| 1.0 / (1.0 + (-v.clamp(-20000, 20000) as f64 / 4350.0).exp());
+                        if e.find_best_move(&s, &Limits { nodes: Some(few), ..Default::default() }, &stop, &mut |_| {}).is_none() { continue; }
+                        if (win(e.last_score()) - win(nn + add)).abs() < points / 100.0 { continue; }
+                    }
                     TREE.with_borrow_mut(|t| { *t = Default::default(); t.cap = tree * 4; t.rng = z as u64 ^ s.hash() | 1; });
                     let found = e.find_best_move(&s, &Limits { nodes: Some(lab as u64), ..Default::default() }, &stop, &mut |_| {}).is_some();
                     let inner = TREE.with_borrow_mut(|t| { t.cap = 0; t.keys.clear(); std::mem::take(&mut t.got) });
@@ -5648,6 +5660,66 @@ fn missprobe(args: &[String], out: &mut impl Write) {
     }
 }
 
+/// `weak games.jsonl per_bucket nodes deep_nodes`: how much the action chosen with `nodes` gives away
+/// by searches of `deep_nodes`, on undecided game positions with 1, 2, 3-4 and 5+ active timelines: the
+/// action, the deep search's own, and both looked at deeply from the position after them.
+fn weak(args: &[String]) {
+    use kairos::engine::ab::AlphaBeta;
+    use kairos::engine::{Limits, OptionValue};
+    let text = std::fs::read_to_string(&args[0]).expect("file");
+    let (n, nodes, deep) = (args[1].parse::<usize>().unwrap(), args[2].parse::<u64>().unwrap(), args[3].parse::<u64>().unwrap());
+    let (mut jobs, mut have) = (Vec::new(), [0usize; 4]);
+    for (g, l) in text.lines().enumerate().skip(700) {
+        let mut st = Vec::new();
+        replay_game(l, |s, ev, _| st.push((s.clone(), ev)));
+        let want = (0..4).min_by_key(|&b| have[b]).unwrap();
+        let fit: Vec<usize> = (6..st.len()).filter(|&i| {
+            let (a, y) = st[i].0.get_active_range();
+            (match y - a + 1 { 1 => 0, 2 => 1, 3 | 4 => 2, _ => 3 }) == want && st[i].1.is_some_and(|e| e.abs() < 7200)
+        }).collect();
+        if fit.is_empty() { continue; }
+        let z = (g as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
+        let i = fit[(z >> 20) as usize % fit.len()];
+        have[want] += 1;
+        jobs.push((want, g, i, st[i].0.clone()));
+        if have.iter().all(|&h| h >= n) { break; }
+    }
+    // (Hardest first, so that no long one runs alone at the end.)
+    jobs.sort_by_key(|j| std::cmp::Reverse(j.0));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let sink = std::sync::Mutex::new(());
+    std::thread::scope(|sc| for _ in 0..12 {
+        let (jobs, next, sink) = (&jobs, &next, &sink);
+        std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let run = |s: &State, nodes: u64| {
+                let mut e = AlphaBeta::new();
+                e.set_option("Hash", &OptionValue::Int(192));
+                let mut last = String::new();
+                let a = e.find_best_move(s, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |x| if x.contains(" score ") && !x.contains("bound") { last = x });
+                let w: Vec<&str> = last.split_whitespace().skip_while(|x| *x != "score").collect();
+                let v = match w[..] {
+                    ["score", "cp", c, ..] => 1.0 / (1.0 + 3f64.powf(-c.parse::<f64>().unwrap() / 100.0)),
+                    ["score", "mate", m, ..] => if m.starts_with('-') { 0.0 } else { 1.0 },
+                    _ => f64::NAN,
+                };
+                (a, v, last)
+            };
+            loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= jobs.len() { break; }
+                let (b, g, i, s) = &jobs[k];
+                let (Some(a), va, la) = run(s, nodes) else { continue };
+                let (Some(d), vd, ld) = run(s, deep) else { continue };
+                let after = |x: &_| s.can_apply_action(x).map_or(f64::NAN, |q| 1.0 - run(&q, deep).1);
+                let (pa, pd) = if a == d { (vd, vd) } else { (after(&a), after(&d)) };
+                let _one = sink.lock().unwrap();
+                eprintln!("{b}\t{g}\t{i}\t{}\t{va:.4}\t{vd:.4}\t{pa:.4}\t{pd:.4}\t{la}\t{ld}", (a == d) as u8);
+            }
+        }).unwrap();
+    });
+}
+
 /// `swings games.jsonl per_bucket nodes`: the score after each finished depth on game positions with
 /// 1, 2, 3-4 and 5+ active timelines. Rows: bucket, game, ply, then depth:score:move.
 fn swings(args: &[String], out: &mut impl Write) {
@@ -5690,6 +5762,7 @@ fn swings(args: &[String], out: &mut impl Write) {
                 e.set_option("Hash", &OptionValue::Int(64));
                 let mut rows = Vec::new();
                 e.set_option("MateVerify", &OptionValue::Int(3));
+                if let Ok(f) = std::env::var("SW_NET") { e.set_option("EvalFile", &OptionValue::Str(f)); }
                 e.find_best_move(s, &Limits { nodes: Some(nodes), ..Default::default() }, &stop, &mut |x| rows.push(x));
                 sink.lock().unwrap().push(format!("{b}\t{g}\t{i}\tresult {r} static {}|{}", e.eval_of(s), rows.join("|")));
             }
