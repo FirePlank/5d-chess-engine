@@ -63,7 +63,7 @@ const WASTED_GEN: usize = 4;
 /// Actions searched at non-PV nodes by remaining depth (index = depth); from one more ply on the
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
-use super::tn;
+const LMP: [usize; 5] = [0, 5, 8, 11, 14];
 /// An evaluation this far below alpha (internal units, about 0.19) lowers the action cap by two fifths.
 const CAP_SHORT: i32 = 900;
 /// Multiplier for the PV-node action cap.
@@ -2421,7 +2421,7 @@ impl AlphaBeta {
     /// The lone actions of `s` made of one travel that creates a timeline and gives check, and
     /// captures or checks a royal on the board it lands on (captures first, most valuable victim
     /// first; at most `LONE_CHECKS`), leaving out `tried` and `seen`.
-    fn lone_check_captures(&mut self, s: &mut State, info: &HcInfo, tried: &Tried, seen: &[MoveSeq], most: usize) -> Vec<MoveSeq> {
+    fn lone_check_captures(&mut self, s: &mut State, info: &HcInfo, tried: &Tried, seen: &[MoveSeq]) -> Vec<MoveSeq> {
         let fba = info.first_branch_axis();
         let mut out = Vec::new();
         if fba >= info.dimension() {
@@ -2503,7 +2503,7 @@ impl AlphaBeta {
             };
             if check {
                 out.push(act);
-                if out.len() >= most {
+                if out.len() >= LONE_CHECKS {
                     break;
                 }
             }
@@ -4454,30 +4454,16 @@ impl AlphaBeta {
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
         self.node_eval[ply] = if known_check == Some(false) { self.static_eval(s) } else { i32::MIN };
-        let mut short = false;
-        let mut scale = 10_000usize;
         let mut cap = {
             // 8% fewer with each active timeline after the first (up to four): each has its best first.
             let (amin, amax) = s.get_active_range();
             let lines = (amax - amin).min(4) as usize;
-            let lmp = [0, tn::lmp1() as usize, tn::lmp2() as usize, tn::lmp3() as usize, tn::lmp4() as usize];
-            let base = lmp.get(depth.max(0) as usize).copied().unwrap_or_else(|| lmp[4] << (depth as usize - 4).min(32));
+            let base = LMP.get(depth.max(0) as usize).copied().unwrap_or_else(|| LMP[LMP.len() - 1] << (depth as usize + 1 - LMP.len()).min(32));
             let base = (base * (100 - 8 * lines)).div_ceil(100);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
-            let base = if known_check == Some(true) { base * (if depth <= 2 { tn::chk_low() } else { tn::chk_high() }) as usize / 100 } else { base };
+            let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             // Fewer where the evaluation is short of alpha: a late action rarely makes that up.
-            let e = self.node_eval[ply];
-            short = e != i32::MIN && e < alpha.saturating_sub(tn::short_at());
-            let mut pct = |on: bool, p: i32| if on { scale = scale * p as usize / 100; };
-            pct(short && !pv, 60);
-            pct(short && pv, tn::short_pv());
-            pct(e != i32::MIN && e > alpha.saturating_add(CAP_SHORT) && !pv, tn::over());
-            pct(tt_action.is_none(), tn::no_tt());
-            pct(tt_action.as_ref().is_some_and(|a| Self::is_tactical(s, a)), tn::tt_cap());
-            pct(!pv && ply >= 2 && e != i32::MIN && self.node_eval[ply - 2] != i32::MIN && e <= self.node_eval[ply - 2], tn::falling());
-            pct(tt_pv && !pv, tn::was_pv());
-            pct(self.null_child == ply, tn::after_null());
-            let base = if scale == 10_000 { base } else { (base * scale).div_ceil(10_000) };
+            let base = if !pv && self.node_eval[ply] != i32::MIN && self.node_eval[ply] < alpha - CAP_SHORT { (base * 3).div_ceil(5) } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
@@ -4693,7 +4679,6 @@ impl AlphaBeta {
         // check is tested in full until one agrees, and a standing check through time shows then.
         let mut flags_hold: Option<bool> = None;
         let mut generated = 0usize;
-        let mut cap_cut = false;
         // An action other than `optional_travels`' was generated: moves on the boards that must be
         // played are enough for a legal action.
         let mut plain = false;
@@ -4731,13 +4716,7 @@ impl AlphaBeta {
             // the index each would have had, for its reduction).
             let mut put_off = Vec::new();
             while !exhausted || !put_off.is_empty() {
-                if !cap_cut && self.cutoff_cnt[ply + 1] > 3 {
-                    cap_cut = true;
-                    if tn::refuted() != 100 {
-                        cap = (cap * tn::refuted() as usize).div_ceil(100);
-                    }
-                }
-                let last = exhausted || (searched + pruned * tn::pruned_w() as usize / 100 + put_off.len() >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best));
+                let last = exhausted || (searched + pruned + put_off.len() >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best));
                 if last && put_off.is_empty() {
                     capped = true;
                     break;
@@ -4748,7 +4727,7 @@ impl AlphaBeta {
                 if !last {
                     batch_size = (2 * batch_size).min(BATCH);
                 }
-                while batch.len() < size && searched + pruned * tn::pruned_w() as usize / 100 + batch.len() < cap.max(1) {
+                while batch.len() < size && searched + pruned + batch.len() < cap.max(1) {
                     if self.check_abort() {
                         break 'search Some(0);
                     }
@@ -4853,7 +4832,7 @@ impl AlphaBeta {
                         }
                     }
                     let (sc, act, in_star, off, cpart, checks, sloss) = item;
-                    if searched + pruned * tn::pruned_w() as usize / 100 + if last { 0 } else { put_off.len() } >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
+                    if searched + pruned + if last { 0 } else { put_off.len() } >= cap && !Self::mated_cap(&mut cap, &mut cap_raised, best) {
                         skipped = true;
                         capped = true;
                         break;
@@ -4982,7 +4961,7 @@ impl AlphaBeta {
                             // late actions searched in full, 6-10% beat alpha where it is above
                             // alpha, 0.7% at up to 50 cp below, 0.1% further down.
                             if !ic {
-                                r += ((alpha + self.static_eval(s)) * 1024 / tn::lmr_eval()).clamp(-1024, 2048) - 512;
+                                r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
                             }
                             r = (r >> 10).clamp(0, depth - 2);
                         }
@@ -5065,7 +5044,7 @@ impl AlphaBeta {
         // cap until the depth left is large (a king hunt by travel sacrifices, site losses
         // DWsGVQ and YcZ734: (-1T13)Bg5>>x(-1T12)g6+ ranked 1495th).
         if outcome.is_none() && capped && !excl_node {
-            let lone = self.lone_check_captures(s, &nb.info, &pre_tried, &lone_seen, if short && !pv { tn::lone_short() as usize } else { LONE_CHECKS });
+            let lone = self.lone_check_captures(s, &nb.info, &pre_tried, &lone_seen);
             for act in lone {
                 self.prev_keys[ply] = action_key(s, &act);
                 let mark = Self::make(s, &act);
@@ -5864,15 +5843,6 @@ impl AlphaBeta {
                 self.new_game();
                 self.resume = None;
             }
-            return true;
-        }
-        if key == "Tune" {
-            match value {
-                OptionValue::Str(v) => tn::set(v),
-                _ => tn::set(""),
-            }
-            // (They hold scores made with the old settings.)
-            self.new_game();
             return true;
         }
         if key == "OwnBook" {
