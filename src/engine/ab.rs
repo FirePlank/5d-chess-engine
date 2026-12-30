@@ -64,6 +64,8 @@ const WASTED_GEN: usize = 4;
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
 const LMP: [usize; 5] = [0, 5, 8, 11, 14];
+/// An evaluation this far below alpha (internal units, about 0.19) lowers the action cap by two fifths.
+const CAP_SHORT: i32 = 900;
 /// Multiplier for the PV-node action cap.
 const PV_CAP_MULT: usize = 3;
 /// Root actions considered.
@@ -4460,6 +4462,8 @@ impl AlphaBeta {
             let base = (base * (100 - 8 * lines)).div_ceil(100);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
+            // Fewer where the evaluation is short of alpha: a late action rarely makes that up.
+            let base = if !pv && self.node_eval[ply] != i32::MIN && self.node_eval[ply] < alpha - CAP_SHORT { (base * 3).div_ceil(5) } else { base };
             if pv { base * PV_CAP_MULT } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
