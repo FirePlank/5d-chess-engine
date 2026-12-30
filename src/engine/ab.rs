@@ -6008,8 +6008,9 @@ impl AlphaBeta {
         }
         let start = Instant::now();
         let plan = TimePlan::new(limits, Self::mandatory_boards(root), root.active_timelines()).map(|mut p| {
-            // A quarter more late in the game and a quarter less early, and 5% more per active
-            // timeline after the second (up to six, 5% less with one).
+            // A quarter more late in the game and a quarter less early, and a fifth more per active
+            // timeline after the second (up to six, a fifth less with one): with one or two, play is
+            // near perfect at a few seconds a move, with more, a tenth of the moves are mistakes.
             if p.clock {
                 let (amin, amax) = root.get_active_range();
                 let newest = (amin..=amax).map(|l| root.get_timeline_end(l).0).max().unwrap_or(0) as f64;
@@ -6017,7 +6018,7 @@ impl AlphaBeta {
                 let lines = ((amax - amin) as f64 - 1.0).min(4.0);
                 // (The base time only: a delay clock's free time is used whole in any case.)
                 let free = p.free.min(p.optimum);
-                let base = ((p.optimum - free) as f64 * (1.0 + 0.25 * late) * (1.0 + 0.05 * lines)) as u64;
+                let base = ((p.optimum - free) as f64 * (1.0 + 0.25 * late) * (1.0 + 0.2 * lines)) as u64;
                 p.optimum = (free + base).max(5).min(p.maximum);
             }
             p
