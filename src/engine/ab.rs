@@ -4959,11 +4959,6 @@ impl AlphaBeta {
                             if !ic {
                                 r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
                             }
-                            // On the principal variation no more than the formula alone less a ply, as at
-                            // the root: a quiet refutation of the line expected must not hide there.
-                            if pv {
-                                r = r.min(lmr_fine(depth, index) - 1024);
-                            }
                             r = (r >> 10).clamp(0, depth - 2);
                         }
                     }
