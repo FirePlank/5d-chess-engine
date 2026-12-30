@@ -16,7 +16,6 @@ The bold line under a release is one direct match against the release before it,
 
 - On a clock, more time goes to positions with three or more timelines, where most mistakes are made, and less to those
   with one.
-- Evaluation network: two more rounds of training, with a small share of positions the old one misjudged most.
 - Atomic, Duck and Hex: the networks went through three more rounds of training on games they played themselves. Each
   round plays better than the one before it at 0.15 s per move: +90 ± 25 (732 games), +89 ± 19 (1,370 games) and
   +53 ± 18 (1,350 games).
