@@ -92,9 +92,13 @@ struct Widths {
     /// Late root actions (by the previous iteration's order) are searched shallower from this
     /// index on, and re-searched at full depth if they beat alpha.
     root_lmr_min_index: usize,
+    /// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
+    lone_checks: usize,
     /// Late move reductions: `lmr_base` + ln(depth) ln(index) / `lmr_div`.
     lmr_base: f32,
     lmr_div: f32,
+    /// Further reduction (1024 = one ply) of late actions where the earlier ones were mostly refuted.
+    lmr_cut: i32,
 }
 
 const ONE_TIMELINE: Widths = Widths {
@@ -107,23 +111,27 @@ const ONE_TIMELINE: Widths = Widths {
     sing_margin: 100,
     sing_line_cap: 4,
     root_lmr_min_index: 5,
+    lone_checks: 4,
     lmr_base: 0.9,
     lmr_div: 3.0,
+    lmr_cut: 1400,
 };
 
 /// From two active timelines at the root.
 const CROWDED: Widths = Widths {
-    pv_cap: 5,
+    pv_cap: 4,
     qcap: 2,
     qcap_last: 1,
     rfp_depth: 2,
-    iir_depth: 1,
+    iir_depth: 2,
     sing_depth: 6,
     sing_margin: 150,
     sing_line_cap: 3,
     root_lmr_min_index: 7,
+    lone_checks: 3,
     lmr_base: 1.12,
     lmr_div: 2.62,
+    lmr_cut: 1750,
 };
 
 /// Root actions considered.
@@ -138,8 +146,6 @@ const GAIN_MEMO_BITS: u32 = 12;
 const MATED_MEMO_BITS: u32 = 14;
 /// Slots of `AlphaBeta::lone_memo`, log2.
 const LONE_MEMO_BITS: u32 = 14;
-/// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
-const LONE_CHECKS: usize = 4;
 /// Slots of `AlphaBeta::lone_checks`, log2.
 const LONE_CHECK_BITS: u32 = 12;
 const LMR_MIN_DEPTH: i32 = 3;
@@ -147,8 +153,6 @@ const LMR_MIN_INDEX: usize = 4;
 /// Late-move reductions: a ply more or less per this much the static evaluation after the action
 /// is below or above alpha (see `negamax`).
 const LMR_EVAL: i32 = 2800;
-/// Further reduction (1024 = one ply) of late actions where the earlier ones were mostly refuted.
-const LMR_CUT: i32 = 1750;
 /// A combination of moves on several boards whose every move, played alone with the best moves
 /// elsewhere (in the star, see `AlphaBeta::star`), scored this far below alpha is reduced a
 /// ply more.
@@ -252,7 +256,7 @@ const CHECK_BONUS: i32 = 30_000;
 const ROOT_EFFORT_HIGH: f64 = 0.86;
 const ROOT_EFFORT_SCALE: f64 = 0.75;
 /// Razoring margin below alpha: base plus per depth squared (Stockfish's scale).
-const RAZOR_BASE: i32 = 6200;
+const RAZOR_BASE: i32 = 5600;
 const RAZOR_SQ: i32 = 3200;
 /// ProbCut's margin over beta.
 const PROBCUT_MARGIN: i32 = 4600;
@@ -262,7 +266,7 @@ const FUT_PER_PLY: i32 = 1200;
 const RFP_MARGIN: i32 = 200;
 /// How much smaller that margin is while improving, and larger after the opponent's action made
 /// things worse for them (hundredths of a ply).
-const RFP_IMPROVING: i32 = 60;
+const RFP_IMPROVING: i32 = 75;
 const RFP_WORSENING: i32 = 30;
 /// Null move (a pass, i.e. a phantom turn): at non-PV nodes, when the static eval is at least beta, search the pass with depth reduced by (NMP_R + NMP_PER_PLY * depth) / 64.
 const NMP_R: i32 = 150;
@@ -286,12 +290,12 @@ const LOCK_MIN: i32 = 6;
 const LOCK_MAX: i32 = 25;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
-const BRANCH_COST: i32 = 1750;
+const BRANCH_COST: i32 = 2000;
 const BRANCH_TURN: i32 = 260;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
-const HISTORY_MAX: i32 = 20000;
+const HISTORY_MAX: i32 = 16384;
 /// Continuation history: weights (/1024) of the 1-ply (opponent's last action) and 2-ply (own
 /// previous action) follow-ups, and the divisor that brings them to butterfly-history units.
 const CONT_WEIGHTS: [i32; 2] = [1024, 712];
@@ -505,7 +509,7 @@ const CLEAR_CUTOFF: i32 = 1000;
 
 /// SEE pruning of quiet actions: the exchange loss allowed per squared ply of reduced depth,
 /// and at least (see `negamax`).
-const SEE_QUIET: i32 = 14;
+const SEE_QUIET: i32 = 20;
 const SEE_QUIET_MIN: i32 = 100;
 
 
@@ -2550,7 +2554,7 @@ impl AlphaBeta {
             };
             if check {
                 out.push(act);
-                if out.len() >= LONE_CHECKS {
+                if out.len() >= self.widths.lone_checks {
                     break;
                 }
             }
@@ -4997,7 +5001,7 @@ impl AlphaBeta {
                             // Earlier actions here were mostly refuted (their replies cut):
                             // a late one likely is too.
                             if refuted {
-                                r += LMR_CUT;
+                                r += widths.lmr_cut;
                             }
                             if pressure && !pressure_variant {
                                 r = 0;
@@ -5009,7 +5013,7 @@ impl AlphaBeta {
                             // late actions searched in full, 6-10% beat alpha where it is above
                             // alpha, 0.7% at up to 50 cp below, 0.1% further down.
                             if !ic {
-                                r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2500) - 512;
+                                r += ((alpha + self.static_eval(s)) * 1024 / LMR_EVAL).clamp(-1024, 2048) - 512;
                             }
                             r = (r >> 10).clamp(0, depth - 2);
                         }
@@ -5292,7 +5296,7 @@ impl AlphaBeta {
         // The quiet action that raised the score without cutting learns a smaller bonus.
         if best > alpha0 && !excl_node && best.abs() < MATE - 1000 && !best_action.is_empty() && !Self::is_tactical(s, &best_action) {
             let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
-            self.learn_quiet(s, &best_action, cont, (110 * depth - 75).clamp(0, 1000));
+            self.learn_quiet(s, &best_action, cont, (125 * depth - 75).clamp(0, 1000));
         }
         // A fail-low with actions the action cap left unsearched bounds nothing: one of those
         // might score higher (e.g. the only mating move), and a stored "at most" would poison
@@ -6070,7 +6074,7 @@ impl AlphaBeta {
                 let lines = ((amax - amin) as f64 - 1.0).min(4.0);
                 // (The base time only: a delay clock's free time is used whole in any case.)
                 let free = p.free.min(p.optimum);
-                let base = ((p.optimum - free) as f64 * (1.0 + 0.33 * late) * (1.0 + 0.14 * lines)) as u64;
+                let base = ((p.optimum - free) as f64 * (1.0 + 0.25 * late) * (1.0 + 0.2 * lines)) as u64;
                 p.optimum = (free + base).max(5).min(p.maximum);
             }
             p
