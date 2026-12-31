@@ -14,9 +14,9 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
-- Search: with four or more active timelines, Kairos tries less at each step and looks deeper: +6.3 ± 4.6 Elo from
-  positions with that many timelines.
-- Search settings tuned again: actions that lose material are tried later, and with four or more active timelines
+- Search: with two or more active timelines, Kairos tries less at each step and looks deeper: +6.3 ± 4.6 Elo from
+  positions with four or more timelines, +8.1 ± 6.2 with two or three.
+- Search settings tuned again: actions that lose material are tried later, and with two or more active timelines
   the search prunes less near the end of a line and reduces doubtful actions more: +8.1 ± 6.9 Elo.
 
 ## [3.4.1] - 2026-12-30
