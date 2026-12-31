@@ -75,6 +75,9 @@ struct Widths {
     /// Actions of a quiescence node, and of one at the last quiescence ply.
     qcap: usize,
     qcap_last: usize,
+    /// Reverse futility pruning: non-PV nodes up to this depth return the static eval when it
+    /// beats beta by RFP_MARGIN per ply.
+    rfp_depth: i32,
     /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
     iir_depth: i32,
     /// Singular extension: depth from which the TT action is tested, and the margin per depth.
@@ -93,12 +96,15 @@ struct Widths {
     /// Late move reductions: `lmr_base` + ln(depth) ln(index) / `lmr_div`.
     lmr_base: f32,
     lmr_div: f32,
+    /// Further reduction (1024 = one ply) of late actions where the earlier ones were mostly refuted.
+    lmr_cut: i32,
 }
 
 const FEW_TIMELINES: Widths = Widths {
     pv_cap: 3,
     qcap: 3,
     qcap_last: 2,
+    rfp_depth: 3,
     iir_depth: 3,
     sing_depth: 4,
     sing_margin: 100,
@@ -107,6 +113,7 @@ const FEW_TIMELINES: Widths = Widths {
     lone_checks: 4,
     lmr_base: 0.9,
     lmr_div: 3.0,
+    lmr_cut: 1400,
 };
 
 /// From `CROWDED_FROM` active timelines at the root.
@@ -114,14 +121,16 @@ const CROWDED: Widths = Widths {
     pv_cap: 4,
     qcap: 2,
     qcap_last: 1,
+    rfp_depth: 2,
     iir_depth: 2,
-    sing_depth: 5,
+    sing_depth: 6,
     sing_margin: 150,
     sing_line_cap: 3,
     root_lmr_min_index: 7,
-    lone_checks: 2,
+    lone_checks: 3,
     lmr_base: 1.12,
     lmr_div: 2.62,
+    lmr_cut: 1750,
 };
 const CROWDED_FROM: usize = 4;
 
@@ -246,9 +255,6 @@ const CHECK_BONUS: i32 = 30_000;
 /// the best action stable, starts no next depth past this share of the usual time.
 const ROOT_EFFORT_HIGH: f64 = 0.86;
 const ROOT_EFFORT_SCALE: f64 = 0.75;
-/// Reverse futility pruning: at non-PV nodes up to this depth, return the static eval when
-/// it beats beta by RFP_MARGIN per ply.
-const RFP_DEPTH: i32 = 3;
 /// Razoring margin below alpha: base plus per depth squared (Stockfish's scale).
 const RAZOR_BASE: i32 = 5600;
 const RAZOR_SQ: i32 = 3200;
@@ -1900,7 +1906,7 @@ impl AlphaBeta {
     fn phys_static(s: &State, info: &HcInfo, n: usize, i: Index) -> PhysStatic {
         let Entry::Physical { m, b, mover, victim, .. } = info.entry(n, i) else { unreachable!("physical coordinate") };
         let (mover, victim) = (*mover, *victim);
-        let mut base = -18 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
+        let mut base = -22 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
         if victim != NO_PIECE {
             base += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10;
         }
@@ -1965,7 +1971,7 @@ impl AlphaBeta {
                 let (mover, victim) = (*mover, *victim);
                 // Per-board exchange check on the result board: moves that hang the moved
                 // piece sink on their board, so best-first combinations avoid them.
-                let mut sc = -18 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
+                let mut sc = -22 * exchange_loss(b, m.to.xy(), s.get_present().1, piece_value(mover));
                 if victim != NO_PIECE {
                     sc += 10_000 + 10 * piece_value(victim) - piece_value(mover) / 10 + self.cap_history[cap_index_of(mover, victim, m, s.get_present().1)] * 2 / 5;
                 } else {
@@ -4417,7 +4423,7 @@ impl AlphaBeta {
         let mut threat = false;
         self.cutoff_cnt[ply + 1] = 0;
         if !pv && !excl_node && beta.abs() < MATE - 1000 && !known_check.unwrap_or_else(|| self.in_check(s)) {
-            if depth <= RFP_DEPTH {
+            if depth <= self.widths.rfp_depth {
                 let e = self.static_eval(s);
                 // Improving (the evaluation above its value two plies up, same side to move): a
                 // smaller margin (Stockfish). Better than the opponent's evaluation a ply up said:
@@ -4995,7 +5001,7 @@ impl AlphaBeta {
                             // Earlier actions here were mostly refuted (their replies cut):
                             // a late one likely is too.
                             if refuted {
-                                r += 1400;
+                                r += widths.lmr_cut;
                             }
                             if pressure && !pressure_variant {
                                 r = 0;
