@@ -14,7 +14,30 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
-- Evaluation network: two more rounds of training, with a small share of positions the old one misjudged most.
+- Evaluation: a new network that also learned from 2.1 million positions searched from balanced games with one or two
+  active timelines: +8.1 ± 7.0 Elo.
+
+## [3.4.2] - 2026-12-31
+
+**About 17 Elo stronger in standard 5D: +17.4 ± 6.7 over 3.4.1, 6,350 games.**
+
+### Changed
+
+- Evaluation: a new network, trained on 6.3 million more positions from recent games: +13.0 ± 7.1 Elo.
+- Search: with two or more active timelines, Kairos tries less at each step and looks deeper: +6.3 ± 4.6 Elo from
+  positions with four or more timelines, +8.1 ± 6.2 with two or three.
+- Search settings tuned again: actions that lose material are tried later, and with two or more active timelines
+  the search prunes less near the end of a line and reduces doubtful actions more: +8.1 ± 6.9 Elo.
+
+## [3.4.1] - 2026-12-30
+
+**About 10 Elo stronger in standard 5D: +10.1 ± 6.9 over 3.4.0, 6,298 games.**
+
+### Changed
+
+- Search: fewer late actions are tried where the position is already clearly worse than needed: +8.1 ± 6.9 Elo.
+- On a clock, more time goes to positions with three or more timelines, where most mistakes are made, and less to those
+  with one.
 - Atomic, Duck and Hex: the networks went through three more rounds of training on games they played themselves. Each
   round plays better than the one before it at 0.15 s per move: +90 ± 25 (732 games), +89 ± 19 (1,370 games) and
   +53 ± 18 (1,350 games).
@@ -447,7 +470,9 @@ The first packaged release. Development began on 2026-10-15; everything before t
 - The standard game with full 5D rules on boards up to 8x8 and all fairy pieces, over 5DUCI: clocks with increment and delay, `MultiPV`, `Threads`, `Hash`, an optional opening book (`OwnBook`) and strength levels 1 to 8 (`Skill Level`)
 - An evaluation made of a neural network (75%) and handcrafted terms (25%)
 
-[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.0...HEAD
+[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.2...HEAD
+[3.4.2]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.1...v3.4.2
+[3.4.1]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.0...v3.4.1
 [3.4.0]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.5...v3.4.0
 [3.3.5]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.4...v3.3.5
 [3.3.4]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.3...v3.3.4
