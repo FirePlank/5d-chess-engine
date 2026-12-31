@@ -5492,6 +5492,9 @@ fn leafgen(args: &[String], out: &mut impl Write) {
     let quiet = std::env::var_os("LEAF_ALL").is_none();
     // LEAF_TL: only positions with at least this many active timelines (roots and leaves).
     let least: i32 = std::env::var("LEAF_TL").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    // LEAF_ROOT_MAX, LEAF_LEVEL: roots with at most this many active timelines, and scored within this in their game.
+    let most: i32 = std::env::var("LEAF_ROOT_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(99);
+    let level: i32 = std::env::var("LEAF_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let active = |s: &State| { let (a, z) = s.get_active_range(); z - a + 1 };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let open = |e: &str| std::io::BufWriter::new(std::fs::File::create(format!("{}.{e}", args[0])).unwrap());
@@ -5528,14 +5531,14 @@ fn leafgen(args: &[String], out: &mut impl Write) {
                 let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if k >= n || k * step >= all.len() || t0.elapsed().as_secs_f64() > cap { break; }
                 let mut st = Vec::new();
-                let _ = replay_game(&all[k * step], |s, _, _| st.push(s.clone()));
+                let _ = replay_game(&all[k * step], |s, ev, _| st.push((s.clone(), ev)));
                 if st.len() < 6 { continue; }
                 let z = (k as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15);
                 st.pop();
                 st.drain(..2);
-                st.retain(|s| active(s) >= least);
+                st.retain(|(s, ev)| active(s) >= least && active(s) <= most && (level == 0 || ev.is_some_and(|e| e.abs() <= level)));
                 if st.is_empty() { continue; }
-                let root = st[(z >> 20) as usize % st.len()].clone();
+                let root = st[(z >> 20) as usize % st.len()].0.clone();
                 let mut e = AlphaBeta::new();
                 e.set_option("Hash", &OptionValue::Int(16));
                 e.set_option("MateVerify", &OptionValue::Int(3));
