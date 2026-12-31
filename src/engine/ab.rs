@@ -132,7 +132,7 @@ const CROWDED: Widths = Widths {
     lmr_div: 2.62,
     lmr_cut: 1750,
 };
-const CROWDED_FROM: usize = 2;
+const CROWDED_FROM: usize = 4;
 
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
