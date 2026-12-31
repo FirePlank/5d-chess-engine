@@ -12,6 +12,11 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- Search: with four or more active timelines, Kairos tries less at each step and looks deeper: +6.3 ± 4.6 Elo from
+  positions with that many timelines.
+
 ## [3.4.1] - 2026-12-30
 
 **About 10 Elo stronger in standard 5D: +10.1 ± 6.9 over 3.4.0, 6,298 games.**
