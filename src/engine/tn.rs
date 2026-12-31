@@ -1,0 +1,443 @@
+//! Search settings of a factorial match (games/fact).
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+
+/// (now, up, down)
+const FACTORS: [(i32, i32, i32); 82] = [
+    (200, 260, 150), // rfp
+    (3, 4, 2), // rfp_depth
+    (75, 120, 30), // rfp_imp
+    (30, 75, -15), // rfp_worse
+    (5600, 7600, 3800), // razor_base
+    (3200, 4400, 2100), // razor_sq
+    (4600, 6200, 3300), // probcut
+    (3, 4, 2), // probcut_r
+    (800, 1500, 150), // fut_base
+    (1200, 1600, 850), // fut_ply
+    (150, 190, 115), // nmp_r
+    (29, 38, 21), // nmp_rd
+    (2, 3, 1), // iir_depth
+    (150, 210, 100), // sing_margin
+    (5, 6, 4), // sing_depth
+    (3, 4, 2), // sing_cap
+    (40, 52, 28), // sing_r
+    (112, 135, 90), // lmr_base
+    (262, 310, 220), // lmr_div
+    (4, 5, 3), // lmr_index
+    (800, 1300, 300), // lmr_pv
+    (1400, 2100, 700), // lmr_cut
+    (1300, 2000, 600), // lmr_ttcap
+    (2800, 4000, 1900), // lmr_eval
+    (2048, 3072, 1024), // lmr_eval_hi
+    (10000, 14500, 6900), // hist_lmr
+    (3, 4, 2), // cut_count
+    (7, 10, 5), // root_lmr_index
+    (4, 5, 3), // pv_cap
+    (100, 135, 72), // lmp
+    (-8, -1, -15), // lmp_tl
+    (900, 1700, 300), // cap_short
+    (60, 80, 40), // cap_short_pct
+    (20, 42, 8), // see_quiet
+    (100, 180, 30), // see_quiet_min
+    (200, 900, -300), // combo_margin
+    (1024, 1800, 300), // combo_red
+    (210, 280, 150), // hist_mul
+    (1600, 2400, 900), // hist_cap
+    (115, 155, 80), // hist_malus
+    (150, 200, 105), // cap_mul
+    (200, 270, 140), // cap_malus
+    (712, 1024, 400), // cont2
+    (512, 720, 360), // cont_div
+    (16384, 24576, 10922), // hist_max
+    (1000, 2200, 300), // hist_over
+    (400, 600, 240), // ord_cap
+    (1000, 1500, 650), // ord_quiet
+    (-250, 500, -1000), // ord_travel
+    (1700, 2700, 800), // ord_king
+    (18, 25, 11), // ord_exch
+    (8000, 16000, 0), // killer
+    (12, 18, 7), // batch
+    (2, 4, 1), // lone_checks
+    (2, 3, 1), // qcap
+    (1, 2, 1), // qcap_last
+    (2, 3, 2), // qdepth
+    (112, 134, 90), // gain_two
+    (96, 118, 74), // gain_three
+    (80, 104, 56), // gain_more
+    (750, 1050, 500), // asp
+    (2160, 3000, 1350), // behind_cost
+    (270, 370, 180), // behind_turn
+    (2000, 2900, 1200), // branch_cost
+    (260, 350, 180), // branch_turn
+    (125, 200, 70), // pv_learn
+    (24, 29, 19), // tm_moves
+    (450, 600, 320), // tm_max
+    (130, 160, 105), // tm_check
+    (142, 170, 115), // tm_branch
+    (170, 215, 125), // tm_narrow
+    (86, 95, 75), // tm_effort
+    (75, 95, 55), // tm_settled
+    (7200, 10500, 4800), // tm_fall_div
+    (160, 190, 130), // tm_fall_hi
+    (75, 90, 58), // tm_fall_lo
+    (135, 170, 100), // tm_inst
+    (270, 360, 210), // tm_inst_cap
+    (73, 86, 60), // tm_start
+    (25, 50, 0), // tm_late
+    (20, 40, 0), // tm_tl
+    (40, 90, 0), // clock_lead
+];
+
+static V: [AtomicI32; 82] = [AtomicI32::new(200), AtomicI32::new(3), AtomicI32::new(75), AtomicI32::new(30), AtomicI32::new(5600), AtomicI32::new(3200), AtomicI32::new(4600), AtomicI32::new(3), AtomicI32::new(800), AtomicI32::new(1200), AtomicI32::new(150), AtomicI32::new(29), AtomicI32::new(2), AtomicI32::new(150), AtomicI32::new(5), AtomicI32::new(3), AtomicI32::new(40), AtomicI32::new(112), AtomicI32::new(262), AtomicI32::new(4), AtomicI32::new(800), AtomicI32::new(1400), AtomicI32::new(1300), AtomicI32::new(2800), AtomicI32::new(2048), AtomicI32::new(10000), AtomicI32::new(3), AtomicI32::new(7), AtomicI32::new(4), AtomicI32::new(100), AtomicI32::new(-8), AtomicI32::new(900), AtomicI32::new(60), AtomicI32::new(20), AtomicI32::new(100), AtomicI32::new(200), AtomicI32::new(1024), AtomicI32::new(210), AtomicI32::new(1600), AtomicI32::new(115), AtomicI32::new(150), AtomicI32::new(200), AtomicI32::new(712), AtomicI32::new(512), AtomicI32::new(16384), AtomicI32::new(1000), AtomicI32::new(400), AtomicI32::new(1000), AtomicI32::new(-250), AtomicI32::new(1700), AtomicI32::new(18), AtomicI32::new(8000), AtomicI32::new(12), AtomicI32::new(2), AtomicI32::new(2), AtomicI32::new(1), AtomicI32::new(2), AtomicI32::new(112), AtomicI32::new(96), AtomicI32::new(80), AtomicI32::new(750), AtomicI32::new(2160), AtomicI32::new(270), AtomicI32::new(2000), AtomicI32::new(260), AtomicI32::new(125), AtomicI32::new(24), AtomicI32::new(450), AtomicI32::new(130), AtomicI32::new(142), AtomicI32::new(170), AtomicI32::new(86), AtomicI32::new(75), AtomicI32::new(7200), AtomicI32::new(160), AtomicI32::new(75), AtomicI32::new(135), AtomicI32::new(270), AtomicI32::new(73), AtomicI32::new(25), AtomicI32::new(20), AtomicI32::new(40)];
+
+#[inline(always)]
+pub fn rfp() -> i32 {
+    V[0].load(Relaxed)
+}
+#[inline(always)]
+pub fn rfp_depth() -> i32 {
+    V[1].load(Relaxed)
+}
+#[inline(always)]
+pub fn rfp_imp() -> i32 {
+    V[2].load(Relaxed)
+}
+#[inline(always)]
+pub fn rfp_worse() -> i32 {
+    V[3].load(Relaxed)
+}
+#[inline(always)]
+pub fn razor_base() -> i32 {
+    V[4].load(Relaxed)
+}
+#[inline(always)]
+pub fn razor_sq() -> i32 {
+    V[5].load(Relaxed)
+}
+#[inline(always)]
+pub fn probcut() -> i32 {
+    V[6].load(Relaxed)
+}
+#[inline(always)]
+pub fn probcut_r() -> i32 {
+    V[7].load(Relaxed)
+}
+#[inline(always)]
+pub fn fut_base() -> i32 {
+    V[8].load(Relaxed)
+}
+#[inline(always)]
+pub fn fut_ply() -> i32 {
+    V[9].load(Relaxed)
+}
+#[inline(always)]
+pub fn nmp_r() -> i32 {
+    V[10].load(Relaxed)
+}
+#[inline(always)]
+pub fn nmp_rd() -> i32 {
+    V[11].load(Relaxed)
+}
+#[inline(always)]
+pub fn iir_depth() -> i32 {
+    V[12].load(Relaxed)
+}
+#[inline(always)]
+pub fn sing_margin() -> i32 {
+    V[13].load(Relaxed)
+}
+#[inline(always)]
+pub fn sing_depth() -> i32 {
+    V[14].load(Relaxed)
+}
+#[inline(always)]
+pub fn sing_cap() -> i32 {
+    V[15].load(Relaxed)
+}
+#[inline(always)]
+pub fn sing_r() -> i32 {
+    V[16].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmr_base() -> i32 {
+    V[17].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmr_div() -> i32 {
+    V[18].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmr_index() -> i32 {
+    V[19].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmr_pv() -> i32 {
+    V[20].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmr_cut() -> i32 {
+    V[21].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmr_ttcap() -> i32 {
+    V[22].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmr_eval() -> i32 {
+    V[23].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmr_eval_hi() -> i32 {
+    V[24].load(Relaxed)
+}
+#[inline(always)]
+pub fn hist_lmr() -> i32 {
+    V[25].load(Relaxed)
+}
+#[inline(always)]
+pub fn cut_count() -> i32 {
+    V[26].load(Relaxed)
+}
+#[inline(always)]
+pub fn root_lmr_index() -> i32 {
+    V[27].load(Relaxed)
+}
+#[inline(always)]
+pub fn pv_cap() -> i32 {
+    V[28].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmp() -> i32 {
+    V[29].load(Relaxed)
+}
+#[inline(always)]
+pub fn lmp_tl() -> i32 {
+    V[30].load(Relaxed)
+}
+#[inline(always)]
+pub fn cap_short() -> i32 {
+    V[31].load(Relaxed)
+}
+#[inline(always)]
+pub fn cap_short_pct() -> i32 {
+    V[32].load(Relaxed)
+}
+#[inline(always)]
+pub fn see_quiet() -> i32 {
+    V[33].load(Relaxed)
+}
+#[inline(always)]
+pub fn see_quiet_min() -> i32 {
+    V[34].load(Relaxed)
+}
+#[inline(always)]
+pub fn combo_margin() -> i32 {
+    V[35].load(Relaxed)
+}
+#[inline(always)]
+pub fn combo_red() -> i32 {
+    V[36].load(Relaxed)
+}
+#[inline(always)]
+pub fn hist_mul() -> i32 {
+    V[37].load(Relaxed)
+}
+#[inline(always)]
+pub fn hist_cap() -> i32 {
+    V[38].load(Relaxed)
+}
+#[inline(always)]
+pub fn hist_malus() -> i32 {
+    V[39].load(Relaxed)
+}
+#[inline(always)]
+pub fn cap_mul() -> i32 {
+    V[40].load(Relaxed)
+}
+#[inline(always)]
+pub fn cap_malus() -> i32 {
+    V[41].load(Relaxed)
+}
+#[inline(always)]
+pub fn cont2() -> i32 {
+    V[42].load(Relaxed)
+}
+#[inline(always)]
+pub fn cont_div() -> i32 {
+    V[43].load(Relaxed)
+}
+#[inline(always)]
+pub fn hist_max() -> i32 {
+    V[44].load(Relaxed)
+}
+#[inline(always)]
+pub fn hist_over() -> i32 {
+    V[45].load(Relaxed)
+}
+#[inline(always)]
+pub fn ord_cap() -> i32 {
+    V[46].load(Relaxed)
+}
+#[inline(always)]
+pub fn ord_quiet() -> i32 {
+    V[47].load(Relaxed)
+}
+#[inline(always)]
+pub fn ord_travel() -> i32 {
+    V[48].load(Relaxed)
+}
+#[inline(always)]
+pub fn ord_king() -> i32 {
+    V[49].load(Relaxed)
+}
+#[inline(always)]
+pub fn ord_exch() -> i32 {
+    V[50].load(Relaxed)
+}
+#[inline(always)]
+pub fn killer() -> i32 {
+    V[51].load(Relaxed)
+}
+#[inline(always)]
+pub fn batch() -> i32 {
+    V[52].load(Relaxed)
+}
+#[inline(always)]
+pub fn lone_checks() -> i32 {
+    V[53].load(Relaxed)
+}
+#[inline(always)]
+pub fn qcap() -> i32 {
+    V[54].load(Relaxed)
+}
+#[inline(always)]
+pub fn qcap_last() -> i32 {
+    V[55].load(Relaxed)
+}
+#[inline(always)]
+pub fn qdepth() -> i32 {
+    V[56].load(Relaxed)
+}
+#[inline(always)]
+pub fn gain_two() -> i32 {
+    V[57].load(Relaxed)
+}
+#[inline(always)]
+pub fn gain_three() -> i32 {
+    V[58].load(Relaxed)
+}
+#[inline(always)]
+pub fn gain_more() -> i32 {
+    V[59].load(Relaxed)
+}
+#[inline(always)]
+pub fn asp() -> i32 {
+    V[60].load(Relaxed)
+}
+#[inline(always)]
+pub fn behind_cost() -> i32 {
+    V[61].load(Relaxed)
+}
+#[inline(always)]
+pub fn behind_turn() -> i32 {
+    V[62].load(Relaxed)
+}
+#[inline(always)]
+pub fn branch_cost() -> i32 {
+    V[63].load(Relaxed)
+}
+#[inline(always)]
+pub fn branch_turn() -> i32 {
+    V[64].load(Relaxed)
+}
+#[inline(always)]
+pub fn pv_learn() -> i32 {
+    V[65].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_moves() -> i32 {
+    V[66].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_max() -> i32 {
+    V[67].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_check() -> i32 {
+    V[68].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_branch() -> i32 {
+    V[69].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_narrow() -> i32 {
+    V[70].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_effort() -> i32 {
+    V[71].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_settled() -> i32 {
+    V[72].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_fall_div() -> i32 {
+    V[73].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_fall_hi() -> i32 {
+    V[74].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_fall_lo() -> i32 {
+    V[75].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_inst() -> i32 {
+    V[76].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_inst_cap() -> i32 {
+    V[77].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_start() -> i32 {
+    V[78].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_late() -> i32 {
+    V[79].load(Relaxed)
+}
+#[inline(always)]
+pub fn tm_tl() -> i32 {
+    V[80].load(Relaxed)
+}
+#[inline(always)]
+pub fn clock_lead() -> i32 {
+    V[81].load(Relaxed)
+}
+
+fn bit(seed: u64, i: usize) -> bool {
+    let mut z = seed.wrapping_add((i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    (z ^ (z >> 31)) & 1 == 1
+}
+
+/// `<seed>:<+|->`: every setting up or down, the other side's the other way; `one:<i>:<+|->` a single one.
+pub fn set(v: &str) {
+    for (x, f) in V.iter().zip(&FACTORS) {
+        x.store(f.0, Relaxed);
+    }
+    if let Some(r) = v.strip_prefix("one:") {
+        let (i, side) = r.split_once(':').expect("one:<i>:<+|->");
+        let i: usize = i.parse().expect("index");
+        V[i].store(if side == "+" { FACTORS[i].1 } else { FACTORS[i].2 }, Relaxed);
+    } else if let Some((seed, side)) = v.split_once(':') {
+        let seed: u64 = seed.parse().expect("seed");
+        for (i, f) in FACTORS.iter().enumerate() {
+            V[i].store(if bit(seed, i) == (side == "+") { f.1 } else { f.2 }, Relaxed);
+        }
+    }
+}
