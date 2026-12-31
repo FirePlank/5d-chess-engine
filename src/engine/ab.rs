@@ -67,15 +67,15 @@ const LMP: [usize; 5] = [0, 5, 8, 11, 14];
 /// An evaluation this far below alpha (internal units, about 0.19) lowers the action cap by two fifths.
 const CAP_SHORT: i32 = 900;
 /// Multiplier for the PV-node action cap.
-const PV_CAP_MULT: usize = 3;
+const PV_CAP_MULT: usize = 4;
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
 /// Actions generated (and sorted by action score) at a time at interior nodes: the first
 /// batch holds one action and each next one twice as many, up to this.
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
-const QCAP: usize = 3;
-const QCAP_LAST: usize = 2;
+const QCAP: usize = 2;
+const QCAP_LAST: usize = 1;
 /// Slots of `AlphaBeta::gain_memo`, log2.
 const GAIN_MEMO_BITS: u32 = 12;
 /// Slots of `AlphaBeta::mated_memo`, log2.
@@ -85,15 +85,15 @@ const LONE_MEMO_BITS: u32 = 14;
 /// Slots of `AlphaBeta::lone_checks`, log2.
 const LONE_CHECK_BITS: u32 = 12;
 /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
-const IIR_DEPTH: i32 = 3;
+const IIR_DEPTH: i32 = 2;
 /// Singular extension: depth from which the TT action is tested, and the margin per depth.
-const SING_DEPTH: i32 = 4;
-const SING_MARGIN: i32 = 100;
+const SING_DEPTH: i32 = 5;
+const SING_MARGIN: i32 = 150;
 /// Singular extensions a line may take. Uncapped, they chained along the single-board plies
 /// after an f7 sac (nearly half the TT actions there test singular) and carried a depth-10
 /// search to ply 16, past the point where both timelines must be played again: that depth never
 /// finished (20M nodes), while capped it ends in under 1M nodes and sees the attack (+1.6).
-const SING_LINE_CAP: u8 = 4;
+const SING_LINE_CAP: u8 = 3;
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
 /// Late-move reductions: a ply more or less per this much the static evaluation after the action
@@ -105,7 +105,7 @@ const LMR_EVAL: i32 = 2800;
 const COMBO_MARGIN: i32 = RFP_MARGIN;
 /// Late root actions (by the previous iteration's order) are searched shallower from this
 /// index on, and re-searched at full depth if they beat alpha.
-const ROOT_LMR_MIN_INDEX: usize = 5;
+const ROOT_LMR_MIN_INDEX: usize = 7;
 /// Moves kept on a board an action creating a timeline activates (`future_parts`).
 const ACTIVATED_MOVES: usize = 4;
 /// Ordering weight of such a move: its score divided by this (a tie-break).
@@ -167,7 +167,7 @@ const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 /// can take thousands).
 const TRAVEL_CAPTURE_STEPS: u32 = 16;
 /// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
-const LONE_CHECKS: usize = 4;
+const LONE_CHECKS: usize = 2;
 /// Hypercuboids the cursors may take between two nodes of a search with a node limit before it
 /// ends as if out of nodes (`interrupt_bounded`). Searches take at most a few thousand; a node
 /// with many timelines can take millions finding no legal action, which no node count stops.
@@ -196,7 +196,7 @@ fn lmr(depth: i32, index: usize) -> i32 {
 /// `lmr` in 1/1024 plies: what adjusts a reduction adds up before it is rounded down.
 #[inline]
 fn lmr_fine(depth: i32, index: usize) -> i32 {
-    ((0.9 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) * 1024.0) as i32
+    ((1.12 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 2.62) * 1024.0) as i32
 }
 /// Ordering bonus of a checking semimove (above every capture).
 const CHECK_BONUS: i32 = 30_000;
