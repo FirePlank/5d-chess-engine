@@ -12,6 +12,11 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- Evaluation: a new network that also learned from 2.1 million positions searched from balanced games with one or two
+  active timelines: +8.1 ± 7.0 Elo.
+
 ## [3.4.2] - 2026-12-31
 
 **About 17 Elo stronger in standard 5D: +17.4 ± 6.7 over 3.4.1, 6,350 games.**
