@@ -66,16 +66,71 @@ const WASTED_GEN: usize = 4;
 const LMP: [usize; 5] = [0, 5, 8, 11, 14];
 /// An evaluation this far below alpha (internal units, about 0.19) lowers the action cap by two fifths.
 const CAP_SHORT: i32 = 900;
-/// Multiplier for the PV-node action cap.
-const PV_CAP_MULT: usize = 3;
+/// How widely and how deeply a search looks, by how crowded its root is. Four active timelines
+/// give so many actions that less at each node and more depth pays; the same values lose with
+/// fewer timelines (matches `five_ends` and `five_ends_tl`).
+struct Widths {
+    /// Multiplier for the PV-node action cap.
+    pv_cap: usize,
+    /// Actions of a quiescence node, and of one at the last quiescence ply.
+    qcap: usize,
+    qcap_last: usize,
+    /// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
+    iir_depth: i32,
+    /// Singular extension: depth from which the TT action is tested, and the margin per depth.
+    sing_depth: i32,
+    sing_margin: i32,
+    /// Singular extensions a line may take. Uncapped, they chained along the single-board plies
+    /// after an f7 sac (nearly half the TT actions there test singular) and carried a depth-10
+    /// search to ply 16, past the point where both timelines must be played again: that depth
+    /// never finished (20M nodes), while capped it ends in under 1M nodes and sees the attack (+1.6).
+    sing_line_cap: u8,
+    /// Late root actions (by the previous iteration's order) are searched shallower from this
+    /// index on, and re-searched at full depth if they beat alpha.
+    root_lmr_min_index: usize,
+    /// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
+    lone_checks: usize,
+    /// Late move reductions: `lmr_base` + ln(depth) ln(index) / `lmr_div`.
+    lmr_base: f32,
+    lmr_div: f32,
+}
+
+const FEW_TIMELINES: Widths = Widths {
+    pv_cap: 3,
+    qcap: 3,
+    qcap_last: 2,
+    iir_depth: 3,
+    sing_depth: 4,
+    sing_margin: 100,
+    sing_line_cap: 4,
+    root_lmr_min_index: 5,
+    lone_checks: 4,
+    lmr_base: 0.9,
+    lmr_div: 3.0,
+};
+
+/// From `CROWDED_FROM` active timelines at the root.
+const CROWDED: Widths = Widths {
+    pv_cap: 4,
+    qcap: 2,
+    qcap_last: 1,
+    iir_depth: 2,
+    sing_depth: 5,
+    sing_margin: 150,
+    sing_line_cap: 3,
+    root_lmr_min_index: 7,
+    lone_checks: 2,
+    lmr_base: 1.12,
+    lmr_div: 2.62,
+};
+const CROWDED_FROM: usize = 4;
+
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
 /// Actions generated (and sorted by action score) at a time at interior nodes: the first
 /// batch holds one action and each next one twice as many, up to this.
 const BATCH: usize = 12;
 const QDEPTH: i32 = 2;
-const QCAP: usize = 3;
-const QCAP_LAST: usize = 2;
 /// Slots of `AlphaBeta::gain_memo`, log2.
 const GAIN_MEMO_BITS: u32 = 12;
 /// Slots of `AlphaBeta::mated_memo`, log2.
@@ -84,16 +139,6 @@ const MATED_MEMO_BITS: u32 = 14;
 const LONE_MEMO_BITS: u32 = 14;
 /// Slots of `AlphaBeta::lone_checks`, log2.
 const LONE_CHECK_BITS: u32 = 12;
-/// Internal iterative reduction: nodes of this depth or more without a TT action lose a ply.
-const IIR_DEPTH: i32 = 3;
-/// Singular extension: depth from which the TT action is tested, and the margin per depth.
-const SING_DEPTH: i32 = 4;
-const SING_MARGIN: i32 = 100;
-/// Singular extensions a line may take. Uncapped, they chained along the single-board plies
-/// after an f7 sac (nearly half the TT actions there test singular) and carried a depth-10
-/// search to ply 16, past the point where both timelines must be played again: that depth never
-/// finished (20M nodes), while capped it ends in under 1M nodes and sees the attack (+1.6).
-const SING_LINE_CAP: u8 = 4;
 const LMR_MIN_DEPTH: i32 = 3;
 const LMR_MIN_INDEX: usize = 4;
 /// Late-move reductions: a ply more or less per this much the static evaluation after the action
@@ -103,9 +148,6 @@ const LMR_EVAL: i32 = 2800;
 /// elsewhere (in the star, see `AlphaBeta::star`), scored this far below alpha is reduced a
 /// ply more.
 const COMBO_MARGIN: i32 = RFP_MARGIN;
-/// Late root actions (by the previous iteration's order) are searched shallower from this
-/// index on, and re-searched at full depth if they beat alpha.
-const ROOT_LMR_MIN_INDEX: usize = 5;
 /// Moves kept on a board an action creating a timeline activates (`future_parts`).
 const ACTIVATED_MOVES: usize = 4;
 /// Ordering weight of such a move: its score divided by this (a tie-break).
@@ -166,8 +208,6 @@ const ROOT_TRAVEL_MATE_COMPLETIONS: usize = 512;
 /// it up (when most of its combinations with the other boards' moves are illegal, finding one
 /// can take thousands).
 const TRAVEL_CAPTURE_STEPS: u32 = 16;
-/// Lone checking capture travels a capped node searches after its cap (`lone_check_captures`).
-const LONE_CHECKS: usize = 4;
 /// Hypercuboids the cursors may take between two nodes of a search with a node limit before it
 /// ends as if out of nodes (`interrupt_bounded`). Searches take at most a few thousand; a node
 /// with many timelines can take millions finding no legal action, which no node count stops.
@@ -187,16 +227,18 @@ const ASP_MAX_TRIES: i32 = 4;
 /// completed depths.
 const BOUND_INFO_MS: u128 = 1000;
 
-/// Late move reduction for the `index`-th action at `depth`: 0.9 + ln(depth) ln(index) / 3.
-#[inline]
-fn lmr(depth: i32, index: usize) -> i32 {
-    lmr_fine(depth, index) >> 10
-}
+impl Widths {
+    /// Late move reduction for the `index`-th action at `depth`.
+    #[inline]
+    fn lmr(&self, depth: i32, index: usize) -> i32 {
+        self.lmr_fine(depth, index) >> 10
+    }
 
-/// `lmr` in 1/1024 plies: what adjusts a reduction adds up before it is rounded down.
-#[inline]
-fn lmr_fine(depth: i32, index: usize) -> i32 {
-    ((0.9 + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / 3.0) * 1024.0) as i32
+    /// `lmr` in 1/1024 plies: what adjusts a reduction adds up before it is rounded down.
+    #[inline]
+    fn lmr_fine(&self, depth: i32, index: usize) -> i32 {
+        ((self.lmr_base + (depth.max(1) as f32).ln() * (index.max(1) as f32).ln() / self.lmr_div) * 1024.0) as i32
+    }
 }
 /// Ordering bonus of a checking semimove (above every capture).
 const CHECK_BONUS: i32 = 30_000;
@@ -1091,8 +1133,10 @@ pub struct AlphaBeta {
     prev_root_check: bool,
     /// Checking sacrifice travels extended on the line to each ply (see `sac_ext`).
     sac_exts: Vec<u8>,
-    /// Singular extensions on the line to each ply (see `SING_LINE_CAP`).
+    /// Singular extensions on the line to each ply (see `Widths::sing_line_cap`).
     sing_exts: Vec<u8>,
+    /// Picked for each search by its root's active timelines.
+    widths: &'static Widths,
     skill_level: u8,
     /// `SacBot` (testing): play an f-sac signature travel (`sac::signature_travels`) whenever
     /// one is legal, without a search: the opponent of the sac gauntlet.
@@ -1630,6 +1674,7 @@ impl AlphaBeta {
             prev_root_check: false,
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
+            widths: &FEW_TIMELINES,
             skill_level: 8,
             sac_bot: false,
             helpers: Vec::new(),
@@ -2420,7 +2465,7 @@ impl AlphaBeta {
 
     /// The lone actions of `s` made of one travel that creates a timeline and gives check, and
     /// captures or checks a royal on the board it lands on (captures first, most valuable victim
-    /// first; at most `LONE_CHECKS`), leaving out `tried` and `seen`.
+    /// first; at most `Widths::lone_checks`), leaving out `tried` and `seen`.
     fn lone_check_captures(&mut self, s: &mut State, info: &HcInfo, tried: &Tried, seen: &[MoveSeq]) -> Vec<MoveSeq> {
         let fba = info.first_branch_axis();
         let mut out = Vec::new();
@@ -2503,7 +2548,7 @@ impl AlphaBeta {
             };
             if check {
                 out.push(act);
-                if out.len() >= LONE_CHECKS {
+                if out.len() >= self.widths.lone_checks {
                     break;
                 }
             }
@@ -4115,12 +4160,12 @@ impl AlphaBeta {
         }
         // The axes of the check's boards (the checked royals' and the checkers' lines): a
         // searched evasion's coordinates on them are its defence. The evasions differing from it
-        // only on other boards are left out, so the `QCAP` evasions are distinct defences.
+        // only on other boards are left out, so the `qcap` evasions are distinct defences.
         // (Built at the first exclusion: a mated node never needs them.)
         let mut defence_axes: Option<Vec<usize>> = None;
         let mut excluded_any = false;
         // At the last quiescence ply the evasions' children are leaves: fewer defences there.
-        let cap = if qd <= 1 { QCAP_LAST } else { QCAP };
+        let cap = if qd <= 1 { self.widths.qcap_last } else { self.widths.qcap };
         let aborted = 'search: {
             while tried < cap {
                 if self.check_abort() {
@@ -4364,7 +4409,7 @@ impl AlphaBeta {
         let tt_pv = pv || tt_was_pv;
         // Internal iterative reduction: with no remembered action the node is searched a ply
         // shallower, which also leaves one for the next iteration to find.
-        let depth = if tt_action.is_none() && depth >= IIR_DEPTH && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
+        let depth = if tt_action.is_none() && depth >= self.widths.iir_depth && !known_check.unwrap_or_else(|| self.in_check(s)) { depth - 1 } else { depth };
 
         // A mate threat: passing here gets mated (the null move's search found the mate), so
         // the static evaluation that let the null move be tried misses it. The node's actions
@@ -4464,7 +4509,7 @@ impl AlphaBeta {
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             // Fewer where the evaluation is short of alpha: a late action rarely makes that up.
             let base = if !pv && self.node_eval[ply] != i32::MIN && self.node_eval[ply] < alpha - CAP_SHORT { (base * 3).div_ceil(5) } else { base };
-            if pv { base * PV_CAP_MULT } else { base }
+            if pv { base * self.widths.pv_cap } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
         // a mated score made of the actions the cap let in claims mates the side to move
@@ -4475,12 +4520,12 @@ impl AlphaBeta {
         // then the killers.
         let mut pre_tried = Tried::default();
         let mut tt_ext = 0;
-        if depth >= SING_DEPTH && !excl_node && ply > 0 && self.sing_exts[ply] < SING_LINE_CAP
+        if depth >= self.widths.sing_depth && !excl_node && ply > 0 && self.sing_exts[ply] < self.widths.sing_line_cap
             && let Some(ta) = tt_action.clone() {
                 let info = self.tt.probe(key, |e| (mate_from_tt(e.score, ply), e.depth as i32, e.bound));
                 if let Some((sc, ed, bound)) = info
                     && ed >= depth - 3 && matches!(bound, Bound::Lower | Bound::Exact) && sc.abs() < MATE - 1000 {
-                        let sb = sc - SING_MARGIN * depth;
+                        let sb = sc - self.widths.sing_margin * depth;
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
@@ -4701,8 +4746,9 @@ impl AlphaBeta {
             (amax - amin + 1).max(3)
         };
         // What a quiet action of this history can reach at most, as the `index`-th searched.
+        let widths = self.widths;
         let futile_value = |e: i32, index: usize, stat: i32| {
-            let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+            let lmr_d = (depth - 1 - widths.lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
             e + (FUT_BASE + FUT_PER_PLY * lmr_d) * fut_tl / 3
         };
         // The TT action captures or promotes: the quiet alternatives lack its tactics.
@@ -4897,7 +4943,7 @@ impl AlphaBeta {
                     // margin growing with its reduced depth (squared), giving no check, is not
                     // searched; the margin grows with depth, so it converges.
                     if quiet && !pv && !pressure && !threat && searched >= 1 && best > -(MATE - 1000) && sloss > 0 && {
-                        let lmr_d = (depth - 1 - lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
+                        let lmr_d = (depth - 1 - widths.lmr(depth, index) + (stat / HIST_LMR_DIV).clamp(-2, 2)).max(0);
                         sloss > (SEE_QUIET * lmr_d * lmr_d).max(SEE_QUIET_MIN)
                     } && !*child_check.get_or_insert_with(|| self.in_check(s)) {
                         s.unmake(mark);
@@ -4941,7 +4987,7 @@ impl AlphaBeta {
                             }
                         } else if !ic || check_variant {
                             // (In 1/1024 plies until the end.)
-                            r = lmr_fine(depth, index) - 800 * tt_pv as i32;
+                            r = widths.lmr_fine(depth, index) - 800 * tt_pv as i32;
                             // A combination whose every move failed alone, clearly.
                             if !in_star && !pv && off.len() >= 2 && off.iter().all(|c| singles.iter().any(|(k, w)| k == c && *w < alpha - COMBO_MARGIN)) {
                                 r += 1024;
@@ -6358,6 +6404,7 @@ impl AlphaBeta {
         resumed_depth: i32,
         resume: Option<&SearchResume>,
     ) -> ThreadResult {
+        self.widths = if root.active_timelines() >= CROWDED_FROM { &CROWDED } else { &FEW_TIMELINES };
         let main = self.thread_id == 0;
         let mut work = root.clone();
         work.enable_undo();
@@ -6471,12 +6518,12 @@ impl AlphaBeta {
                             -self.negamax(&mut work, child_depth - 1, 1, -beta, -alpha, true)
                         } else {
                             // Late root actions are reduced, never pruned.
-                            let child_check = if depth >= 2 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(&work)) } else { None };
+                            let child_check = if depth >= 2 && k >= self.widths.root_lmr_min_index { Some(self.in_check(&work)) } else { None };
                             // Where the formula alone reaches the whole depth (very late actions
                             // at many-board roots: index 76+ at depth 2, 235+ at depth 3), the
                             // child is a quiescence search (re-searched at full depth if it
                             // beats alpha).
-                            let base = lmr(depth, k) - 1;
+                            let base = self.widths.lmr(depth, k) - 1;
                             let variant = child_check == Some(true) && root_checks.get(act).is_some_and(|p| {
                                 let seen = checks_seen.contains(&p.as_slice());
                                 if !seen {
@@ -6802,8 +6849,8 @@ impl AlphaBeta {
                     _ => -self.negamax(work, child_depth - 1, 1, -INF, INF, true),
                 }
             } else {
-                let child_check = if depth >= 3 && k >= ROOT_LMR_MIN_INDEX { Some(self.in_check(work)) } else { None };
-                let r = if child_check == Some(false) { (lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
+                let child_check = if depth >= 3 && k >= self.widths.root_lmr_min_index { Some(self.in_check(work)) } else { None };
+                let r = if child_check == Some(false) { (self.widths.lmr(depth, k) - 1).clamp(0, depth - 2) } else { 0 };
                 self.known_check = child_check;
                 let mut v = -self.negamax(work, child_depth - 1 - r, 1, -bar - 1, -bar, false);
                 if !self.aborted && v > bar && r > 0 {
