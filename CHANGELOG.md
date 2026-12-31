@@ -14,6 +14,7 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
+- Evaluation: a new network, trained on 6.3 million more positions from recent games: +13.0 ± 7.1 Elo.
 - Search: with two or more active timelines, Kairos tries less at each step and looks deeper: +6.3 ± 4.6 Elo from
   positions with four or more timelines, +8.1 ± 6.2 with two or three.
 - Search settings tuned again: actions that lose material are tried later, and with two or more active timelines
