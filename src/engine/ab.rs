@@ -66,9 +66,10 @@ const WASTED_GEN: usize = 4;
 const LMP: [usize; 5] = [0, 5, 8, 11, 14];
 /// An evaluation this far below alpha (internal units, about 0.19) lowers the action cap by two fifths.
 const CAP_SHORT: i32 = 900;
-/// How widely and how deeply a search looks, by how crowded its root is. Four active timelines
-/// give so many actions that less at each node and more depth pays (+6.3 +- 4.6 Elo from such
-/// positions); the same values lose with fewer (-6.1 +- 6.8 when used everywhere).
+/// How widely and how deeply a search looks, by how crowded its root is. Several active timelines
+/// give so many actions that less at each node and more depth pays (+6.3 +- 4.6 Elo from positions
+/// with four or more, +8.1 +- 6.2 with two or three); used with one as well, the same values lost
+/// (-6.1 +- 6.8 from normal openings).
 struct Widths {
     /// Multiplier for the PV-node action cap.
     pv_cap: usize,
@@ -100,7 +101,7 @@ struct Widths {
     lmr_cut: i32,
 }
 
-const FEW_TIMELINES: Widths = Widths {
+const ONE_TIMELINE: Widths = Widths {
     pv_cap: 3,
     qcap: 3,
     qcap_last: 2,
@@ -116,7 +117,7 @@ const FEW_TIMELINES: Widths = Widths {
     lmr_cut: 1400,
 };
 
-/// From `CROWDED_FROM` active timelines at the root.
+/// From two active timelines at the root.
 const CROWDED: Widths = Widths {
     pv_cap: 4,
     qcap: 2,
@@ -132,7 +133,6 @@ const CROWDED: Widths = Widths {
     lmr_div: 2.62,
     lmr_cut: 1750,
 };
-const CROWDED_FROM: usize = 4;
 
 /// Root actions considered.
 const ROOT_CAP: usize = 1000;
@@ -1680,7 +1680,7 @@ impl AlphaBeta {
             prev_root_check: false,
             sac_exts: vec![0; MAX_PLY + 2],
             sing_exts: vec![0; MAX_PLY + 2],
-            widths: &FEW_TIMELINES,
+            widths: &ONE_TIMELINE,
             skill_level: 8,
             sac_bot: false,
             helpers: Vec::new(),
@@ -6410,7 +6410,7 @@ impl AlphaBeta {
         resumed_depth: i32,
         resume: Option<&SearchResume>,
     ) -> ThreadResult {
-        self.widths = if root.active_timelines() >= CROWDED_FROM { &CROWDED } else { &FEW_TIMELINES };
+        self.widths = if root.active_timelines() > 1 { &CROWDED } else { &ONE_TIMELINE };
         let main = self.thread_id == 0;
         let mut work = root.clone();
         work.enable_undo();
