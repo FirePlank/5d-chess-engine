@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+### Changed
+
+- Evaluation: a new network trained for one more pass on 11 million positions from real games, averaged from four versions.
+
 ## [3.4.4] - 2027-01-01
 
 **About 7 Elo stronger in standard 5D: +7.3 ± 3.2 over 3.4.3, 27,776 games.**
