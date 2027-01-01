@@ -71,7 +71,7 @@ else
   [ "$PATCH" = "-" ] || git apply "$PATCH"
 # Without a book every shard generates its own openings and they repeat a few of them hundreds of
 # times: only for self-play data.
-if [ -n "${SELFPLAY:-}" ]; then BK=""; else BK="${BOOK:-data/books/mixed.g}"; fi
+if [ -n "${SELFPLAY:-}" ]; then BK=""; else BK="${BOOK:-data/books/wide.g}"; fi
   jq -n --arg n "$NAME" --arg o "${OLD_SHA:-$BASE_SHA}" --arg tc "$TC" --argjson g "$GAMES" \
         --argjson e0 "$E0" --argjson e1 "$E1" --argjson sh "${SHARDS:-40}" \
         --arg na "${NEW_ARGS:-}" --arg oa "${OLD_ARGS:-}" --arg b "${BASE:-self}" --arg bk "$BK" --argjson ms "$(( ${MAX_MIN:-20} * 60 - 360 ))" --argjson th "${THREADS:-1}"         --argjson sp "$([ -n "${SELFPLAY:-}" ] && echo true || echo false)" --argjson bp "${BOOK_PLIES:-10}" --argjson bm "${BOOK_MARGIN:-1200}" --argjson sb "${SEED_BASE:-0}" --arg tcn "${TC_NEW:-}" \

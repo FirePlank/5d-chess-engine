@@ -14,9 +14,23 @@ The bold line under a release is one direct match against the release before it,
 
 ### Changed
 
+- Evaluation: a new network trained directly on the scores and results of 27 million recent positions, averaged from six
+  versions: +7.6 ± 6.7 Elo.
+
+## [3.4.3] - 2027-01-01
+
+**About 10 Elo stronger in standard 5D: +9.6 ± 6.9 over 3.4.2, 6,418 games.**
+
+### Changed
+
 - Evaluation: a new network that also learned from 2.1 million positions searched from balanced games with one or two
   active timelines: +8.1 ± 7.0 Elo.
 - Evaluation: the network then learned from 4.9 million more positions of that kind.
+- Evaluation: it then learned from 7.7 million more, with real game results counting for more when its versions were
+  averaged.
+- Scores move about a tenth less between depths with six or more active timelines.
+- Search: eight settings retuned, among them a smaller cost for opening new timelines and fewer actions tried where the
+  evaluation is far behind.
 
 ## [3.4.2] - 2026-12-31
 
@@ -471,7 +485,8 @@ The first packaged release. Development began on 2026-10-15; everything before t
 - The standard game with full 5D rules on boards up to 8x8 and all fairy pieces, over 5DUCI: clocks with increment and delay, `MultiPV`, `Threads`, `Hash`, an optional opening book (`OwnBook`) and strength levels 1 to 8 (`Skill Level`)
 - An evaluation made of a neural network (75%) and handcrafted terms (25%)
 
-[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.2...HEAD
+[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.3...HEAD
+[3.4.3]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.2...v3.4.3
 [3.4.2]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.1...v3.4.2
 [3.4.1]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.0...v3.4.1
 [3.4.0]: https://github.com/FirePlank/5d-chess-engine/compare/v3.3.5...v3.4.0
