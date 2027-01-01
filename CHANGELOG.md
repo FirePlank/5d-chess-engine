@@ -15,6 +15,7 @@ The bold line under a release is one direct match against the release before it,
 ### Changed
 
 - Evaluation: a new network trained for one more pass on 11 million positions from real games, averaged from four versions.
+- Evaluation: the network then learned from 1.5 million new positions of fast games, averaged from six versions.
 
 ## [3.4.4] - 2027-01-01
 
