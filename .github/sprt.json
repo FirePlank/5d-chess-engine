@@ -1,8 +1,8 @@
 {
-  "name": "data_1211",
-  "old": "afc9e03",
-  "games": 1000000,
-  "shards": 39,
+  "name": "fact13",
+  "old": "1cc97de85f007e8cda121f0ae5b7d12aa35dec53",
+  "games": 60000,
+  "shards": 38,
   "tc": "tc 10+0.1",
   "elo0": 0,
   "elo1": 5,

@@ -46,14 +46,15 @@ impl TimePlan {
         // factor that multiplies per board.
         let scale = (1.0 + 0.15 * (boards.max(1) - 1) as f64).min(1.6);
         let lead = limits.other_time.map_or(0.0, |o| (remaining as f64 - o as f64) / ((remaining + o) as f64).max(1.0));
-        let scale = scale * (1.0 + CLOCK_LEAD * lead);
+        let scale = scale * (1.0 + super::tn::clock_lead() as f64 / 100.0 * lead);
         let delay = limits.delay.unwrap_or(0) + limits.delay_per_timeline.unwrap_or(0) * timelines as u64;
         if delay > 0 {
             return Some(Self::with_delay(remaining, inc, delay, scale));
         }
-        let left = (remaining + inc * (MOVES_TO_GO - 1)).saturating_sub(MOVE_OVERHEAD * (MOVES_TO_GO + 2)).max(1);
-        let mut optimum = (left as f64 * scale / MOVES_TO_GO as f64) as u64;
-        let mut maximum = (optimum * 9 / 2).min((remaining / 3).saturating_sub(MOVE_OVERHEAD));
+        let mtg = super::tn::tm_moves() as u64;
+        let left = (remaining + inc * (mtg - 1)).saturating_sub(MOVE_OVERHEAD * (mtg + 2)).max(1);
+        let mut optimum = (left as f64 * scale / mtg as f64) as u64;
+        let mut maximum = (optimum * super::tn::tm_max() as u64 / 100).min((remaining / 3).saturating_sub(MOVE_OVERHEAD));
         if inc > 0 && remaining < inc * LOW_CLOCK_INCS {
             // Live on the increment instead of draining the last of the clock.
             let survive = (inc * 9 / 10).saturating_sub(MOVE_OVERHEAD).max(inc / 4);
