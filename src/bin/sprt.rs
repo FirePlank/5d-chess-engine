@@ -888,7 +888,7 @@ fn main() {
     let book: Vec<Opening> = arg(&args, "--book").map(|p| parse_book(&p)).unwrap_or_default();
     // Generated openings repeat, which makes a match's error bars too small: never by accident.
     if book.is_empty() && !args.iter().any(|a| a == "--unpaired" || a == "--generated-openings") {
-        eprintln!("no opening book: pass --book data/books/mixed.g (or --generated-openings to play without one)");
+        eprintln!("no opening book: pass --book data/books/wide.g (or --generated-openings to play without one)");
         std::process::exit(2);
     }
     let book_plies: usize = arg(&args, "--book-plies").and_then(|v| v.parse().ok()).unwrap_or(6);
