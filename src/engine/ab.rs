@@ -64,8 +64,8 @@ const WASTED_GEN: usize = 4;
 /// cap doubles with each ply: a late action is left out only near the leaves, and a node far from
 /// them no longer goes through tens of thousands of actions.
 const LMP: [usize; 5] = [0, 5, 8, 11, 14];
-/// An evaluation this far below alpha (internal units, about 0.19) lowers the action cap by two fifths.
-const CAP_SHORT: i32 = 900;
+/// An evaluation this far below alpha (internal units, about 0.31) lowers the action cap to 45%.
+const CAP_SHORT: i32 = 1500;
 /// How widely and how deeply a search looks, by how crowded its root is. Several active timelines
 /// give so many actions that less at each node and more depth pays (+6.3 +- 4.6 Elo from positions
 /// with four or more, +8.1 +- 6.2 with two or three); used with one as well, the same values lost
@@ -263,7 +263,7 @@ const PROBCUT_MARGIN: i32 = 4600;
 /// Quiet-action futility margin: base plus per reduced ply (Stockfish's scale).
 const FUT_BASE: i32 = 800;
 const FUT_PER_PLY: i32 = 1200;
-const RFP_MARGIN: i32 = 200;
+const RFP_MARGIN: i32 = 245;
 /// How much smaller that margin is while improving, and larger after the opponent's action made
 /// things worse for them (hundredths of a ply).
 const RFP_IMPROVING: i32 = 75;
@@ -290,12 +290,12 @@ const LOCK_MIN: i32 = 6;
 const LOCK_MAX: i32 = 25;
 /// What opening an active timeline a few turns back costs the side that does it (see
 /// `branch_cost`), and how much less per turn it goes back.
-const BRANCH_COST: i32 = 2000;
-const BRANCH_TURN: i32 = 260;
+const BRANCH_COST: i32 = 1400;
+const BRANCH_TURN: i32 = 328;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
-const HISTORY_MAX: i32 = 16384;
+const HISTORY_MAX: i32 = 22528;
 /// Continuation history: weights (/1024) of the 1-ply (opponent's last action) and 2-ply (own
 /// previous action) follow-ups, and the divisor that brings them to butterfly-history units.
 const CONT_WEIGHTS: [i32; 2] = [1024, 712];
@@ -503,7 +503,7 @@ const CHECK_STREAK_TIME: f64 = 1.3;
 const BRANCH_TIME: f64 = 1.42;
 
 /// History per ply of late-move reduction (see `stat` in `negamax`).
-const HIST_LMR_DIV: i32 = 10_000;
+const HIST_LMR_DIV: i32 = 13_375;
 /// A cutoff by more than this over beta teaches the histories as one a ply deeper.
 const CLEAR_CUTOFF: i32 = 1000;
 
@@ -4514,7 +4514,7 @@ impl AlphaBeta {
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
             let base = if depth <= 2 && known_check == Some(true) { base / 2 } else { base };
             // Fewer where the evaluation is short of alpha: a late action rarely makes that up.
-            let base = if !pv && self.node_eval[ply] != i32::MIN && self.node_eval[ply] < alpha - CAP_SHORT { (base * 3).div_ceil(5) } else { base };
+            let base = if !pv && self.node_eval[ply] != i32::MIN && self.node_eval[ply] < alpha - CAP_SHORT { (base * 9).div_ceil(20) } else { base };
             if pv { base * self.widths.pv_cap } else { base }
         };
         // When every action searched loses to a mate, the cap is raised once by its own size:
@@ -5425,8 +5425,8 @@ impl AlphaBeta {
         // `HISTORY_MAX` and move less the closer they are to it.
         // Stockfish's shape: linear in depth, and the quiet actions that failed to cut lose more
         // than the cutting one gains (1168/795).
-        let bonus = (210 * depth - 90).clamp(0, 1600);
-        let malus = (bonus * 115 / 100).min(2400);
+        let bonus = (210 * depth - 90).clamp(0, 2200);
+        let malus = (bonus * 115 / 100).min(3300);
         let cont = if ply <= MAX_PLY { self.cont_rows(s, ply) } else { NO_CONT };
         self.learn_quiet(s, act, cont, bonus);
         let mut tried = std::mem::take(&mut self.quiets[ply.min(MAX_PLY)]);
