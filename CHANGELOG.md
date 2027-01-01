@@ -12,6 +12,10 @@ The bold line under a release is one direct match against the release before it,
 
 ## [Unreleased]
 
+## [3.4.4] - 2027-01-01
+
+**About 7 Elo stronger in standard 5D: +7.3 ± 3.2 over 3.4.3, 27,776 games.**
+
 ### Changed
 
 - Evaluation: a new network trained directly on the scores and results of 27 million recent positions, averaged from six
@@ -485,7 +489,8 @@ The first packaged release. Development began on 2026-10-15; everything before t
 - The standard game with full 5D rules on boards up to 8x8 and all fairy pieces, over 5DUCI: clocks with increment and delay, `MultiPV`, `Threads`, `Hash`, an optional opening book (`OwnBook`) and strength levels 1 to 8 (`Skill Level`)
 - An evaluation made of a neural network (75%) and handcrafted terms (25%)
 
-[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.3...HEAD
+[Unreleased]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.4...HEAD
+[3.4.4]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.3...v3.4.4
 [3.4.3]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.2...v3.4.3
 [3.4.2]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.1...v3.4.2
 [3.4.1]: https://github.com/FirePlank/5d-chess-engine/compare/v3.4.0...v3.4.1

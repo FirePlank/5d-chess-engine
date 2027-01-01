@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "kairos"
-version = "3.4.3"
+version = "3.4.4"
