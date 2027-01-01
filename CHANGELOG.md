@@ -17,6 +17,8 @@ The bold line under a release is one direct match against the release before it,
 - Evaluation: a new network that also learned from 2.1 million positions searched from balanced games with one or two
   active timelines: +8.1 ± 7.0 Elo.
 - Evaluation: the network then learned from 4.9 million more positions of that kind.
+- Evaluation: it then learned from 7.7 million more, with real game results counting for more when its versions were
+  averaged.
 
 ## [3.4.2] - 2026-12-31
 
