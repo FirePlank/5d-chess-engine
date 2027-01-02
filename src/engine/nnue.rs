@@ -924,6 +924,13 @@ fn shr_round(x: i64, bits: u32) -> i64 {
     (x + (1 << (bits - 1))) >> bits
 }
 
+/// The start of a network file.
+pub fn header() -> Vec<u8> {
+    let mut b = MAGIC.to_vec();
+    LAYOUT.iter().for_each(|&v| b.extend_from_slice(&(v as u32).to_le_bytes()));
+    b
+}
+
 impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Model, String> {
         if bytes.len() < HEADER || bytes[..8] != *MAGIC {
