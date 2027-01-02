@@ -5868,6 +5868,14 @@ impl AlphaBeta {
                 None => false,
             };
         }
+        if key == "Tune" {
+            let v = if let OptionValue::Str(v) = value { v.to_string() } else { String::new() };
+            let model = super::nnue::Model::from_bytes(&super::mix::bytes(&v)).expect("mixed network");
+            self.phys_static.borrow_mut().clear();
+            self.travel_memo.map.clear();
+            self.set_nnue(Some(Arc::new(model)));
+            return true;
+        }
         if key == "EvalFile" {
             let path = match value {
                 OptionValue::Str(p) => p.trim().to_string(),
